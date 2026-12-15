@@ -15,6 +15,7 @@
 #![warn(missing_docs)]
 
 mod flow_json;
+mod patch;
 mod security;
 mod server;
 mod tools;

@@ -249,18 +249,85 @@ impl ModeService for Runtime {
         });
         drop(_change);
         self.release_system_proxy_without_listener();
+        self.settle_orphaned_flows_if_idle();
         Ok(())
     }
 }
 
 impl Runtime {
-    /// Restores the user's system proxy once no running listener can serve it, so the OS is
-    /// never left pointing at a closed port.
+    /// Settles any `live` or `intercepted` flows left in the store after all capture/proxy
+    /// modes have stopped so aborted connection tasks never leave permanently live flows.
+    pub(crate) fn settle_orphaned_flows_if_idle(&self) {
+        let any_running = ModeService::modes(self)
+            .iter()
+            .any(|m| m.state == ModeState::Running);
+        if any_running {
+            return;
+        }
+        for id in self.interception.intercepted() {
+            let _ = self.interception.kill(id);
+        }
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        for flow in self.store.all() {
+            let stale = match flow.as_ref() {
+                mitmora_model::Flow::Http(http) => http.live || http.intercepted,
+                mitmora_model::Flow::Tcp(t)
+                | mitmora_model::Flow::Udp(t)
+                | mitmora_model::Flow::Dns(t) => t.live,
+                _ => false,
+            };
+            if stale {
+                self.store.update_runtime_state(flow.id(), |f| match f {
+                    mitmora_model::Flow::Http(http) => {
+                        http.live = false;
+                        http.intercepted = false;
+                        if http.response.is_none() && http.error.is_none() {
+                            http.error = Some(mitmora_model::FlowError {
+                                msg: "Proxy stopped.".to_owned(),
+                                timestamp: now_secs,
+                            });
+                        }
+                    }
+                    mitmora_model::Flow::Tcp(t)
+                    | mitmora_model::Flow::Udp(t)
+                    | mitmora_model::Flow::Dns(t) => {
+                        t.live = false;
+                    }
+                    _ => {}
+                });
+            }
+        }
+    }
+
+    /// Restores the user's system proxy once the exact listener it points to is no longer
+    /// running, so the OS is never left pointing at a closed port.
     pub(crate) fn release_system_proxy_without_listener(&self) {
         let Some(mgr) = &self.system_proxy else {
             return;
         };
-        if !mgr.is_owned_by_mitmora() || self.primary_proxy_mode().is_some() {
+        if !mgr.is_owned_by_mitmora() {
+            return;
+        }
+        let bound_addr = *self
+            .system_proxy_target_addr
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let still_serving = match bound_addr {
+            Some(target) => ModeService::modes(self).iter().any(|m| {
+                m.state == ModeState::Running
+                    && m.listen_addr == Some(target)
+                    && ModeSpec::parse(&m.spec).is_ok_and(|spec| {
+                        matches!(
+                            spec.mode(),
+                            mitmora_proxy::Mode::Regular | mitmora_proxy::Mode::Upstream(_)
+                        )
+                    })
+            }),
+            None => self.primary_proxy_mode().is_some(),
+        };
+        if still_serving {
             return;
         }
         if self
@@ -270,7 +337,13 @@ impl Runtime {
             return;
         }
         match mgr.disable() {
-            Ok(_) => tracing::info!("listener stopped; restored the previous system proxy"),
+            Ok(_) => {
+                *self
+                    .system_proxy_target_addr
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+                tracing::info!("listener stopped; restored the previous system proxy");
+            }
             Err(err) => tracing::warn!(%err, "cannot restore the system proxy"),
         }
     }
@@ -586,18 +659,17 @@ impl OptionService for Runtime {
         }
 
         if crate::RuleOptions::NAMES.contains(&name) {
-            if enforce_mcp_restrictions
-                && matches!(name, "modify_headers" | "modify_body")
-                && values
-                    .iter()
-                    .any(|v| v.contains("/@") || v.starts_with('@'))
-            {
-                return Err(ServiceError::new(
-                    "option_restricted",
-                    format!("`@file` references in `{name}` are not permitted via MCP"),
-                ));
-            }
             let refs: Vec<&str> = values.iter().map(String::as_str).collect();
+            if enforce_mcp_restrictions {
+                let uses_file = crate::RuleOptions::references_local_file(name, &refs)
+                    .map_err(|err| ServiceError::new("invalid_option", err.to_string()))?;
+                if uses_file {
+                    return Err(ServiceError::new(
+                        "option_restricted",
+                        format!("local file references in `{name}` are not permitted via MCP"),
+                    ));
+                }
+            }
             self.plugins.set_rule_option(name, &refs)?;
             self.bus.publish(BusEvent::OptionChanged {
                 name: name.to_owned(),
@@ -791,16 +863,20 @@ impl SystemService for Runtime {
             ));
         };
         // Only a listener that is actually running may receive the OS traffic.
-        let Some((_, addr)) = self.primary_proxy_mode() else {
+        let Some((_, listen_addr)) = self.primary_proxy_mode() else {
             return Err(ServiceError::new(
                 "proxy_not_running",
                 "start the regular proxy before enabling the system proxy",
             ));
         };
-        let addr = system_proxy_target(addr);
+        let addr = system_proxy_target(listen_addr);
         let detected = mgr
             .enable(&addr, DEFAULT_PROXY_BYPASS)
             .map_err(|e| map_platform_error("system_proxy_enable_failed", e))?;
+        *self
+            .system_proxy_target_addr
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(listen_addr);
         *self
             .detected_upstream
             .lock()
@@ -816,6 +892,10 @@ impl SystemService for Runtime {
             .disable()
             .map_err(|e| map_platform_error("system_proxy_disable_failed", e))?
             .restored();
+        *self
+            .system_proxy_target_addr
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         *self
             .detected_upstream
             .lock()

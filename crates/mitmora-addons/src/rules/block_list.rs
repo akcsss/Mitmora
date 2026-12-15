@@ -43,10 +43,11 @@ impl Block {
 
 /// Blocks the request if a rule matches. As in mitmproxy, where every matching rule is
 /// applied in turn, the last matching rule decides the status, but a 444 rule always kills.
-pub(crate) fn apply(rules: &[Guarded<Block>], flow: &mut HttpFlow) {
+pub(crate) fn apply(rules: &[Guarded<Block>], flow: &mut HttpFlow, body_stage: bool) {
     let mut matching = rules
         .iter()
         .filter_map(Guarded::active)
+        .filter(|rule| rule.filter.as_ref().is_some_and(Filter::inspects_body) == body_stage)
         .filter(|rule| matches(rule.filter.as_ref(), flow))
         .map(|rule| rule.status);
     let Some(last) = matching.next() else {

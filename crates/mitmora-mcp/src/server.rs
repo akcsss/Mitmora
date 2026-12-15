@@ -62,13 +62,19 @@ impl fmt::Debug for McpConfig {
     }
 }
 
-/// Handle to a running MCP Streamable HTTP server.
+/// Handle to a running MCP Streamable HTTP server. Dropping the handle signals shutdown.
 pub struct RunningMcpServer {
     local_addr: SocketAddr,
     token: Option<String>,
     read_only: bool,
     shutdown: watch::Sender<bool>,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl Drop for RunningMcpServer {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+    }
 }
 
 impl fmt::Debug for RunningMcpServer {
@@ -107,9 +113,11 @@ impl RunningMcpServer {
     }
 
     /// Stops accepting new connections and shuts down active MCP sessions.
-    pub async fn shutdown(self) {
+    pub async fn shutdown(mut self) {
         let _ = self.shutdown.send(true);
-        let _ = self.task.await;
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
     }
 }
 
@@ -160,14 +168,16 @@ pub async fn start_server(
     let expected_token = token.clone().map(Arc::<str>::from);
 
     let task = tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
                         ct.cancel();
                         break;
                     }
                 }
+                Some(_) = connections.join_next(), if !connections.is_empty() => {}
                 accepted = listener.accept() => {
                     let (stream, _peer) = match accepted {
                         Ok(pair) => pair,
@@ -179,7 +189,7 @@ pub async fn start_server(
                     };
                     let svc = Arc::clone(&mcp_service);
                     let expected = expected_token.clone();
-                    tokio::spawn(async move {
+                    connections.spawn(async move {
                         let io = TokioIo::new(stream);
                         let handler = service_fn(move |req: Request<Incoming>| {
                             let svc = Arc::clone(&svc);
@@ -193,6 +203,7 @@ pub async fn start_server(
                 }
             }
         }
+        connections.shutdown().await;
     });
 
     tracing::info!(
@@ -207,7 +218,7 @@ pub async fn start_server(
         token,
         read_only,
         shutdown: shutdown_tx,
-        task,
+        task: Some(task),
     })
 }
 

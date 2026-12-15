@@ -94,6 +94,13 @@ enum Outcome {
 /// Callback reporting the paths picked in a file dialog (empty when cancelled).
 pub type PickedFiles = Box<dyn FnOnce(Vec<PathBuf>) + Send>;
 
+/// Which kind of background HAR task is running (for accurate error reporting if aborted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileTaskKind {
+    Export,
+    Import,
+}
+
 /// HAR dialog and background task state.
 #[derive(Debug)]
 pub struct FileTasks {
@@ -104,6 +111,7 @@ pub struct FileTasks {
     picked_tx: mpsc::Sender<Vec<PathBuf>>,
     picked_rx: mpsc::Receiver<Vec<PathBuf>>,
     task: Option<oneshot::Receiver<Outcome>>,
+    task_kind: Option<FileTaskKind>,
 }
 
 impl Default for FileTasks {
@@ -116,6 +124,7 @@ impl Default for FileTasks {
             picked_tx,
             picked_rx,
             task: None,
+            task_kind: None,
         }
     }
 }
@@ -291,17 +300,26 @@ impl AppViewModel {
         let outcome = match task.try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => return changed,
             Ok(outcome) => outcome,
-            Err(oneshot::error::TryRecvError::Closed) => Outcome::Exported(Err(ServiceError::new(
-                "har_task_cancelled",
-                "file task ended without a result",
-            ))),
+            Err(oneshot::error::TryRecvError::Closed) => {
+                let err =
+                    ServiceError::new("har_task_cancelled", "file task ended without a result");
+                match self.files.task_kind {
+                    Some(FileTaskKind::Import) => Outcome::Imported(vec![Err(err)]),
+                    _ => Outcome::Exported(Err(err)),
+                }
+            }
         };
         self.files.task = None;
+        self.files.task_kind = None;
         self.report_file_outcome(outcome);
         true
     }
 
     fn spawn_file_task(&mut self, work: FileWork, paths: Vec<PathBuf>) {
+        let kind = match &work {
+            FileWork::Export(_) => FileTaskKind::Export,
+            FileWork::Import => FileTaskKind::Import,
+        };
         let runtime = Arc::clone(self.runtime());
         let work = move || match work {
             FileWork::Export(ids) => Outcome::Exported(match paths.first() {
@@ -320,6 +338,7 @@ impl AppViewModel {
             Err(_) => drop(tx.send(work())),
         }
         self.files.task = Some(rx);
+        self.files.task_kind = Some(kind);
         self.poll_file_tasks();
     }
 

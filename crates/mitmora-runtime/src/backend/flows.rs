@@ -47,6 +47,33 @@ fn edit_rejection(runtime: &Runtime, id: FlowId) -> ServiceError {
     }
 }
 
+pub(crate) fn materialize_http_flow(
+    store: &mitmora_store::FlowStore,
+    flow: &mut HttpFlow,
+) -> Result<(), ServiceError> {
+    if matches!(flow.request.body, Body::Spilled { .. }) {
+        let bytes = store.read_body(&flow.request.body).map_err(|err| {
+            ServiceError::new(
+                "spilled_body_unavailable",
+                format!("cannot read spilled request body: {err}"),
+            )
+        })?;
+        flow.request.body = Body::from(bytes);
+    }
+    if let Some(resp) = &mut flow.response
+        && matches!(resp.body, Body::Spilled { .. })
+    {
+        let bytes = store.read_body(&resp.body).map_err(|err| {
+            ServiceError::new(
+                "spilled_body_unavailable",
+                format!("cannot read spilled response body: {err}"),
+            )
+        })?;
+        resp.body = Body::from(bytes);
+    }
+    Ok(())
+}
+
 pub(crate) fn flow_matches(store: &mitmora_store::FlowStore, flow: &Flow, filter: &Filter) -> bool {
     FlowRef::of(flow).is_some_and(|flow| filter.matches_with(flow, &ProtoDecoder(store)))
 }
@@ -620,8 +647,8 @@ impl FlowService for Runtime {
     fn set_mark(&self, id: FlowId, mark: String) -> Result<Arc<Flow>, ServiceError> {
         self.store
             .mutate(id, |flow| match flow {
-                Flow::Http(http) => http.marked = mark,
-                Flow::Tcp(tcp) | Flow::Udp(tcp) | Flow::Dns(tcp) => tcp.marked = mark,
+                Flow::Http(http) => http.marked = mark.clone(),
+                Flow::Tcp(tcp) | Flow::Udp(tcp) | Flow::Dns(tcp) => tcp.marked = mark.clone(),
                 _ => {}
             })
             .ok_or_else(|| edit_rejection(self, id))
@@ -630,8 +657,8 @@ impl FlowService for Runtime {
     fn set_comment(&self, id: FlowId, comment: String) -> Result<Arc<Flow>, ServiceError> {
         self.store
             .mutate(id, |flow| match flow {
-                Flow::Http(http) => http.comment = comment,
-                Flow::Tcp(tcp) | Flow::Udp(tcp) | Flow::Dns(tcp) => tcp.comment = comment,
+                Flow::Http(http) => http.comment = comment.clone(),
+                Flow::Tcp(tcp) | Flow::Udp(tcp) | Flow::Dns(tcp) => tcp.comment = comment.clone(),
                 _ => {}
             })
             .ok_or_else(|| edit_rejection(self, id))
@@ -669,10 +696,15 @@ impl FlowService for Runtime {
     }
 
     fn delete(&self, id: FlowId) -> bool {
+        // Unblock any interception waiter before deleting the flow from the store.
+        let _ = self.interception.kill(id);
         self.store.remove(id)
     }
 
     fn clear(&self) {
+        for id in self.interception.intercepted() {
+            let _ = self.interception.kill(id);
+        }
         self.store.clear();
     }
 
@@ -729,18 +761,23 @@ impl FlowService for Runtime {
                     ));
                 };
                 let mut cloned = http.clone();
+                materialize_http_flow(&self.store, &mut cloned)?;
                 apply_patch(&mut cloned, &patch)?;
                 Some(cloned)
             }
             // If the caller edited the intercepted flow via `update_flow` before calling
             // `resume_flow` without an inline patch, forward the stored edits to the proxy.
-            None if self.store.is_modified(id) => self.store.get(id).and_then(|stored| {
-                if let Flow::Http(http) = stored.as_ref() {
-                    Some(http.clone())
+            None if self.store.is_modified(id) => {
+                if let Some(stored) = self.store.get(id)
+                    && let Flow::Http(http) = stored.as_ref()
+                {
+                    let mut cloned = http.clone();
+                    materialize_http_flow(&self.store, &mut cloned)?;
+                    Some(cloned)
                 } else {
                     None
                 }
-            }),
+            }
             None => None,
         };
         let resumed = self.interception.resume(id, edited);

@@ -1048,12 +1048,21 @@ fn late_flow_events_neither_roll_rows_back_nor_resurrect_cleared_flows() {
 
 /// Real-store benchmark: 100 000 flows go through the store and bus like captured
 /// traffic, then the list is filtered and the first flow's detail opened. Run in release:
-/// `cargo test -p mitmora-ui --release --test view_model real_store_benchmark -- --ignored
-/// --nocapture`, and record the printed timings in `docs/benchmarks.md`.
+/// `cargo test -p mitmora-ui --release --test view_model performance_real_store_100k -- --ignored
+/// --nocapture`.
 #[test]
 #[ignore = "benchmark; run in release and record the numbers"]
-fn real_store_benchmark_100k_flows_events_filter_and_detail() {
-    let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
+fn performance_real_store_100k_flows_events_filter_and_detail() {
+    let runtime = Arc::new(
+        Runtime::build(RuntimeConfig {
+            store_limits: mitmora_runtime::StoreLimits {
+                max_flows: 100_000,
+                ..mitmora_runtime::StoreLimits::default()
+            },
+            ..RuntimeConfig::default()
+        })
+        .unwrap(),
+    );
     let mut vm = AppViewModel::new(Arc::clone(&runtime), Arc::new(NoopMcpController));
     let count = 100_000;
     let flows: Vec<Flow> = (0..count)
@@ -1070,7 +1079,6 @@ fn real_store_benchmark_100k_flows_events_filter_and_detail() {
     let started = Instant::now();
     for (i, flow) in flows.iter().enumerate() {
         runtime.store().upsert(flow.clone());
-        runtime.publish(BusEvent::FlowAdded(Arc::new(flow.clone())));
         if i % 1000 == 999 {
             vm.poll_events();
         }

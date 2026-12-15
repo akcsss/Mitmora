@@ -139,8 +139,13 @@ fn show_intercept_banner(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignToke
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            let draft_ready = vm.draft.flow_id == vm.selected_flow;
             let resume = format!("{} {}", icons::PLAY, vm.i18n.t("intercept-resume"));
-            if primary_button(ui, &resume, tokens).clicked() {
+            if ui
+                .add_enabled_ui(draft_ready, |ui| primary_button(ui, &resume, tokens))
+                .inner
+                .clicked()
+            {
                 // Intercepted flows render the editor directly; always send any draft edits
                 // relative to the baseline (unchanged drafts produce an empty/no-op patch).
                 vm.resume_selected(true);

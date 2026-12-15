@@ -45,11 +45,35 @@ impl PluginFlowSource for RuntimeFlowSource {
     }
 
     fn har(&self, ids: &[String]) -> Result<String, String> {
+        /// Maximum serialized HAR size returned to a script plugin in one call (16 MiB).
+        const MAX_PLUGIN_HAR_BYTES: usize = 16 * 1024 * 1024;
+        struct BoundedWriter {
+            buf: Vec<u8>,
+            limit: usize,
+        }
+        impl std::io::Write for BoundedWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                if self.buf.len().saturating_add(data.len()) > self.limit {
+                    return Err(std::io::Error::other(format!(
+                        "HAR export exceeds plugin limit ({} bytes)",
+                        self.limit
+                    )));
+                }
+                self.buf.extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
         let ids: Vec<FlowId> = ids.iter().filter_map(|id| id.parse().ok()).collect();
-        let mut output = Vec::new();
+        let mut output = BoundedWriter {
+            buf: Vec::new(),
+            limit: MAX_PLUGIN_HAR_BYTES,
+        };
         crate::backend::har::write_flows(&self.store, &ids, &mut output)
             .map_err(|error| error.to_string())?;
-        String::from_utf8(output).map_err(|error| error.to_string())
+        String::from_utf8(output.buf).map_err(|error| error.to_string())
     }
 }
 

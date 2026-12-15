@@ -43,6 +43,14 @@ impl Node {
             Node::Test(predicate) => predicate.matches(subject),
         }
     }
+
+    pub(crate) fn inspects_body(&self) -> bool {
+        match self {
+            Node::And(nodes) | Node::Or(nodes) => nodes.iter().any(Node::inspects_body),
+            Node::Not(node) => node.inspects_body(),
+            Node::Test(predicate) => matches!(predicate, Predicate::Body(_, _)),
+        }
+    }
 }
 
 /// Parses a whole expression.

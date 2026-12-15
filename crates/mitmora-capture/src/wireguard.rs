@@ -87,6 +87,12 @@ impl WireGuardKeys {
             .unwrap_or(Path::new("."));
         fs::create_dir_all(parent)?;
         let mut tmp = NamedTempFile::new_in(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            tmp.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
         let keys = KeyFile {
             server_key: STANDARD.encode(self.server.to_bytes()),
             client_key: STANDARD.encode(self.client.to_bytes()),

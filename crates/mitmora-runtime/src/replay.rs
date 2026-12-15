@@ -77,9 +77,11 @@ impl Replayer {
         };
         check(flow)?;
         let mut flow = flow.clone();
-        if matches!(flow.request.body, mitmora_model::Body::Spilled { .. })
-            && let Ok(bytes) = self.store.read_body(&flow.request.body)
-        {
+        if matches!(flow.request.body, mitmora_model::Body::Spilled { .. }) {
+            let bytes = self
+                .store
+                .read_body(&flow.request.body)
+                .map_err(|_| ReplayError::MissingContent)?;
             flow.request.body = mitmora_model::Body::from(bytes);
         }
         flow.start_replay(now());
@@ -116,7 +118,7 @@ struct Claim {
 impl Drop for Claim {
     fn drop(&mut self) {
         if !self.settled {
-            self.store.mutate(self.id, |flow| {
+            self.store.update_runtime_state(self.id, |flow| {
                 if let Flow::Http(http) = flow
                     && http.live
                 {

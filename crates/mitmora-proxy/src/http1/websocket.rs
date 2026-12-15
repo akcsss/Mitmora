@@ -238,8 +238,11 @@ impl<'a> Relay<'a> {
                     .writer
                     .message(message.kind, &message.content, fragments)
             });
+        /// Maximum kept WebSocket messages per flow when `store_streamed_bodies` is off,
+        /// preventing unbounded metadata growth from tiny/empty frames.
+        const MAX_KEPT_MESSAGES: usize = 10_000;
         if let Some(limit) = self.keep {
-            messages.limit_last(index, limit);
+            messages.limit_last_bounded(index, limit, MAX_KEPT_MESSAGES);
         }
         frames
     }

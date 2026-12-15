@@ -180,7 +180,7 @@ async fn open(
     };
     match &destination.server_name {
         None => Ok(upstream),
-        Some(_) if upstream.info.tls.is_some() => Ok(upstream),
+        Some(_) if upstream.target_tls => Ok(upstream),
         Some(name) => upstream
             .start_tls(context.upstream_tls.offering(offer_h2), name.clone())
             .await
@@ -267,7 +267,9 @@ async fn send_head(
     request: &Request,
     end_of_stream: bool,
 ) -> Result<(ResponseFuture, h2::SendStream<Bytes>), Failure> {
-    let head = request_to_h2(request).map_err(|error| Failure::respond(502, error.to_string()))?;
+    let outbound = crate::http1::sanitize_outbound_request(request, None);
+    let head =
+        request_to_h2(&outbound).map_err(|error| Failure::respond(502, error.to_string()))?;
     let mut sender = sender
         .ready()
         .await

@@ -86,6 +86,11 @@ impl Filter {
         &self.pattern
     }
 
+    /// Whether evaluating this filter inspects request/response bodies (`~b`, `~bq`, `~bs`).
+    pub fn inspects_body(&self) -> bool {
+        self.root.inspects_body()
+    }
+
     /// Whether `flow` matches, searching bodies as transferred.
     pub fn matches<'a>(&self, flow: impl Into<FlowRef<'a>>) -> bool {
         self.matches_with(flow, &NoDecoding)

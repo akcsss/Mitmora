@@ -27,16 +27,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) struct Upstream {
     pub(crate) conn: Conn<BoxStream>,
     pub(crate) info: ServerConn,
+    /// Whether TLS has been completed with the target server itself (distinct from any outer
+    /// TLS transport to an `https://` upstream proxy).
+    pub(crate) target_tls: bool,
     /// Set on a connection to an upstream proxy that plain HTTP requests are forwarded to.
     pub(crate) forwarding: Option<Arc<UpstreamProxy>>,
 }
 
 impl Upstream {
-    /// Opens a TCP connection to `address`; the error is a user-facing message.
-    pub(crate) async fn connect(address: &(String, u16)) -> Result<Self, String> {
-        Self::connect_checked(address, None).await
-    }
-
     /// Opens a TCP connection to `address`, rejecting targets that resolve to one of the
     /// proxy's own listening sockets in `listeners` to prevent self-connect loops.
     pub(crate) async fn connect_checked(
@@ -112,19 +110,41 @@ impl Upstream {
         Ok(Self {
             conn: Conn::new(Box::new(stream)),
             info,
+            target_tls: false,
             forwarding: None,
         })
     }
 
-    /// Performs the TLS handshake on this connection; the error is a user-facing message.
+    /// Performs the TLS handshake with the target server; records target TLS info and marks
+    /// `target_tls = true`.
     pub(crate) async fn start_tls(
         self,
         config: Arc<ClientConfig>,
         server_name: ServerName<'static>,
     ) -> Result<Self, String> {
+        self.start_tls_inner(config, server_name, true).await
+    }
+
+    /// Performs the outer TLS handshake with an `https://` upstream proxy without marking the
+    /// target server itself as TLS-established.
+    pub(crate) async fn start_proxy_tls(
+        self,
+        config: Arc<ClientConfig>,
+        server_name: ServerName<'static>,
+    ) -> Result<Self, String> {
+        self.start_tls_inner(config, server_name, false).await
+    }
+
+    async fn start_tls_inner(
+        self,
+        config: Arc<ClientConfig>,
+        server_name: ServerName<'static>,
+        is_target: bool,
+    ) -> Result<Self, String> {
         let Self {
             conn,
             mut info,
+            target_tls,
             forwarding,
         } = self;
         let (stream, pending) = conn.into_parts();
@@ -159,11 +179,14 @@ impl Upstream {
             }
             Err(_) => return Err("TLS handshake with the server timed out".to_owned()),
         };
-        record_handshake(&mut tls, stream.get_ref().1);
-        info.tls = Some(tls);
+        if is_target {
+            record_handshake(&mut tls, stream.get_ref().1);
+            info.tls = Some(tls);
+        }
         Ok(Self {
             conn: Conn::new(Box::new(stream)),
             info,
+            target_tls: target_tls || is_target,
             forwarding,
         })
     }
@@ -171,17 +194,8 @@ impl Upstream {
     /// Sends the request head (not flushed); the body follows separately.
     pub(crate) async fn send_head(&mut self, request: &Request) -> io::Result<()> {
         let mut head = Vec::new();
-        match &self.forwarding {
-            Some(proxy) => encode_request_head(&proxy.forwarded(request), &mut head),
-            None if request.headers.get("proxy-connection").is_some() => {
-                // Strip the hop-by-hop Proxy-Connection header before forwarding to an origin
-                // server (RFC 9110 §7.6.1) without mutating the recorded client request.
-                let mut outbound = request.clone();
-                outbound.headers.remove("proxy-connection");
-                encode_request_head(&outbound, &mut head);
-            }
-            None => encode_request_head(request, &mut head),
-        }
+        let outbound = sanitize_outbound_request(request, self.forwarding.as_deref());
+        encode_request_head(&outbound, &mut head);
         self.conn.write(&head).await
     }
 
@@ -198,6 +212,29 @@ impl Upstream {
         )
         .await?;
         self.conn.flush().await
+    }
+}
+
+/// Prepares a request for transmission to the next hop without mutating the recorded client
+/// flow: strips client-supplied hop-by-hop proxy headers (`Proxy-Connection`,
+/// `Proxy-Authorization`) so credentials never leak to origin servers or unrelated proxies,
+/// and applies this proxy's own `upstream_auth` when forwarding through an upstream proxy.
+pub(crate) fn sanitize_outbound_request<'a>(
+    request: &'a Request,
+    forwarding: Option<&UpstreamProxy>,
+) -> std::borrow::Cow<'a, Request> {
+    if let Some(proxy) = forwarding {
+        return std::borrow::Cow::Owned(proxy.forwarded(request));
+    }
+    if request.headers.get("proxy-connection").is_some()
+        || request.headers.get("proxy-authorization").is_some()
+    {
+        let mut outbound = request.clone();
+        outbound.headers.remove("proxy-connection");
+        outbound.headers.remove("proxy-authorization");
+        std::borrow::Cow::Owned(outbound)
+    } else {
+        std::borrow::Cow::Borrowed(request)
     }
 }
 

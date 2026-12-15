@@ -353,6 +353,48 @@ mod tests {
     }
 
     #[test]
+    fn every_static_i18n_call_exists_in_builtin_locales() {
+        fn visit(dir: &std::path::Path, missing: &mut Vec<String>, defined: &BTreeSet<&str>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    visit(&path, missing, defined);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+                    && let Ok(src) = std::fs::read_to_string(&path)
+                {
+                    let code = src.split("#[cfg(test)]").next().unwrap_or(&src);
+                    for needle in [".t(\"", ".t_with(\"", ".t_text(\""] {
+                        let mut rest = code;
+                        while let Some(pos) = rest.find(needle) {
+                            rest = &rest[pos + needle.len()..];
+                            if let Some(end) = rest.find('"') {
+                                let key = &rest[..end];
+                                if !key.is_empty()
+                                    && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                                    && !defined.contains(key)
+                                {
+                                    missing.push(format!("{}: {key}", path.display()));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let defined = keys(EN_FTL);
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = Vec::new();
+        visit(&src_dir, &mut missing, &defined);
+        assert!(
+            missing.is_empty(),
+            "i18n keys referenced in UI source but missing from en.ftl: {missing:?}"
+        );
+    }
+
+    #[test]
     fn plugin_language_is_selectable_and_falls_back_to_english() {
         let mut i18n = I18n::new(Locale::ZhCn);
         i18n.add_language_pack("ja", "日本語", "toolbar-clear = クリア\n");

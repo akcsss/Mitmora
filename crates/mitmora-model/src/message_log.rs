@@ -109,10 +109,16 @@ impl<T: LoggedMessage> MessageLog<T> {
     /// so a connection keeps about `limit` bytes of content. Does nothing unless that message
     /// is the newest one: an addon may have removed it, and then nothing else must go.
     pub fn limit_last(&mut self, index: usize, limit: usize) {
+        self.limit_last_bounded(index, limit, usize::MAX);
+    }
+
+    /// Like [`Self::limit_last`], also enforcing a maximum number of kept messages so many
+    /// tiny or empty frames cannot accumulate unbounded metadata.
+    pub fn limit_last_bounded(&mut self, index: usize, max_bytes: usize, max_messages: usize) {
         let Some(last) = self.last().filter(|_| index + 1 == self.len()) else {
             return;
         };
-        if self.content_len() - last.content_len() >= limit {
+        if self.len() > max_messages || self.content_len() - last.content_len() >= max_bytes {
             self.omit_last();
         }
     }

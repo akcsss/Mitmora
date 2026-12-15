@@ -295,6 +295,8 @@ pub struct Runtime {
     onboarding_host: String,
     fonts: Arc<dyn FontDiscovery>,
     system_proxy: Option<ManagedSystemProxy<Box<dyn SystemProxy>>>,
+    /// The exact proxy listener address currently wired into the OS system proxy, if any.
+    system_proxy_target_addr: Mutex<Option<std::net::SocketAddr>>,
     detected_upstream: Mutex<Option<String>>,
     cert_trust: Box<dyn CertTrust>,
     net_info: Arc<dyn NetInfo>,
@@ -457,6 +459,7 @@ impl Runtime {
             onboarding_host: config.onboarding_host,
             fonts: config.fonts,
             system_proxy,
+            system_proxy_target_addr: Mutex::new(None),
             detected_upstream: Mutex::new(None),
             cert_trust: config.cert_trust,
             net_info: config.net_info,
@@ -500,10 +503,17 @@ impl Runtime {
         let listen = format!("@{}:{}", addr.ip(), addr.port());
         let spec = format!("upstream:{upstream_url}{listen}");
         ModeSpec::parse(&spec).map_err(|err| ServiceError::new("invalid_mode", err.to_string()))?;
-        let swapping = &self.swapping_primary_mode;
-        swapping.store(true, std::sync::atomic::Ordering::SeqCst);
+        struct SwapGuard<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for SwapGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.swapping_primary_mode
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _swap_guard = SwapGuard(&self.swapping_primary_mode);
         let result = self.swap_primary_mode(&current, &spec, &listen).await;
-        swapping.store(false, std::sync::atomic::Ordering::SeqCst);
+        drop(_swap_guard);
         self.release_system_proxy_without_listener();
         result
     }
@@ -539,6 +549,32 @@ impl Runtime {
     /// Opens an invocation bound to the currently loaded plugin instance.
     pub fn plugin_session(&self, id: &PluginId) -> Option<PluginSession> {
         PluginSession::new(self.plugins.host(), id)
+    }
+
+    /// Atomically resolves a plugin-contributed `mitmora.mcpTool` by its `<plugin_id>.<tool>`
+    /// name against a single [`PluginHost`] generation, returning the pinned [`PluginSession`],
+    /// raw tool declaration and the plugin's [`Permissions`] from that same snapshot.
+    pub fn resolve_mcp_tool(
+        &self,
+        full_name: &str,
+    ) -> Option<(PluginSession, serde_json::Value, Permissions)> {
+        let host = self.plugins.host();
+        let point: ExtensionPointName = "mitmora.mcpTool".parse().ok()?;
+        for (plugin, ext_map) in host.extensions(&point) {
+            let tool_name = ext_map
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| ext_map.get("id").and_then(serde_json::Value::as_str))?;
+            if format!("{plugin}.{tool_name}") == full_name {
+                let perms = host
+                    .loaded()
+                    .find(|p| p.descriptor().id() == plugin)
+                    .map(|p| p.descriptor().permissions().clone())?;
+                let session = PluginSession::new(Arc::clone(&host), plugin)?;
+                return Some((session, serde_json::Value::Object(ext_map.clone()), perms));
+            }
+        }
+        None
     }
 
     /// Whether a plugin ID is loaded and can currently provide its capabilities.
@@ -704,5 +740,6 @@ impl Runtime {
         for server in servers {
             server.shutdown().await;
         }
+        self.settle_orphaned_flows_if_idle();
     }
 }

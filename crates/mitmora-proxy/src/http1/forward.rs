@@ -113,9 +113,9 @@ impl Session {
         }
         let bad_gateway = |message| Failure::respond(502, message);
         let tcp = match self.upstream.take() {
-            // The tunnel's connection, opened before TLS with the server was started.
+            // The tunnel's connection, opened before TLS with the target server was started.
             Some(upstream)
-                if upstream.info.tls.is_none()
+                if !upstream.target_tls
                     && upstream.forwarding.is_none()
                     && upstream.info.address.as_ref() == Some(&destination.address) =>
             {
@@ -162,6 +162,10 @@ impl Session {
         flow: &mut HttpFlow,
     ) -> Result<Delivery, RoundTripError> {
         let mut response = self.read_final_head().await?;
+        // Lock inbound body framing to the wire headers the server actually sent, before any
+        // `response_headers` addon/rule can rewrite `Content-Length` or `Transfer-Encoding`.
+        let size = expected_body_size(&flow.request, Some(&response))
+            .map_err(|error| bad_gateway(format!("Cannot parse HTTP response: {error}")))?;
         response.timestamp_start = Some(now());
         flow.response = Some(response);
         self.context.addons.response_headers(flow).await;
@@ -173,8 +177,6 @@ impl Session {
         if becomes_tunnel(&flow.request, response) {
             return Ok(Delivery::Tunnel);
         }
-        let size = expected_body_size(&flow.request, Some(response))
-            .map_err(|error| bad_gateway(format!("Cannot parse HTTP response: {error}")))?;
         let limits = BodyLimits::new(&self.context.options);
         let upstream = connected(&mut self.upstream)?;
         let mut decoder = BodyDecoder::new(size);

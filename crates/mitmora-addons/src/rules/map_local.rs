@@ -108,7 +108,7 @@ fn safe_join(root: &Path, untrusted: &str) -> Option<PathBuf> {
 
 /// Answers the request from the first rule that has a file for it; with a 404 if rules apply
 /// but none of their files exist.
-pub(crate) async fn apply(rules: &[Guarded<MapLocal>], flow: &mut HttpFlow) {
+pub(crate) async fn apply(rules: &[Guarded<MapLocal>], flow: &mut HttpFlow, body_stage: bool) {
     if rules.is_empty() {
         return;
     }
@@ -118,6 +118,9 @@ pub(crate) async fn apply(rules: &[Guarded<MapLocal>], flow: &mut HttpFlow) {
         let Some(rule) = guarded.active() else {
             continue;
         };
+        if rule.filter.as_ref().is_some_and(Filter::inspects_body) != body_stage {
+            continue;
+        }
         let Some(candidates) = rule.candidates(flow, &url).await else {
             continue;
         };

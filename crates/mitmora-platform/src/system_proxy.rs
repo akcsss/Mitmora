@@ -214,12 +214,18 @@ impl<P: SystemProxy> ManagedSystemProxy<P> {
         let upstream = detect_existing_upstream(&prior, proxy_addr);
 
         if let Some(record) = &existing
-            && current.native.is_some()
-            && record.applied.as_ref() != Some(&current)
+            && let Some(applied) = &record.applied
         {
-            return Err(PlatformError::SystemProxy(
-                "proxy settings changed; restore before enabling again".into(),
-            ));
+            let externally_changed = if current.native.is_some() {
+                *applied != current
+            } else {
+                !is_partial_or_complete_apply(&current, &record.prior, applied)
+            };
+            if externally_changed {
+                return Err(PlatformError::SystemProxy(
+                    "proxy settings changed; restore before enabling again".into(),
+                ));
+            }
         }
         let next = if let Some(native) = &current.native {
             native.target(proxy_addr)?
@@ -295,8 +301,10 @@ impl<P: SystemProxy> ManagedSystemProxy<P> {
                 return Ok(outcome);
             }
             let current = self.backend.current()?;
-            // Before the first apply finished the OS may still show the prior settings.
-            if current != *applied && current != record.prior {
+            // A crash mid-way through writing ProxyEnable / ProxyServer / ProxyOverride leaves
+            // each field matching either `prior` or `applied`; restore `prior` in that case
+            // instead of treating a partial write as an external edit.
+            if !is_partial_or_complete_apply(&current, &record.prior, applied) {
                 let _ = fs::remove_file(&self.restore_file);
                 return Ok(RestoreOutcome::ChangedElsewhere);
             }
@@ -311,6 +319,19 @@ impl<P: SystemProxy> ManagedSystemProxy<P> {
     pub fn recover_if_dirty(&self) -> Result<RestoreOutcome, PlatformError> {
         self.disable()
     }
+}
+
+/// Returns `true` when every top-level field of `current` matches either `prior` or `applied`,
+/// which holds for an intact Mitmora configuration as well as a partial write interrupted
+/// between registry values.
+fn is_partial_or_complete_apply(
+    current: &SystemProxySnapshot,
+    prior: &SystemProxySnapshot,
+    applied: &SystemProxySnapshot,
+) -> bool {
+    (current.enabled == applied.enabled || current.enabled == prior.enabled)
+        && (current.server == applied.server || current.server == prior.server)
+        && (current.bypass == applied.bypass || current.bypass == prior.bypass)
 }
 
 fn write_record_atomic(path: &Path, record: &RestoreRecord) -> Result<(), PlatformError> {

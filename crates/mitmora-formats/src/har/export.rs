@@ -139,6 +139,7 @@ fn post_data(request: &Request, bodies: &dyn BodyReader) -> PostData {
         params,
         text,
         encoding,
+        truncated_size: request.body.is_truncated().then(|| request.body.size()),
     }
 }
 
@@ -166,6 +167,7 @@ fn response(response: &Response, bodies: &dyn BodyReader) -> HarResponse {
                     body.len()
                 )
             }),
+            truncated_size: truncated.then(|| response.body.size()),
         },
         redirect_url: header_text(&response.headers, "location"),
         headers_size: head_size(&response.headers),

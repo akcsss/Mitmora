@@ -3,11 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use mitmora_model::{Flow, FlowId, Headers};
+use mitmora_model::{Flow, FlowId};
 use mitmora_runtime::{
-    BusEvent, ContentViewInfo, ContentViewOutput, EventService, FilterParseError, FlowDiff,
-    FlowPatch, FlowService, MessagePatch, ModeService, ModeStatus, OptionMeta, OptionService,
-    PluginService, PluginSummary, Runtime, SystemService, TlsFailureRecord,
+    BusEvent, ContentViewInfo, EventService, FilterParseError, FlowDiff, FlowService, ModeService,
+    ModeStatus, OptionMeta, OptionService, PluginService, PluginSummary, Runtime, SystemService,
+    TlsFailureRecord,
 };
 use tokio::sync::broadcast;
 
@@ -108,89 +108,8 @@ impl McpController for NoopMcpController {
     }
 }
 
-/// Editable draft for an intercepted or stored HTTP flow (FR-ACT-001/002).
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct EditDraft {
-    /// Flow id this draft belongs to.
-    pub flow_id: Option<FlowId>,
-    /// HTTP method.
-    pub method: String,
-    /// Full request URL.
-    pub url: String,
-    /// Request headers (`Name: Value` per line).
-    pub req_headers: String,
-    /// Request body text.
-    pub req_body: String,
-    /// Response status code text.
-    pub status_code: String,
-    /// Response headers (`Name: Value` per line).
-    pub resp_headers: String,
-    /// Response body text.
-    pub resp_body: String,
-    /// Marker text.
-    pub mark: String,
-    /// Comment text.
-    pub comment: String,
-    /// The values the draft was created from. Only fields that differ from it are sent, so an
-    /// untouched body keeps its original raw (possibly compressed or binary) bytes.
-    pub baseline: Option<Box<EditDraft>>,
-}
-
-impl EditDraft {
-    /// Creates a draft whose baseline is its own initial content.
-    pub fn with_baseline(mut self) -> Self {
-        self.baseline = None;
-        self.baseline = Some(Box::new(self.clone()));
-        self
-    }
-
-    /// Converts this draft into a [`FlowPatch`] for resume, edit or edit-and-replay. Without a
-    /// baseline every field counts as edited.
-    pub fn to_patch(&self, include_response: bool) -> FlowPatch {
-        let base = self.baseline.as_deref();
-        let changed = |pick: fn(&EditDraft) -> &String| base.is_none_or(|b| pick(b) != pick(self));
-        let trimmed = |text: &str| (!text.trim().is_empty()).then(|| text.trim().to_owned());
-        let request = MessagePatch {
-            method: changed(|d| &d.method)
-                .then(|| trimmed(&self.method))
-                .flatten(),
-            url: changed(|d| &d.url).then(|| trimmed(&self.url)).flatten(),
-            headers: changed(|d| &d.req_headers).then(|| parse_headers_text(&self.req_headers)),
-            decoded_body: changed(|d| &d.req_body).then(|| self.req_body.as_bytes().to_vec()),
-            ..Default::default()
-        };
-        let response = include_response.then(|| MessagePatch {
-            status_code: changed(|d| &d.status_code)
-                .then(|| self.status_code.trim().parse::<u16>().ok())
-                .flatten(),
-            headers: changed(|d| &d.resp_headers).then(|| parse_headers_text(&self.resp_headers)),
-            decoded_body: changed(|d| &d.resp_body).then(|| self.resp_body.as_bytes().to_vec()),
-            ..Default::default()
-        });
-        let keep = |patch: MessagePatch| (patch != MessagePatch::default()).then_some(patch);
-        FlowPatch {
-            request: keep(request),
-            response: response.and_then(keep),
-            marked: changed(|d| &d.mark).then(|| self.mark.clone()),
-            comment: changed(|d| &d.comment).then(|| self.comment.clone()),
-        }
-    }
-}
-
-/// Cached decoded & rendered detail for the currently selected flow.
-#[derive(Debug, Default, Clone)]
-pub struct DetailCache {
-    /// Flow id that produced this cache.
-    pub flow_id: Option<FlowId>,
-    /// Selected content view id (`"auto"` or explicit id) for request body.
-    pub req_view_id: String,
-    /// Chosen content view id and rendered lines for request body.
-    pub req_rendered: Option<(String, ContentViewOutput)>,
-    /// Selected content view id (`"auto"` or explicit id) for response body.
-    pub resp_view_id: String,
-    /// Chosen content view id and rendered lines for response body.
-    pub resp_rendered: Option<(String, ContentViewOutput)>,
-}
+pub(crate) use crate::model::draft::format_headers_text;
+pub use crate::model::draft::{DetailCache, EditDraft};
 
 /// Top-level workspace page shown in the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -843,6 +762,11 @@ impl AppViewModel {
             self.selection.select_only(id);
         }
         self.editing_selected = false;
+        // Immediately discard any previous flow's draft so a background large-body render can
+        // never let edits from an earlier flow leak onto the newly selected flow.
+        if self.draft.flow_id != id {
+            self.draft = EditDraft::default();
+        }
         if self.detail_tab == DetailTabId::WebSocket {
             let is_ws = id
                 .and_then(|fid| self.runtime.get(fid))
@@ -877,12 +801,15 @@ impl AppViewModel {
     /// Recomputes cached ContentView output and edit draft for the selected flow.
     pub fn refresh_selected_detail(&mut self) {
         let Some(id) = self.selected_flow else {
+            self.detail_jobs.cancel();
             self.detail_cache.flow_id = None;
             self.detail_cache.req_rendered = None;
             self.detail_cache.resp_rendered = None;
+            self.draft = EditDraft::default();
             return;
         };
         let Some(flow) = self.runtime.get(id) else {
+            self.detail_jobs.cancel();
             return;
         };
         if self.detail_cache.flow_id != Some(id) {
@@ -890,11 +817,14 @@ impl AppViewModel {
             self.show_response_headers = false;
             self.detail_cache.req_rendered = None;
             self.detail_cache.resp_rendered = None;
+            self.draft = EditDraft::default();
         }
         self.detail_cache.flow_id = Some(id);
         let Flow::Http(http) = flow.as_ref() else {
+            self.detail_jobs.cancel();
             self.detail_cache.req_rendered = None;
             self.detail_cache.resp_rendered = None;
+            self.draft = EditDraft::default();
             return;
         };
 
@@ -1108,27 +1038,44 @@ impl AppViewModel {
             }
             UiActionId::ReplayFlow => {
                 if let Some(id) = self.selected_flow {
+                    let patch = if self.editing_selected && self.draft.flow_id == Some(id) {
+                        match self.draft.try_to_patch(false) {
+                            Ok(p) => Some(p),
+                            Err(err) => {
+                                self.notify_error(err);
+                                return;
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     let rt = Arc::clone(&self.runtime);
-                    let patch = self.editing_selected.then(|| self.draft.to_patch(false));
                     if let Ok(handle) = tokio::runtime::Handle::try_current() {
                         handle.spawn(async move {
-                            let _ = FlowService::replay(rt.as_ref(), id, patch).await;
+                            if let Err(err) = FlowService::replay(rt.as_ref(), id, patch).await {
+                                tracing::warn!(%id, error = %err, "flow replay failed");
+                            }
                         });
                     }
                     self.editing_selected = false;
                 }
             }
             UiActionId::DuplicateFlow => {
-                if let Some(id) = self.selected_flow
-                    && let Ok(copy) = self.runtime.duplicate(id)
-                {
-                    self.poll_events();
-                    self.select_flow(Some(copy.id()));
+                if let Some(id) = self.selected_flow {
+                    match self.runtime.duplicate(id) {
+                        Ok(copy) => {
+                            self.poll_events();
+                            self.select_flow(Some(copy.id()));
+                        }
+                        Err(err) => self.notify_error(err.message),
+                    }
                 }
             }
             UiActionId::RevertFlow => {
                 if let Some(id) = self.selected_flow {
-                    let _ = self.runtime.revert(id);
+                    if let Err(err) = self.runtime.revert(id) {
+                        self.notify_error(err.message);
+                    }
                     self.poll_events();
                 }
             }
@@ -1217,11 +1164,17 @@ impl AppViewModel {
     /// Resumes the currently selected intercepted flow using the current draft edits.
     pub fn resume_selected(&mut self, with_edits: bool) {
         let Some(id) = self.selected_flow else { return };
-        let patch = if with_edits {
+        let patch = if with_edits && self.draft.flow_id == Some(id) {
             let has_resp = self
                 .selected_flow_data()
                 .is_some_and(|f| matches!(f.as_ref(), Flow::Http(h) if h.response.is_some()));
-            Some(self.draft.to_patch(has_resp))
+            match self.draft.try_to_patch(has_resp) {
+                Ok(patch) => Some(patch),
+                Err(err) => {
+                    self.notify_error(err);
+                    return;
+                }
+            }
         } else {
             None
         };
@@ -1244,8 +1197,15 @@ impl AppViewModel {
     /// Saves marker and comment edits for the selected flow.
     pub fn save_mark_and_comment(&mut self) {
         let Some(id) = self.selected_flow else { return };
-        let _ = self.runtime.set_mark(id, self.draft.mark.clone());
-        let _ = self.runtime.set_comment(id, self.draft.comment.clone());
+        if self.draft.flow_id != Some(id) {
+            return;
+        }
+        if let Err(err) = self.runtime.set_mark(id, self.draft.mark.clone()) {
+            self.notify_error(err.message);
+        }
+        if let Err(err) = self.runtime.set_comment(id, self.draft.comment.clone()) {
+            self.notify_error(err.message);
+        }
         self.poll_events();
     }
 
@@ -1480,33 +1440,6 @@ impl AppViewModel {
             translated
         }
     }
-}
-
-pub(crate) fn format_headers_text(headers: &Headers) -> String {
-    headers
-        .iter()
-        .map(|(k, v)| {
-            format!(
-                "{}: {}",
-                String::from_utf8_lossy(k),
-                String::from_utf8_lossy(v)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn parse_headers_text(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .filter_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            let k = k.trim();
-            if k.is_empty() {
-                return None;
-            }
-            Some((k.to_owned(), v.trim().to_owned()))
-        })
-        .collect()
 }
 
 /// Whether a mode specification is the regular or upstream HTTP proxy.

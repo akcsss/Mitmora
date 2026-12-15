@@ -133,6 +133,11 @@ impl StickyCookie {
         }
     }
 
+    /// Whether the sticky-cookie filter requires the request body to decide.
+    pub(crate) fn inspects_body(&self) -> bool {
+        self.filter.inspects_body()
+    }
+
     /// Replaces the `Cookie` header of a matching request with the remembered cookies that
     /// apply to it, if there are any.
     pub(crate) fn request(&self, flow: &mut HttpFlow, now: f64) {

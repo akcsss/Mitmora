@@ -110,6 +110,12 @@ impl Drop for FlowStore {
     }
 }
 
+enum CommitOutcome {
+    Committed(Committed),
+    Conflict,
+    Rejected,
+}
+
 impl FlowStore {
     /// Creates an empty in-memory store without body spilling.
     pub fn new(limits: StoreLimits) -> Self {
@@ -205,15 +211,18 @@ impl FlowStore {
 
     /// Applies an in-place user edit to a stored flow, saving the pre-edit snapshot on the
     /// first edit so [`FlowStore::revert`] can undo it.
-    pub fn mutate(&self, id: FlowId, edit: impl FnOnce(&mut Flow)) -> Option<Arc<Flow>> {
+    pub fn mutate(&self, id: FlowId, edit: impl FnMut(&mut Flow)) -> Option<Arc<Flow>> {
         self.mutate_with_events(id, edit).map(|(flow, _)| flow)
     }
 
-    /// Applies an edit within the body budget and returns the published store events.
+    /// Applies `edit` to flow `id` using optimistic concurrency (`Arc::ptr_eq` CAS retry up to
+    /// 4 attempts) so concurrent recorder or UI updates are never silently overwritten by a
+    /// stale snapshot. Returns the updated flow and store events, or `None` if the flow does not
+    /// exist, exceeded the body budget, or remained contended.
     pub fn mutate_with_events(
         &self,
         id: FlowId,
-        edit: impl FnOnce(&mut Flow),
+        mut edit: impl FnMut(&mut Flow),
     ) -> Option<(Arc<Flow>, Vec<StoreEvent>)> {
         let outcome: Result<_, std::convert::Infallible> =
             self.try_mutate_with_events(id, |flow| {
@@ -230,58 +239,104 @@ impl FlowStore {
     pub fn try_mutate_with_events<E>(
         &self,
         id: FlowId,
-        edit: impl FnOnce(&mut Flow) -> Result<(), E>,
+        mut edit: impl FnMut(&mut Flow) -> Result<(), E>,
     ) -> Result<Option<Committed>, E> {
-        let Some(mut updated) = ({
-            let inner = self.lock();
-            inner.flows.get(&id).map(|(_, f)| (**f).clone())
-        }) else {
-            return Ok(None);
-        };
-        edit(&mut updated)?;
-        Ok(self.commit_edit(id, updated))
+        const MAX_CAS_RETRIES: usize = 4;
+        for _ in 0..MAX_CAS_RETRIES {
+            let Some(base) = ({
+                let inner = self.lock();
+                inner.flows.get(&id).map(|(_, f)| Arc::clone(f))
+            }) else {
+                return Ok(None);
+            };
+            let mut updated = (*base).clone();
+            edit(&mut updated)?;
+            match self.commit_edit_if_unchanged(id, &base, updated) {
+                CommitOutcome::Committed(committed) => return Ok(Some(committed)),
+                CommitOutcome::Conflict => continue,
+                CommitOutcome::Rejected => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
-    fn commit_edit(&self, id: FlowId, mut updated: Flow) -> Option<Committed> {
+    /// Updates runtime lifecycle state (e.g. cancelling a replay or settling flows when a mode
+    /// stops) without creating or altering the user's undo snapshot (`originals`).
+    pub fn update_runtime_state(
+        &self,
+        id: FlowId,
+        update: impl FnOnce(&mut Flow),
+    ) -> Option<Arc<Flow>> {
+        let mut to_delete = Vec::new();
+        let updated = {
+            let mut inner = self.lock();
+            let (seq, old) = inner.flows.get(&id).cloned()?;
+            let mut next = (*old).clone();
+            update(&mut next);
+            let next = Arc::new(next);
+            retain_spills(&mut inner, &next);
+            inner.body_bytes += next.body_size();
+            inner.body_bytes -= old.body_size();
+            release_spills(&mut inner, &old, &mut to_delete);
+            inner.flows.insert(id, (seq, Arc::clone(&next)));
+            next
+        };
+        delete_files(to_delete);
+        self.publish(vec![StoreEvent::Updated(Arc::clone(&updated))]);
+        Some(updated)
+    }
+
+    fn commit_edit_if_unchanged(
+        &self,
+        id: FlowId,
+        expected: &Arc<Flow>,
+        mut updated: Flow,
+    ) -> CommitOutcome {
         self.maybe_spill_flow(&mut updated);
         let updated = Arc::new(updated);
 
         let mut to_delete = Vec::new();
         let mut events = Vec::new();
-        let accepted = {
+        let outcome = {
             let mut inner = self.lock();
             retain_spills(&mut inner, &updated);
-            let accepted = if let Some((seq, old)) = inner.flows.get(&id).cloned() {
-                let original = inner.originals.get(&id).unwrap_or(&old);
-                if original.body_size().saturating_add(updated.body_size())
-                    > self.limits.max_body_bytes
-                {
-                    false
+            let outcome = if let Some((seq, old)) = inner.flows.get(&id).cloned() {
+                if !Arc::ptr_eq(&old, expected) {
+                    CommitOutcome::Conflict
                 } else {
-                    if !inner.originals.contains_key(&id) {
-                        retain_spills(&mut inner, &old);
-                        inner.body_bytes += old.body_size();
-                        inner.originals.insert(id, Arc::clone(&old));
+                    let original = inner.originals.get(&id).unwrap_or(&old);
+                    if original.body_size().saturating_add(updated.body_size())
+                        > self.limits.max_body_bytes
+                    {
+                        CommitOutcome::Rejected
+                    } else {
+                        if !inner.originals.contains_key(&id) {
+                            retain_spills(&mut inner, &old);
+                            inner.body_bytes += old.body_size();
+                            inner.originals.insert(id, Arc::clone(&old));
+                        }
+                        inner.body_bytes += updated.body_size();
+                        inner.body_bytes -= old.body_size();
+                        release_spills(&mut inner, &old, &mut to_delete);
+                        inner.flows.insert(id, (seq, Arc::clone(&updated)));
+                        events.push(StoreEvent::Updated(Arc::clone(&updated)));
+                        self.evict(&mut inner, &mut events, &mut to_delete);
+                        CommitOutcome::Committed((Arc::clone(&updated), events.clone()))
                     }
-                    inner.body_bytes += updated.body_size();
-                    inner.body_bytes -= old.body_size();
-                    release_spills(&mut inner, &old, &mut to_delete);
-                    inner.flows.insert(id, (seq, Arc::clone(&updated)));
-                    events.push(StoreEvent::Updated(Arc::clone(&updated)));
-                    self.evict(&mut inner, &mut events, &mut to_delete);
-                    true
                 }
             } else {
-                false
+                CommitOutcome::Rejected
             };
-            if !accepted {
+            if !matches!(outcome, CommitOutcome::Committed(_)) {
                 release_spills(&mut inner, &updated, &mut to_delete);
             }
-            accepted
+            outcome
         };
         delete_files(to_delete);
-        self.publish(events.clone());
-        accepted.then_some((updated, events))
+        if matches!(outcome, CommitOutcome::Committed(_)) {
+            self.publish(events);
+        }
+        outcome
     }
 
     /// Whether the flow has user edits that can be undone with [`FlowStore::revert`].

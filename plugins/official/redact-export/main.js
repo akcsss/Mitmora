@@ -61,15 +61,26 @@ function redactJson(value, hits) {
   return typeof value === "string" ? redactJwts(value, hits) : value;
 }
 
-function redactCookieHeader(value, hits) {
+function redactRequestCookieHeader(value, hits) {
   return value
     .split(";")
     .map((part) => {
       const eq = part.indexOf("=");
       if (eq < 0) return part;
+      return part.slice(0, eq + 1) + hits.hit(REDACTED);
+    })
+    .join(";");
+}
+
+function redactSetCookieHeader(value, hits) {
+  return value
+    .split(";")
+    .map((part, index) => {
+      const eq = part.indexOf("=");
+      if (eq < 0) return part;
       const name = part.slice(0, eq).trim();
-      // Attributes of Set-Cookie (Path, Expires, ...) are not secret.
-      if (/^(path|domain|expires|max-age|samesite)$/i.test(name)) return part;
+      // Only attributes after the leading `name=value` cookie pair are non-secret.
+      if (index > 0 && /^(path|domain|expires|max-age|samesite)$/i.test(name)) return part;
       return part.slice(0, eq + 1) + hits.hit(REDACTED);
     })
     .join(";");
@@ -78,7 +89,8 @@ function redactCookieHeader(value, hits) {
 function redactHeaders(headers, hits) {
   for (const header of headers || []) {
     const name = String(header.name).toLowerCase();
-    if (name === "cookie" || name === "set-cookie") header.value = redactCookieHeader(header.value, hits);
+    if (name === "cookie") header.value = redactRequestCookieHeader(String(header.value), hits);
+    else if (name === "set-cookie") header.value = redactSetCookieHeader(String(header.value), hits);
     else if (SECRET_HEADERS.has(name) || SECRET_NAME.test(name)) header.value = hits.hit(REDACTED);
     else if (URL_HEADERS.has(name)) header.value = redactUrl(String(header.value), hits);
     else header.value = redactJwts(String(header.value), hits);
@@ -94,7 +106,7 @@ function redactCookies(cookies, hits) {
 
 function redactPairs(pairs, hits) {
   for (const pair of pairs || []) {
-    if (SECRET_NAME.test(pair.name)) pair.value = hits.hit(REDACTED);
+    if (SECRET_NAME.test(pair.name) || SECRET_URL_PARAM.test(pair.name)) pair.value = hits.hit(REDACTED);
     else if (typeof pair.value === "string") pair.value = redactJwts(pair.value, hits);
   }
 }
@@ -149,7 +161,15 @@ function redactEntry(entry, hits) {
   redactCookies(request.cookies, hits);
   if (request.postData) {
     redactPairs(request.postData.params, hits);
-    request.postData.text = redactBody(request.postData.text, request.postData.mimeType, hits);
+    if (request.postData.encoding === "base64") {
+      if (request.postData.text) {
+        request.postData.text = "";
+        delete request.postData.encoding;
+        request.postData.comment = hits.hit(BINARY_REMOVED);
+      }
+    } else {
+      request.postData.text = redactBody(request.postData.text, request.postData.mimeType, hits);
+    }
   }
   const response = entry.response || {};
   redactHeaders(response.headers, hits);
@@ -166,6 +186,15 @@ function redactEntry(entry, hits) {
     content.text = redactBody(content.text, content.mimeType, hits);
   }
   if (response.redirectURL) response.redirectURL = redactUrl(response.redirectURL, hits);
+  // WebSocket payloads and free-form flow comments cannot be safely parsed for secrets.
+  if (Array.isArray(entry._webSocketMessages) && entry._webSocketMessages.length > 0) {
+    for (const msg of entry._webSocketMessages) {
+      if (msg && msg.data) msg.data = hits.hit(REDACTED);
+    }
+  }
+  if (typeof entry.comment === "string" && entry.comment !== "") {
+    entry.comment = hits.hit(REDACTED);
+  }
 }
 
 /** Redacts a HAR document in place; returns the number of values replaced. */

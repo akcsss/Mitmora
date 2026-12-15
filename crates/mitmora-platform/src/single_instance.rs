@@ -149,13 +149,20 @@ fn acquire_windows(name: &str) -> Result<SingleInstanceOutcome, PlatformError> {
     // SAFETY: `GetLastError` reads the thread-local Win32 error set immediately by `CreateMutexW`.
     let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     if already {
-        // Signal the primary instance's activation event, then close our handles.
+        // Signal the primary instance's activation event, retrying briefly in case the primary
+        // just acquired the mutex and has not created its activation event yet.
         // SAFETY: `event_name` is NUL-terminated UTF-16; returned handle is closed if non-null.
         unsafe {
-            let ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
-            if !ev.is_null() {
-                SetEvent(ev);
-                CloseHandle(ev);
+            for attempt in 0..5 {
+                let ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
+                if !ev.is_null() {
+                    SetEvent(ev);
+                    CloseHandle(ev);
+                    break;
+                }
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
             }
             CloseHandle(mutex);
         }
@@ -202,7 +209,15 @@ fn acquire_unix(name: &str) -> Result<SingleInstanceOutcome, PlatformError> {
             })
         }
         None => {
-            let _ = std::os::unix::net::UnixStream::connect(&sock_path);
+            // Retry briefly in case the primary just acquired the lock and is binding its socket.
+            for attempt in 0..5 {
+                if std::os::unix::net::UnixStream::connect(&sock_path).is_ok() {
+                    break;
+                }
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
             SingleInstanceOutcome::AlreadyRunning
         }
     })

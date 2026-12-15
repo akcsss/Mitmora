@@ -181,9 +181,9 @@ impl CertTrust for WindowsCertTrust {
             CERT_STORE_ADD_REPLACE_EXISTING, CertAddEncodedCertificateToStore, CertCloseStore,
             PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
         };
-        let store = Self::open_root_store(false)?;
         let len = u32::try_from(cert_der.len())
             .map_err(|_| PlatformError::CertTrust("certificate DER too large".into()))?;
+        let store = Self::open_root_store(false)?;
         // SAFETY: `store` is a valid writable HCERTSTORE and `cert_der` is a valid byte slice.
         let ok = unsafe {
             CertAddEncodedCertificateToStore(

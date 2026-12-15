@@ -38,10 +38,13 @@ pub(crate) struct UpstreamProxy {
 }
 
 impl UpstreamProxy {
-    /// The request as the upstream proxy receives it: absolute form, with credentials.
+    /// The request as the upstream proxy receives it: absolute form, with client proxy headers
+    /// stripped and replaced by this proxy's configured `upstream_auth` (if any).
     pub(crate) fn forwarded(&self, request: &Request) -> Request {
         let mut forwarded = request.clone();
         forwarded.authority = host_port(&request.scheme, &request.host, request.port).into();
+        forwarded.headers.remove("proxy-connection");
+        forwarded.headers.remove("proxy-authorization");
         self.authorize(&mut forwarded.headers);
         forwarded
     }
@@ -69,7 +72,7 @@ impl UpstreamProxy {
         let name = ServerName::try_from(self.server.host.clone())
             .map_err(|_| format!("Invalid upstream proxy host: {}", self.server.host))?;
         upstream
-            .start_tls(context.upstream_tls.offering(false), name)
+            .start_proxy_tls(context.upstream_tls.offering(false), name)
             .await
     }
 
@@ -119,6 +122,19 @@ impl Route {
             })),
             _ => Self::Direct,
         }
+    }
+
+    /// Resolves the outbound route from active proxy `options` (used by replay so replayed
+    /// requests follow the same upstream proxy & authentication policy as live traffic).
+    pub(crate) fn for_options(options: &crate::options::Options) -> Self {
+        for raw in &options.mode {
+            if let Ok(spec) = crate::mode::ModeSpec::parse(raw)
+                && matches!(spec.mode(), Mode::Upstream(_))
+            {
+                return Self::for_mode(spec.mode(), options.upstream_auth.as_deref());
+            }
+        }
+        Self::Direct
     }
 
     /// A connection carrying bytes to `address`: TCP, or a tunnel through the upstream proxy.

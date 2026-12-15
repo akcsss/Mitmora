@@ -5,6 +5,7 @@ pub mod appearance;
 pub mod capture;
 pub mod clock;
 pub mod detail_jobs;
+pub mod draft;
 pub mod files;
 pub mod flow_row;
 pub mod hosts;
@@ -38,10 +39,10 @@ pub use preferences::UiPreferences;
 pub use process_picker::{ProcessGroup, ProcessPicker, ProcessTarget};
 pub use selection::{ClickModifiers, FlowSelection};
 
+pub use draft::{DetailCache, EditDraft};
 pub use flow_row::{FlowRow, QuickFilter, SortDirection, format_duration, format_size};
 pub use state::{
-    ActivePage, AppViewModel, DetailCache, EditDraft, McpController, McpStatus, NoopMcpController,
-    SettingsCategory,
+    ActivePage, AppViewModel, McpController, McpStatus, NoopMcpController, SettingsCategory,
 };
 pub use system::{SystemNotice, SystemState};
 pub use toast::{Toast, ToastLevel, Toasts};

@@ -249,7 +249,7 @@ fn lan_step(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<Sys
         copy_row(ui, vm, &vm.i18n.t("onboarding-proxy-addr"), &proxy, tokens)
     } else {
         ui.label(
-            RichText::new(vm.i18n.t("system-lan-none"))
+            RichText::new(vm.i18n.t("system-lan-empty"))
                 .size(12.5)
                 .color(tokens.text_muted),
         );

@@ -144,6 +144,13 @@ pub(super) struct PostData {
     /// `base64` for a body that is not text (as for response content; not in the HAR spec).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+    /// Original total byte size when the captured body was truncated (Mitmora HAR extension).
+    #[serde(
+        rename = "_mitmoraTruncatedSize",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub truncated_size: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -159,6 +166,13 @@ pub(super) struct Content {
     pub encoding: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// Original total byte size when the captured body was truncated (Mitmora HAR extension).
+    #[serde(
+        rename = "_mitmoraTruncatedSize",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub truncated_size: Option<u64>,
 }
 
 /// Phase durations in milliseconds; `-1` when not applicable. `connect` includes `ssl`.

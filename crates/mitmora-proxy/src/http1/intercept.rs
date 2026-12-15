@@ -116,7 +116,7 @@ impl Session {
             // Look at the decrypted bytes, and at the server's once TLS with it is up.
             let server = upstream
                 .as_mut()
-                .filter(|upstream| upstream.info.tls.is_some())
+                .filter(|upstream| upstream.target_tls)
                 .map(|upstream| &mut upstream.conn);
             match self.sniff(server).await {
                 Sniffed::Closed => return Next::Close,
@@ -238,7 +238,7 @@ pub(super) async fn secure_upstream(
     destination: &Destination,
 ) -> Option<Upstream> {
     let upstream = match upstream {
-        Some(upstream) if upstream.info.tls.is_some() => return Some(upstream),
+        Some(upstream) if upstream.target_tls => return Some(upstream),
         Some(upstream) => upstream,
         None => route
             .tunnel(context, &destination.address)

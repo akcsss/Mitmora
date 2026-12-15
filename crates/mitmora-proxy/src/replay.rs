@@ -6,6 +6,8 @@
 //! server named by its request. The request is sent as HTTP/1.1 and the response is buffered
 //! (there is no client to stream it to), up to `body_size_limit`.
 
+use std::time::Duration;
+
 use mitmora_model::{FlowError, HttpFlow, Request, Response};
 use mitmora_proto::http1::{BodyDecoder, expected_body_size, parse_response_head};
 use mitmora_proto::http2::downgrade_request;
@@ -14,7 +16,11 @@ use crate::body::ReadError;
 use crate::body::{BodyLimits, Received, receive};
 use crate::clock::now;
 use crate::http1::{Destination, Http1Body, Upstream, announced_length};
+use crate::route::Route;
 use crate::server::{Context, Proxy};
+
+/// Overall deadline for one replayed request so a stalling origin cannot block the replay queue.
+const REPLAY_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl Proxy {
     /// Replays the request of `flow` as a new run of the same flow and returns it as it ended:
@@ -24,7 +30,15 @@ impl Proxy {
     pub async fn replay(&self, mut flow: HttpFlow) -> HttpFlow {
         flow.start_replay(now());
         let context = self.context();
-        if let Err(message) = exchange(&context, &mut flow).await {
+        let outcome =
+            match tokio::time::timeout(REPLAY_TIMEOUT, exchange(&context, &mut flow)).await {
+                Ok(result) => result,
+                Err(_) => Err(format!(
+                    "Replay timed out after {}s",
+                    REPLAY_TIMEOUT.as_secs()
+                )),
+            };
+        if let Err(message) = outcome {
             tracing::debug!(url = %flow.request.url(), error = %message, "replay failed");
             flow.error = Some(FlowError {
                 msg: message,
@@ -72,10 +86,15 @@ async fn exchange(context: &Context, flow: &mut HttpFlow) -> Result<(), String> 
     unless_killed(flow)
 }
 
-/// A connection to the server the request names.
+/// A connection to the server the request names, obeying active upstream proxy routing and
+/// self-connect loop protection.
 async fn connect(context: &Context, request: &Request) -> Result<Upstream, String> {
     let destination = Destination::for_request(request, None).map_err(|failure| failure.message)?;
-    let upstream = Upstream::connect(&destination.address).await?;
+    let route = Route::for_options(&context.options);
+    let upstream = match destination.server_name {
+        None => route.plain_http(context, &destination.address).await?,
+        Some(_) => route.tunnel(context, &destination.address).await?,
+    };
     match destination.server_name {
         None => Ok(upstream),
         Some(name) => {

@@ -165,9 +165,14 @@ impl AppViewModel {
         let Flow::Http(http) = flow.as_ref() else {
             return false;
         };
+        let id = http.id;
+        // Coalesce duplicate render requests for the same flow while its background job is
+        // already in flight, avoiding spawning redundant OS threads during rapid updates.
+        if self.detail_jobs.pending == Some(id) && self.detail_cache.flow_id == Some(id) {
+            return true;
+        }
         self.detail_jobs.generation += 1;
         let generation = self.detail_jobs.generation;
-        let id = http.id;
         let runtime = Arc::clone(self.runtime());
         let tx = self.detail_jobs.tx.clone();
         let job_flow = Arc::clone(&flow);

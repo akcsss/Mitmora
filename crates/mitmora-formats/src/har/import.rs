@@ -63,10 +63,16 @@ fn request(entry: &Entry, start: f64, end: f64) -> Option<Request> {
     if request.is_http2() && !request.headers.contains("host") {
         request.authority = host_port(&request.scheme, &request.host, request.port).into();
     }
-    if let Some(post) = &har.post_data
-        && !post.text.is_empty()
-    {
-        request.set_body(text_body(&post.text, post.encoding.as_deref()));
+    if let Some(post) = &har.post_data {
+        let bytes = text_body(&post.text, post.encoding.as_deref());
+        if let Some(total) = post.truncated_size {
+            request.body = Body::Truncated {
+                prefix: bytes,
+                size: total,
+            };
+        } else if !post.text.is_empty() {
+            request.set_body(bytes);
+        }
     }
     Some(request)
 }
@@ -78,10 +84,16 @@ fn response(har: &HarResponse, start: f64, end: f64) -> Option<Response> {
         return None;
     }
     let content = &har.content;
-    let body = content.text.as_deref().map_or(Bytes::new(), |text| {
+    let body_bytes = content.text.as_deref().map_or(Bytes::new(), |text| {
         text_body(text, content.encoding.as_deref())
     });
-    let mut response = Response::new(har.status, headers(&har.headers), body);
+    let mut response = Response::new(har.status, headers(&har.headers), body_bytes.clone());
+    if let Some(total) = content.truncated_size {
+        response.body = Body::Truncated {
+            prefix: body_bytes,
+            size: total,
+        };
+    }
     if !har.status_text.is_empty() {
         response.reason = Bytes::from(har.status_text.clone());
     }

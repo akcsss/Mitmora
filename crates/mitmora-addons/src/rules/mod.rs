@@ -162,6 +162,27 @@ impl RuleOptions {
         "stickycookie",
     ];
 
+    /// Returns `true` if setting `name` to `values` would reference any local filesystem path
+    /// (parsed with the real rule separator syntax, before touching disk).
+    pub fn references_local_file(name: &str, values: &[&str]) -> Result<bool, Error> {
+        match name {
+            "map_local" => Ok(!values.is_empty()),
+            "modify_headers" | "modify_body" => {
+                for &value in values {
+                    let parsed =
+                        spec::parse_spec(value).map_err(|reason| invalid(name, value, reason))?;
+                    let replacement = Replacement::parse(parsed.replacement)
+                        .map_err(|reason| invalid(name, value, reason))?;
+                    if matches!(replacement, Replacement::File(_)) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Sets an option from its textual form; list options take every value, the others
     /// exactly one. Values are checked by [`Rules::new`].
     pub fn set(&mut self, name: &str, values: &[&str]) -> Result<(), Error> {
@@ -379,11 +400,10 @@ impl Addon for Rules {
         if request_pending(flow) {
             modify_headers::apply(&self.modify_headers, flow, Side::Request).await;
         }
-    }
-
-    async fn request(&self, flow: &mut HttpFlow) {
+        // Header-only rules run before any body is streamed upstream so large streaming
+        // requests are still blocked, mapped or rewritten before touching the origin server.
         if request_pending(flow) {
-            block_list::apply(&self.block_list, flow);
+            block_list::apply(&self.block_list, flow, false);
         }
         if self.anticache {
             flow.request.headers.remove("if-modified-since");
@@ -393,15 +413,36 @@ impl Addon for Rules {
             flow.request.headers.set("accept-encoding", "identity");
         }
         if request_pending(flow) {
-            map_remote::apply(&self.map_remote, flow);
+            map_remote::apply(&self.map_remote, flow, false);
         }
         if request_pending(flow) {
-            map_local::apply(&self.map_local, flow).await;
+            map_local::apply(&self.map_local, flow, false).await;
+        }
+        if request_pending(flow)
+            && let Some(sticky_cookie) = &self.sticky_cookie
+            && !sticky_cookie.inspects_body()
+        {
+            sticky_cookie.request(flow, now());
+        }
+    }
+
+    async fn request(&self, flow: &mut HttpFlow) {
+        if request_pending(flow) {
+            block_list::apply(&self.block_list, flow, true);
+        }
+        if request_pending(flow) {
+            map_remote::apply(&self.map_remote, flow, true);
+        }
+        if request_pending(flow) {
+            map_local::apply(&self.map_local, flow, true).await;
         }
         if request_pending(flow) {
             modify_body::apply(&self.modify_body, flow).await;
         }
-        if let Some(sticky_cookie) = &self.sticky_cookie {
+        if request_pending(flow)
+            && let Some(sticky_cookie) = &self.sticky_cookie
+            && sticky_cookie.inspects_body()
+        {
             sticky_cookie.request(flow, now());
         }
     }

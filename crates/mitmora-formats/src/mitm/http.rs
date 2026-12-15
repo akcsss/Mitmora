@@ -64,14 +64,20 @@ fn message_state(
     timestamp_end: Option<f64>,
     body_bytes: &impl Fn(&Body) -> io::Result<Bytes>,
 ) -> io::Result<Map> {
-    Ok(map([
+    let mut out = map([
         ("http_version", version.clone().into()),
         ("headers", headers_state(headers)),
         ("content", body_bytes(body)?.into()),
         ("trailers", trailers.map(headers_state).into()),
         ("timestamp_start", timestamp_start.into()),
         ("timestamp_end", timestamp_end.into()),
-    ]))
+    ]);
+    if let Body::Truncated { size, .. } = body
+        && let Ok(size) = i64::try_from(*size)
+    {
+        out.insert("mitmora_body_truncated_size".to_owned(), size.into());
+    }
+    Ok(out)
 }
 
 fn headers_state(headers: &Headers) -> Value {
@@ -101,6 +107,16 @@ fn read_headers(value: Value) -> io::Result<Headers> {
 
 pub(super) fn read_request(value: Value) -> io::Result<Request> {
     let mut state = value.map()?;
+    let content = state.optional("content", Value::bytes)?.unwrap_or_default();
+    let truncated_size: Option<i64> =
+        state.optional("mitmora_body_truncated_size", Value::integer)?;
+    let body = match truncated_size.and_then(|n| u64::try_from(n).ok()) {
+        Some(size) => Body::Truncated {
+            prefix: content,
+            size,
+        },
+        None => content.into(),
+    };
     Ok(Request {
         host: state.field("host")?.text()?,
         port: state.field("port")?.integer()?,
@@ -110,10 +126,7 @@ pub(super) fn read_request(value: Value) -> io::Result<Request> {
         path: state.field("path")?.bytes()?,
         http_version: state.field("http_version")?.bytes()?,
         headers: read_headers(state.field("headers")?)?,
-        body: state
-            .optional("content", Value::bytes)?
-            .unwrap_or_default()
-            .into(),
+        body,
         trailers: state.optional("trailers", read_headers)?,
         stream: false,
         timestamp_start: state.optional("timestamp_start", Value::time)?,
@@ -123,15 +136,22 @@ pub(super) fn read_request(value: Value) -> io::Result<Request> {
 
 pub(super) fn read_response(value: Value) -> io::Result<Response> {
     let mut state = value.map()?;
+    let content = state.optional("content", Value::bytes)?.unwrap_or_default();
+    let truncated_size: Option<i64> =
+        state.optional("mitmora_body_truncated_size", Value::integer)?;
+    let body = match truncated_size.and_then(|n| u64::try_from(n).ok()) {
+        Some(size) => Body::Truncated {
+            prefix: content,
+            size,
+        },
+        None => content.into(),
+    };
     Ok(Response {
         http_version: state.field("http_version")?.bytes()?,
         status_code: state.field("status_code")?.integer()?,
         reason: state.field("reason")?.bytes()?,
         headers: read_headers(state.field("headers")?)?,
-        body: state
-            .optional("content", Value::bytes)?
-            .unwrap_or_default()
-            .into(),
+        body,
         trailers: state.optional("trailers", read_headers)?,
         stream: false,
         timestamp_start: state.optional("timestamp_start", Value::time)?,

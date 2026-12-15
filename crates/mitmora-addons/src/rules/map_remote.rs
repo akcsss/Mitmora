@@ -40,8 +40,11 @@ impl MapRemote {
 }
 
 /// Rewrites the URL with every matching rule in turn.
-pub(crate) fn apply(rules: &[Guarded<MapRemote>], flow: &mut HttpFlow) {
+pub(crate) fn apply(rules: &[Guarded<MapRemote>], flow: &mut HttpFlow, body_stage: bool) {
     for rule in rules.iter().filter_map(Guarded::active) {
+        if rule.filter.as_ref().is_some_and(Filter::inspects_body) != body_stage {
+            continue;
+        }
         if !matches(rule.filter.as_ref(), flow) {
             continue;
         }

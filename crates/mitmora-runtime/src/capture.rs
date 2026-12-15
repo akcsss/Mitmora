@@ -69,7 +69,17 @@ impl Runtime {
             Mode::WireGuard(key_file) => {
                 let bind = self.wireguard_bind(&spec).await?;
                 let path = key_path(self.ca_dir.as_deref(), key_file);
+                let existed = path.as_ref().is_some_and(|p| p.exists());
                 let keys = WireGuardKeys::load_or_create(path.as_deref()).map_err(start_error)?;
+                #[cfg(windows)]
+                if !existed
+                    && let Some(path) = path.as_deref()
+                    && let Err(err) = mitmora_platform::restrict_new_secret(path)
+                {
+                    tracing::warn!(path = %path.display(), %err, "cannot tighten WireGuard key file ACL");
+                }
+                #[cfg(not(windows))]
+                let _ = existed;
                 let (capture, bound) = CaptureServer::wireguard(&keys, bind)
                     .await
                     .map_err(start_error)?;

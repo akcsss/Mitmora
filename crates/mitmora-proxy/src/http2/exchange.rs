@@ -95,10 +95,18 @@ impl Stream {
         addons.request_headers(flow).await;
         Failure::unless_killed(flow)?;
         let limits = BodyLimits::new(&context.options);
-        let streamed = match self.receive_request(flow, limits).await? {
-            Some(sent) => self.receive_response(flow, sent, limits).await?,
-            // An addon answered; a request already sent is abandoned with its server stream.
-            None => false,
+        let streamed = if flow.response.is_some() {
+            // An addon/rule already answered during `request_headers` (e.g. `block_list` or
+            // `map_local`); never stream or open an upstream request.
+            addons.request(flow).await;
+            Failure::unless_killed(flow)?;
+            false
+        } else {
+            match self.receive_request(flow, limits).await? {
+                Some(sent) => self.receive_response(flow, sent, limits).await?,
+                // An addon answered; a request already sent is abandoned with its server stream.
+                None => false,
+            }
         };
         flow.live = false;
         addons.response(flow).await;
