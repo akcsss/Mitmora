@@ -2,6 +2,26 @@
 
 All notable changes to Mitmora are documented in this file.
 
+## [1.1.2] - 2026-12-15
+
+### Proxy Engine, Routing & Security
+
+- **Pre-send streaming rules**: evaluate header-only `block_list`, `map_remote`, `map_local`, `anticache`, `anticomp`, and `stickycookie` rules during `request_headers` before large streaming requests touch upstream servers; expose `Filter::inspects_body()`.
+- **Upstream proxy TLS separation & hop-by-hop isolation**: separate outer HTTPS proxy TLS from target server TLS (`target_tls` / `start_proxy_tls`), and strip client `Proxy-Connection` and `Proxy-Authorization` headers uniformly across HTTP/1, HTTP/2, and proxy chains.
+- **Replay routing, timeouts & bounds**: route replayed requests through active upstream proxy settings with self-connect protection and a 60s overall timeout; tighten initial HTTP/1 request-head timeout to 15s (60s keep-alive idle); lock HTTP/1 inbound response framing before `response_headers` hooks run; cap kept WebSocket messages per flow (10,000); format rustls handshake errors cleanly; match `stickycookie` on `pretty_host()`.
+
+### MCP, CLI, Formats & Plugins
+
+- **CLI & MCP fixes**: fix `mitmora plugin exec` extension point lookup (`mitmora.cliCommand`), apply `update_flow` edits on `resume_flow` / `resume_all`, expose runtime rule options via `OptionService` with typed `RuleOptions::references_local_file()` MCP protection, print WireGuard client config and honor `--listen` host in CLI, and bind MCP plugin invocations to a single `PluginSession` generation.
+- **Format integrity & redaction**: preserve `Body::Truncated` state across HAR (`_mitmoraTruncatedSize`) and `.mitm` round-trips so truncated requests are never replayed as complete; harden the official `redact-export` plugin for binary request bodies, `queryString`, `Cookie` vs `Set-Cookie`, `_webSocketMessages`, and flow comments.
+- **Server & sandbox hardening**: enforce a 16 MiB budget on host-side `mitmora.flows.har()`, gracefully shut down MCP accept/connection tasks on `Drop`, log request-stage script `response` warnings via `tracing::warn!`, let `--plugin` dev dirs override installed copies without `DuplicateId`, and align `plugin list` columns.
+
+### Store, Platform, Desktop UI & Packaging
+
+- **Store & runtime consistency**: add optimistic CAS concurrency retries to `FlowStore::mutate`, separate runtime lifecycle updates from user undo snapshots, kill pending interceptions on delete/clear/mode stop, materialize spilled bodies at resume/replay boundaries, and write HAR exports via unique `.part` temp files with single-pass body reads.
+- **Platform integration**: allow Linux `cert install`/`uninstall` directly as `root` without `pkexec`, map macOS system proxy authorization cancellation to `auth_cancelled`, discover Unix LAN IPv4 addresses even without a default route, recover interrupted Windows partial registry writes safely, track exact system-proxy listener bindings with RAII swap guards, align `selftest` trust reporting, restrict WireGuard key file permissions, and add retry tolerance for single-instance wakeups.
+- **Desktop UI & docs**: reset edit drafts immediately on flow selection and guard against stale background-render drafts, validate edited status codes and header lines strictly, add in-app two-click confirmation before CA uninstall, refresh system state on window focus, keep non-default ports in URL/host lists, localize WebSocket/transport message counts and built-in plugin descriptions, clear stale notices on language switch, move toasts to bottom-right with distinct neutral cancellation styling, fix HAR HTTP-only export counts, default file dialogs to Downloads/Home, fix onboarding empty-LAN key (`system-lan-empty`) with a static i18n key verification test, update `docs/user-guide.md` for Windows/macOS/Linux, and add email to DEB `Maintainer`.
+
 ## [1.1.1] - 2026-12-15
 
 ### Security & Robustness
