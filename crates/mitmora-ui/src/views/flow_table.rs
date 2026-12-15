@@ -241,7 +241,7 @@ pub(crate) fn show_flow_table(ui: &mut Ui, vm: &mut AppViewModel, tokens: &Desig
                             let (fg, bg) = tokens.method_pill_colors(&row.method);
                             pill_badge(ui, &row.method, fg, bg);
                         }
-                        FlowColumnId::Url => url_cell(ui, row, tokens),
+                        FlowColumnId::Url => url_cell(ui, row, &vm.i18n, tokens),
                         FlowColumnId::Status => {
                             let (label, fg) = if row.intercepted {
                                 (held_label.clone(), tokens.warning_fg)
@@ -352,15 +352,29 @@ fn index_cell(ui: &mut Ui, row: &FlowRow, tokens: &DesignTokens) {
     );
 }
 
-/// Host in full colour followed by the muted path, cut with an ellipsis.
-fn url_cell(ui: &mut Ui, row: &FlowRow, tokens: &DesignTokens) {
+/// Host in full colour followed by the muted path (and localized message count for transport
+/// or WebSocket flows), cut with an ellipsis.
+fn url_cell(ui: &mut Ui, row: &FlowRow, i18n: &crate::i18n::I18n, tokens: &DesignTokens) {
     let font = egui::FontId::proportional(13.0);
     let mut job = egui::text::LayoutJob::default();
     let format = |color| egui::TextFormat::simple(font.clone(), color);
     job.append(&row.host, 0.0, format(tokens.text_primary));
     job.append(&row.path, 0.0, format(tokens.text_muted));
+    let suffix = row.message_count.map(|count| {
+        format!(
+            " · {}",
+            i18n.t_with("flow-msg-count", &[("count", count as i64)])
+        )
+    });
+    if let Some(ref suffix) = suffix {
+        job.append(suffix, 0.0, format(tokens.text_muted));
+    }
+    let hover = match suffix {
+        Some(suffix) => format!("{}{}{}", row.host, row.path, suffix),
+        None => format!("{}{}", row.host, row.path),
+    };
     ui.add(egui::Label::new(job).truncate())
-        .on_hover_text(format!("{}{}", row.host, row.path));
+        .on_hover_text(hover);
 }
 
 /// Onboarding empty state: shows only what a real user needs to get traffic flowing —

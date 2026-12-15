@@ -93,9 +93,21 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         runtime.read_flow_file(FlowFileFormat::Mitm, &mut input)?;
     } else {
         for spec in &runtime.options().mode {
-            if let Err(err) = runtime.start_mode(spec).await {
-                runtime.stop_all_modes().await;
-                return Err(err.into());
+            match runtime.start_mode(spec).await {
+                Ok(status) => {
+                    if let Some(config) = runtime.wireguard_client_config(&status.spec) {
+                        writeln!(
+                            std::io::stdout(),
+                            "WireGuard client configuration ({}):\n{config}",
+                            status.spec
+                        )
+                        .context("cannot print WireGuard client configuration")?;
+                    }
+                }
+                Err(err) => {
+                    runtime.stop_all_modes().await;
+                    return Err(err.into());
+                }
             }
         }
     }
@@ -269,14 +281,36 @@ async fn handle_plugin(args: PluginArgs) -> anyhow::Result<()> {
         PluginAction::List => {
             let paths = resolve_paths(args.data_dir)?;
             let runtime = Runtime::build(RuntimeConfig::for_plugins(&paths))?;
-            for p in runtime.plugins() {
+            let plugins = runtime.plugins();
+            let id_width = plugins
+                .iter()
+                .map(|p| p.id.as_str().len())
+                .max()
+                .unwrap_or(16)
+                .max(16);
+            let ver_width = plugins
+                .iter()
+                .map(|p| p.version.to_string().len())
+                .max()
+                .unwrap_or(7)
+                .max(7);
+            let kind_width = plugins
+                .iter()
+                .map(|p| format!("{:?}", p.kind).len())
+                .max()
+                .unwrap_or(6)
+                .max(6);
+            for p in plugins {
                 writeln!(
                     out,
-                    "{:<32} {:<10} {:<10} {:?}",
+                    "{:<id_w$}  {:<ver_w$}  {:<kind_w$}  {:?}",
                     p.id,
                     p.version,
                     format!("{:?}", p.kind),
-                    p.status
+                    p.status,
+                    id_w = id_width,
+                    ver_w = ver_width,
+                    kind_w = kind_width,
                 )?;
             }
         }
@@ -297,7 +331,7 @@ async fn handle_plugin(args: PluginArgs) -> anyhow::Result<()> {
                 ..RuntimeConfig::for_plugins(&paths)
             })?;
             let declared = runtime
-                .extensions("cliCommand")
+                .extensions("mitmora.cliCommand")
                 .map_err(|e| anyhow::anyhow!(e.message))?
                 .into_iter()
                 .any(|(owner, ext)| {

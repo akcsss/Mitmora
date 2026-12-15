@@ -81,6 +81,7 @@ impl StickyCookie {
             return;
         };
         let request = &flow.request;
+        let req_host = request.pretty_host();
         let mut jar = self
             .jar
             .lock()
@@ -92,9 +93,9 @@ impl StickyCookie {
             };
             let (domain, host_only) = match cookie.domain {
                 Some(domain) => (domain.to_ascii_lowercase(), false),
-                None => (request.host.to_ascii_lowercase(), true),
+                None => (req_host.to_ascii_lowercase(), true),
             };
-            if !host_only && !domain_match(&request.host, &domain) {
+            if !host_only && !domain_match(&req_host, &domain) {
                 continue;
             }
             let origin = Origin {
@@ -139,6 +140,7 @@ impl StickyCookie {
             return;
         }
         let request = &flow.request;
+        let req_host = request.pretty_host();
         let https = request.scheme.eq_ignore_ascii_case(b"https");
         let path = String::from_utf8_lossy(&request.path);
         let jar = self
@@ -148,7 +150,7 @@ impl StickyCookie {
         let cookies: Vec<String> = jar
             .iter()
             .filter(|(origin, _)| {
-                origin.matches_host(&request.host)
+                origin.matches_host(&req_host)
                     && origin.port == request.port
                     && path.starts_with(origin.path.as_str())
             })
@@ -372,5 +374,75 @@ mod tests {
         );
         assert!(parse("novalue").is_none());
         assert!(parse("=x").is_none());
+    }
+
+    #[test]
+    fn host_only_cookie_uses_pretty_host_and_is_not_sent_to_subdomains() {
+        use bytes::Bytes;
+        use mitmora_model::{Body, ClientConn, Headers, Request, Response, ServerConn};
+
+        fn make_req(path: &str, host_header: &str) -> Request {
+            let mut headers = Headers::new();
+            headers.set("host", host_header.to_owned());
+            Request {
+                host: "127.0.0.1".to_owned(),
+                port: 18080,
+                method: Bytes::from_static(b"GET"),
+                scheme: Bytes::from_static(b"http"),
+                authority: Bytes::new(),
+                path: Bytes::copy_from_slice(path.as_bytes()),
+                http_version: Bytes::from_static(b"HTTP/1.1"),
+                headers,
+                body: Body::Empty,
+                trailers: None,
+                stream: false,
+                timestamp_start: None,
+                timestamp_end: None,
+            }
+        }
+
+        let jar = StickyCookie::new(Filter::parse("~all").unwrap());
+
+        let req1 = make_req("/setcookie", "test.local:18080");
+        let mut resp1 = Response::new(200, Headers::new(), Vec::new());
+        resp1.headers.append("set-cookie", "a=1; Path=/");
+        let mut flow1 = HttpFlow::new(
+            ClientConn::new(
+                "127.0.0.1:1".parse().unwrap(),
+                "127.0.0.1:8080".parse().unwrap(),
+                0.0,
+            ),
+            ServerConn::new(None),
+            req1,
+            0.0,
+        );
+        flow1.response = Some(resp1);
+        jar.response(&flow1, 100.0);
+
+        let mut flow_sub = HttpFlow::new(
+            ClientConn::new(
+                "127.0.0.1:2".parse().unwrap(),
+                "127.0.0.1:8080".parse().unwrap(),
+                0.0,
+            ),
+            ServerConn::new(None),
+            make_req("/", "api.test.local:18080"),
+            0.0,
+        );
+        jar.request(&mut flow_sub, 101.0);
+        assert!(flow_sub.request.headers.get("cookie").is_none());
+
+        let mut flow_exact = HttpFlow::new(
+            ClientConn::new(
+                "127.0.0.1:3".parse().unwrap(),
+                "127.0.0.1:8080".parse().unwrap(),
+                0.0,
+            ),
+            ServerConn::new(None),
+            make_req("/", "test.local:18080"),
+            0.0,
+        );
+        jar.request(&mut flow_exact, 101.0);
+        assert_eq!(flow_exact.request.headers.get_str("cookie"), Some("a=1"));
     }
 }

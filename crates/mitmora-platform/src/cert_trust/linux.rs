@@ -13,24 +13,29 @@ const PKEXEC: &str = "/usr/bin/pkexec";
 struct Store {
     anchors: PathBuf,
     bundle: PathBuf,
+    refresh_cmd: &'static str,
 }
 
 pub(super) fn default_store() -> Box<dyn CertTrust> {
-    let (anchors, bundle) = if Path::new("/usr/sbin/update-ca-certificates").is_file() {
+    let (anchors, bundle, refresh_cmd) = if Path::new("/usr/sbin/update-ca-certificates").is_file()
+    {
         (
             "/usr/local/share/ca-certificates",
             "/etc/ssl/certs/ca-certificates.crt",
+            "/usr/sbin/update-ca-certificates",
         )
     } else if Path::new("/usr/bin/update-ca-trust").is_file() {
         if Path::new("/etc/pki/ca-trust").is_dir() {
             (
                 "/etc/pki/ca-trust/source/anchors",
                 "/etc/pki/tls/certs/ca-bundle.crt",
+                "/usr/bin/update-ca-trust",
             )
         } else {
             (
                 "/etc/ca-certificates/trust-source/anchors",
                 "/etc/ssl/certs/ca-certificates.crt",
+                "/usr/bin/update-ca-trust",
             )
         }
     } else {
@@ -39,7 +44,50 @@ pub(super) fn default_store() -> Box<dyn CertTrust> {
     Box::new(Store {
         anchors: anchors.into(),
         bundle: bundle.into(),
+        refresh_cmd,
     })
+}
+
+/// Returns `true` when the current process runs with effective UID 0 (`root`).
+fn is_root() -> bool {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return false;
+    };
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|rest| rest.split_whitespace().nth(1))
+        == Some("0")
+}
+
+fn der_to_pem(der: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b64 = String::with_capacity(der.len().div_ceil(3) * 4);
+    for chunk in der.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        b64.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        b64.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        b64.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        b64.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in b64.as_bytes().chunks(64) {
+        pem.push_str(std::str::from_utf8(line).unwrap_or_default());
+        pem.push('\n');
+    }
+    pem.push_str("-----END CERTIFICATE-----\n");
+    pem
 }
 
 fn contains(path: &Path, der: &[u8]) -> Result<bool, PlatformError> {
@@ -54,14 +102,41 @@ impl Store {
             .join(format!("mitmora-{}.crt", fingerprint(der)))
     }
 
+    fn can_modify(&self) -> bool {
+        is_root() || (Path::new(HELPER).is_file() && Path::new(PKEXEC).is_file())
+    }
+
     fn change(&self, der: &[u8], install: bool) -> Result<(), PlatformError> {
-        if !Path::new(HELPER).is_file() || !Path::new(PKEXEC).is_file() {
+        if is_root() {
+            if Path::new(HELPER).is_file() {
+                self.run_helper(false, der, install)?;
+            } else {
+                self.change_as_root(der, install)?;
+            }
+        } else if Path::new(HELPER).is_file() && Path::new(PKEXEC).is_file() {
+            self.run_helper(true, der, install)?;
+        } else {
             return Err(PlatformError::Unsupported);
         }
+        if contains(&self.bundle, der)? != install {
+            return Err(PlatformError::CertTrust(
+                "system CA bundle does not reflect the requested change".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn run_helper(&self, via_pkexec: bool, der: &[u8], install: bool) -> Result<(), PlatformError> {
         // Pass only the in-memory public certificate. The privileged process never opens
         // a user-supplied path or receives private key material.
-        let mut child = Command::new(PKEXEC)
-            .arg(HELPER)
+        let mut cmd = if via_pkexec {
+            let mut c = Command::new(PKEXEC);
+            c.arg(HELPER);
+            c
+        } else {
+            Command::new(HELPER)
+        };
+        let mut child = cmd
             .arg(if install { "install" } else { "remove" })
             .arg(fingerprint(der))
             .stdin(Stdio::piped())
@@ -76,17 +151,46 @@ impl Store {
         let output = child.wait_with_output()?;
         if !output.status.success() {
             return Err(match output.status.code() {
-                Some(126) => PlatformError::Cancelled,
-                Some(127) => PlatformError::AuthUnavailable,
+                Some(126) if via_pkexec => PlatformError::Cancelled,
+                Some(127) if via_pkexec => PlatformError::AuthUnavailable,
                 _ => PlatformError::CertTrust(
                     String::from_utf8_lossy(&output.stderr).trim().to_owned(),
                 ),
             });
         }
         written?;
-        if contains(&self.bundle, der)? != install {
+        Ok(())
+    }
+
+    fn change_as_root(&self, der: &[u8], install: bool) -> Result<(), PlatformError> {
+        let anchor = self.anchor(der);
+        let previous = if anchor.is_file() {
+            Some(std::fs::read(&anchor)?)
+        } else {
+            None
+        };
+        if install {
+            std::fs::create_dir_all(&self.anchors)?;
+            std::fs::write(&anchor, der_to_pem(der))?;
+        } else if anchor.is_file() {
+            std::fs::remove_file(&anchor)?;
+        }
+        let output = Command::new(self.refresh_cmd)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()?;
+        if !output.status.success() {
+            // Roll back the anchor change on trust-store refresh failure.
+            match previous {
+                Some(bytes) => {
+                    let _ = std::fs::write(&anchor, bytes);
+                }
+                None => {
+                    let _ = std::fs::remove_file(&anchor);
+                }
+            }
             return Err(PlatformError::CertTrust(
-                "system CA bundle does not reflect the requested change".into(),
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             ));
         }
         Ok(())
@@ -101,7 +205,7 @@ impl CertTrust for Store {
     fn is_trusted(&self, der: &[u8]) -> Result<CertTrustStatus, PlatformError> {
         if contains(&self.bundle, der)? {
             Ok(CertTrustStatus::Trusted)
-        } else if Path::new(HELPER).is_file() && Path::new(PKEXEC).is_file() {
+        } else if self.can_modify() {
             Ok(CertTrustStatus::NotTrusted)
         } else {
             Ok(CertTrustStatus::Unsupported)
@@ -144,6 +248,7 @@ mod tests {
         let store = Store {
             anchors: dir.path().to_owned(),
             bundle: dir.path().join("bundle.pem"),
+            refresh_cmd: "/bin/true",
         };
         let first = "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n";
         let second = "-----BEGIN CERTIFICATE-----\nZGVm\n-----END CERTIFICATE-----\n";

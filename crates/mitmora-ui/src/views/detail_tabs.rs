@@ -574,18 +574,26 @@ fn show_diff(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) {
         muted(ui, &vm.i18n.t("diff-hint"), tokens);
         return;
     };
+    let describe = |id: &str| -> String {
+        if let Ok(parsed) = id.parse::<mitmora_model::FlowId>()
+            && let Some(row) = vm.rows.iter().find(|r| r.id == parsed)
+        {
+            return format!("#{} {} {}{}", row.index, row.method, row.host, row.path);
+        }
+        id.to_owned()
+    };
     let title = vm.i18n.t("detail-tab-diff");
     card(ui, &title, tokens, |ui| {
         kv_row(
             ui,
             &vm.i18n.t("diff-left"),
-            &diff.left_id.to_string(),
+            &describe(&diff.left_id),
             tokens,
         );
         kv_row(
             ui,
             &vm.i18n.t("diff-right"),
-            &diff.right_id.to_string(),
+            &describe(&diff.right_id),
             tokens,
         );
         if let Some((left, right)) = &diff.url {

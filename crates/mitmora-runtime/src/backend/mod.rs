@@ -278,10 +278,12 @@ impl Runtime {
 
 fn option_metas(
     opts: &Options,
+    rules: &crate::RuleOptions,
     intercept: Option<String>,
     intercept_active: bool,
 ) -> Vec<OptionMeta> {
     let defaults = Options::default();
+    let rule_defaults = crate::RuleOptions::default();
     let restricted = |name: &str| MCP_RESTRICTED_OPTIONS.contains(&name);
     let item = |name: &str,
                 group: OptionGroup,
@@ -450,6 +452,70 @@ fn option_metas(
             OptionValue::Bool(false),
             "Whether interception breakpoints are active.",
         ),
+        item(
+            "stickycookie",
+            OptionGroup::Rules,
+            OptionKind::OptionalString,
+            OptionValue::OptionalString(rules.stickycookie.clone()),
+            OptionValue::OptionalString(rule_defaults.stickycookie.clone()),
+            "Filter expression for requests that automatically receive remembered cookies.",
+        ),
+        item(
+            "anticache",
+            OptionGroup::Rules,
+            OptionKind::Bool,
+            OptionValue::Bool(rules.anticache),
+            OptionValue::Bool(rule_defaults.anticache),
+            "Strip conditional request headers (If-Modified-Since / If-None-Match).",
+        ),
+        item(
+            "anticomp",
+            OptionGroup::Rules,
+            OptionKind::Bool,
+            OptionValue::Bool(rules.anticomp),
+            OptionValue::Bool(rule_defaults.anticomp),
+            "Request uncompressed responses (Accept-Encoding: identity).",
+        ),
+        item(
+            "modify_headers",
+            OptionGroup::Rules,
+            OptionKind::StringList,
+            OptionValue::StringList(rules.modify_headers.clone()),
+            OptionValue::StringList(rule_defaults.modify_headers.clone()),
+            "Header modification rules (`[/filter]/name/value`).",
+        ),
+        item(
+            "modify_body",
+            OptionGroup::Rules,
+            OptionKind::StringList,
+            OptionValue::StringList(rules.modify_body.clone()),
+            OptionValue::StringList(rule_defaults.modify_body.clone()),
+            "Body rewrite rules (`[/filter]/regex/replacement`).",
+        ),
+        item(
+            "map_remote",
+            OptionGroup::Rules,
+            OptionKind::StringList,
+            OptionValue::StringList(rules.map_remote.clone()),
+            OptionValue::StringList(rule_defaults.map_remote.clone()),
+            "Remote URL rewrite rules (`[/filter]/url-regex/replacement`).",
+        ),
+        item(
+            "map_local",
+            OptionGroup::Rules,
+            OptionKind::StringList,
+            OptionValue::StringList(rules.map_local.clone()),
+            OptionValue::StringList(rule_defaults.map_local.clone()),
+            "Local file mapping rules (`[/filter]/url-regex/path`).",
+        ),
+        item(
+            "block_list",
+            OptionGroup::Rules,
+            OptionKind::StringList,
+            OptionValue::StringList(rules.block_list.clone()),
+            OptionValue::StringList(rule_defaults.block_list.clone()),
+            "Request blocking rules (`/filter/status`).",
+        ),
     ]
 }
 
@@ -460,8 +526,10 @@ impl OptionService for Runtime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let rules = self.plugins.rule_options();
         option_metas(
             &opts,
+            &rules,
             self.interception.filter(),
             self.is_intercept_active(),
         )
@@ -514,6 +582,26 @@ impl OptionService for Runtime {
                 ));
             }
             FlowService::set_intercept_active(self, active);
+            return self.get_option(name);
+        }
+
+        if crate::RuleOptions::NAMES.contains(&name) {
+            if enforce_mcp_restrictions
+                && matches!(name, "modify_headers" | "modify_body")
+                && values
+                    .iter()
+                    .any(|v| v.contains("/@") || v.starts_with('@'))
+            {
+                return Err(ServiceError::new(
+                    "option_restricted",
+                    format!("`@file` references in `{name}` are not permitted via MCP"),
+                ));
+            }
+            let refs: Vec<&str> = values.iter().map(String::as_str).collect();
+            self.plugins.set_rule_option(name, &refs)?;
+            self.bus.publish(BusEvent::OptionChanged {
+                name: name.to_owned(),
+            });
             return self.get_option(name);
         }
 

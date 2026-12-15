@@ -2,22 +2,32 @@
 
 ## 安装与启动
 
-从 [GitHub Releases](https://github.com/nomukii/Mitmora/releases/latest) 下载 Windows x64 版本。可以直接运行便携版 `Mitmora_*_x64-portable.exe`，或使用 `Mitmora_*_x64-setup.exe` 安装到当前账户。需要在多台电脑统一部署时，管理员可用对应语言的 MSI，安装后从 `%ProgramFiles%\Mitmora` 运行。CLI 压缩包解压后可在终端里运行 `mitmora.exe`。
+从 [GitHub Releases](https://github.com/nomukii/Mitmora/releases/latest) 下载对应平台的安装包：
 
-便携版和安装版均使用 `%APPDATA%\Mitmora`，CA 证书、插件和设置（`settings.json`：改过的选项、主题、语言、置顶域名、插件开关与仓库）都在这里，升级或重装后保留。退出软件后再替换便携版、升级或卸载。关闭窗口通常会保留托盘进程，需要停止抓包时使用托盘菜单的「退出」。
+- **Windows (x64)**：可直接运行便携版 `Mitmora_*_x64-portable.exe`，或使用 `Mitmora_*_x64-setup.exe` / MSI 安装；CLI 压缩包解压后运行 `mitmora.exe`。
+- **macOS (Apple Silicon)**：打开 `Mitmora-*-macos-arm64.dmg` 并将 `Mitmora.app` 拖入「应用程序」。当前安装包尚未经 Apple 公证，首次打开前如遇 Gatekeeper 拦截，可在终端执行 `xattr -dr com.apple.quarantine /Applications/Mitmora.app`。CLI 可解压 `Mitmora-*-macos-arm64-cli.tar.gz` 使用。
+- **Linux (x86_64)**：Debian/Ubuntu 24.04+（glibc 2.39+）可安装 `Mitmora-*-linux-x86_64.deb`（包含系统 CA 信任 Polkit 助手），其他发行版可直接运行 `Mitmora-*-linux-x86_64.AppImage`；CLI 可解压 `Mitmora-*-linux-x86_64-cli.tar.gz`。
 
-## 抓取 Windows 应用的流量
+数据目录（包含 CA 证书、插件和 `settings.json`）：
 
-1. 打开 Mitmora，在「设置 → 系统集成」启用系统代理。需要手动配置代理的客户端可使用状态栏显示的地址，默认是 `127.0.0.1:8080`。
-2. 需要看到 HTTPS 正文时，在同一页为当前 Windows 用户安装 Mitmora 根证书。也可通过首次使用引导安装。
+- **Windows**：`%APPDATA%\Mitmora`
+- **macOS**：`~/Library/Application Support/Mitmora`
+- **Linux**：`$XDG_CONFIG_HOME/mitmora`（默认 `~/.config/mitmora`）
+
+升级或重装后用户数据均会保留。支持系统托盘 / 菜单栏的环境关闭窗口通常会保留后台运行，需要彻底退出时请使用托盘菜单的「退出」（macOS 可按 `Cmd+Q`）。
+
+## 抓取本机应用的流量
+
+1. 打开 Mitmora，在「设置 → 系统集成」启用系统代理（支持 Windows、macOS、Linux GNOME/KDE）。需要手动配置代理的客户端可使用状态栏显示的地址，默认是 `127.0.0.1:8080`。
+2. 需要查看 HTTPS 正文时，在同一页一键安装 Mitmora 根证书（Windows 写入当前用户信任库；macOS 写入当前用户钥匙串并限定 TLS 信任；Linux 写入系统信任库，需管理员授权或以 root 执行 `sudo mitmora cert install`）。也可通过首次使用引导完成。
 3. 用要调试的应用发起请求，点击流量列表中的一条记录，在详情里切换「请求」和「响应」。窗口较宽时详情显示在列表右侧，窗口较窄时显示在下方。拖动分隔条可调整大小。
-4. 调试结束后，通过同一设置停止系统代理。如果只为本次调试安装了根证书，可以在设置里卸载它。
+4. 调试结束后，通过同一设置停止系统代理。如果只为本次调试安装了根证书，可以在设置里点击卸载（需二次确认）。
 
-公开证书可在「设置 → TLS 与证书」查看。文件 `mitmproxy-ca.pem` 和 `mitmproxy-ca.p12` 含私钥。需要在设备安装证书时，使用 `mitmproxy-ca-cert.cer`。
+公开证书可在「设置 → TLS 与证书」查看。文件 `mitmproxy-ca.pem` 和 `mitmproxy-ca.p12` 含私钥。需要在其他设备安装证书时，使用公开证书文件 `mitmproxy-ca-cert.cer`（或 `.pem`）。
 
-## 只抓指定的 Windows 软件
+## 只抓指定的本机软件（Windows x64）
 
-在侧栏打开「抓包方式」，在「本机进程」里勾选软件，或展开软件只勾选需要的 PID。点「启动」后按提示授予管理员权限。流量会出现在「抓包流量」页，结束后回到「抓包方式」点「停止」。
+在 Windows x64 上，打开侧栏「抓包方式」，在「本机进程」里勾选软件，或展开软件只勾选需要的 PID。点「启动」后按提示授予管理员权限。流量会出现在「抓包流量」页，结束后回到「抓包方式」点「停止」。
 
 ## 手机扫码抓包
 
@@ -71,4 +81,4 @@ HTTP 包体默认超过 16 MiB 会流式转发，流量详情只保存开头。�
 
 - 侧栏「插件」页分「已安装」和「插件仓库」两个标签。仓库页列出[官方插件仓库](https://github.com/nomukii/Mitmora-Plugins)和你添加的仓库里的插件，点「安装」或「更新」会下载、校验，并先让你确认权限。只有打开或刷新仓库页时才联网。也可以点「从文件安装」选择 `.mitmora-plugin` 或插件目录，或直接把安装包拖进窗口。
 - 进入「设置 → 关于」会自动检查正式更新，也可以点「检查更新」。发现新版后，页面显示更新日志，按钮变为「更新」。
-- 点「更新」会下载并校验对应的 Windows 版本，退出当前程序，让安装包完成更新，再自动重启 Mitmora。MSI 安装可能需要确认管理员权限。直接从源码运行时，可用「打开发布页」下载。
+- 点「更新」会下载并校验对应平台的安装包：Windows 会退出后自动安装并重启；macOS / Linux DEB 会打开下载好的安装包交由系统安装；Linux AppImage 会将新版本保存为可执行文件并保留旧版。直接从源码运行时，可用「打开发布页」下载。

@@ -151,6 +151,8 @@ fn performance_scrolls_100k_flows() {
             intercepted: false,
             has_error: false,
             is_websocket: false,
+            is_http: true,
+            message_count: None,
             search_haystack: format!("bench.local/row/{i}"),
         })
         .collect();

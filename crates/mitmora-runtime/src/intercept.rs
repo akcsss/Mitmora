@@ -73,12 +73,28 @@ impl Interception {
         self.control.kill(id)
     }
 
-    /// Lets every held flow go on unchanged; returns how many there were.
+    /// Lets every held flow go on, applying any edits already saved in the store; returns how
+    /// many there were.
     pub fn resume_all(&self) -> usize {
-        for id in self.control.intercepted() {
-            self.record_resumed(id, None);
+        let ids = self.control.intercepted();
+        let mut count = 0;
+        for id in ids {
+            let edited = if self.store.is_modified(id) {
+                self.store.get(id).and_then(|stored| {
+                    if let Flow::Http(http) = stored.as_ref() {
+                        Some(http.clone())
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            if self.resume(id, edited) {
+                count += 1;
+            }
         }
-        self.control.resume_all()
+        count
     }
 
     /// Stores the flow as it continues, before the proxy can record anything newer.

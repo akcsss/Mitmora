@@ -129,12 +129,15 @@ fn show_config_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
                 110.0,
                 |ui| title_block(ui, &port_title, None, &port_desc, tokens),
                 |ui| {
-                    ui.add(
+                    let resp = ui.add(
                         TextEdit::singleline(&mut vm.mcp_port_input)
                             .desired_width(88.0)
                             .horizontal_align(egui::Align::Center)
                             .margin(Margin::symmetric(8, 5)),
                     );
+                    if resp.changed() {
+                        vm.mcp_status.last_error = None;
+                    }
                 },
             );
             row_divider(ui, tokens);

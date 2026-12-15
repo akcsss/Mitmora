@@ -732,6 +732,15 @@ impl FlowService for Runtime {
                 apply_patch(&mut cloned, &patch)?;
                 Some(cloned)
             }
+            // If the caller edited the intercepted flow via `update_flow` before calling
+            // `resume_flow` without an inline patch, forward the stored edits to the proxy.
+            None if self.store.is_modified(id) => self.store.get(id).and_then(|stored| {
+                if let Flow::Http(http) = stored.as_ref() {
+                    Some(http.clone())
+                } else {
+                    None
+                }
+            }),
             None => None,
         };
         let resumed = self.interception.resume(id, edited);

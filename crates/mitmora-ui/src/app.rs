@@ -47,6 +47,8 @@ pub struct MitmoraApp {
     hidden_to_tray: bool,
     /// System proxy state last reported to the host.
     reported_proxy: Option<bool>,
+    /// Tracks window focus transitions so external cert/proxy changes refresh when returning.
+    was_focused: bool,
     light_tokens: DesignTokens,
     dark_tokens: DesignTokens,
     /// Key of the theme last applied to the `egui` style (built-in light/dark or plugin key).
@@ -76,6 +78,7 @@ impl MitmoraApp {
             can_hide_window: true,
             hidden_to_tray: false,
             reported_proxy: None,
+            was_focused: true,
             light_tokens: DesignTokens::light(),
             dark_tokens: DesignTokens::dark(),
             last_applied: None,
@@ -123,6 +126,11 @@ impl MitmoraApp {
     /// changes back to the host. Called by [`eframe::App::update`]; tests may call it
     /// directly alongside [`MitmoraApp::render`].
     pub fn pump_host(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.was_focused {
+            self.vm.refresh_system_state();
+        }
+        self.was_focused = focused;
         for command in self.host.poll_commands() {
             self.handle_host_command(ctx, command);
         }

@@ -190,7 +190,7 @@ impl MitmoraMcpHandler {
                     schema_req(
                         json!({
                             "flow_id": { "type": "string" },
-                            "patch": { "type": "object" }
+                            "patch": flow_patch_schema()
                         }),
                         &["flow_id", "patch"],
                     ),
@@ -209,7 +209,7 @@ impl MitmoraMcpHandler {
                     schema_req(
                         json!({
                             "flow_id": { "type": "string" },
-                            "patch": { "type": "object" }
+                            "patch": flow_patch_schema()
                         }),
                         &["flow_id"],
                     ),
@@ -230,7 +230,7 @@ impl MitmoraMcpHandler {
                     schema_req(
                         json!({
                             "flow_id": { "type": "string" },
-                            "patch": { "type": "object" }
+                            "patch": flow_patch_schema()
                         }),
                         &["flow_id"],
                     ),
@@ -643,6 +643,9 @@ impl MitmoraMcpHandler {
                             }
                             let handler_id =
                                 ext.get("id").and_then(Value::as_str).unwrap_or(tool_name);
+                            if let Some(schema) = ext.get("inputSchema") {
+                                validate_plugin_tool_args(schema, &args)?;
+                            }
                             return self
                                 .runtime
                                 .call_plugin_extension(&plugin_id, "mcpTool", handler_id, &args)
@@ -884,6 +887,132 @@ fn schema_req(properties: Value, required: &[&str]) -> JsonObject {
     let mut map = schema_obj(properties);
     map.insert("required".into(), json!(required));
     map
+}
+
+fn flow_patch_schema() -> Value {
+    let header_pair = json!({
+        "type": "array",
+        "prefixItems": [{ "type": "string" }, { "type": "string" }],
+        "items": { "type": "string" },
+        "minItems": 2,
+        "maxItems": 2
+    });
+    let message_patch = |is_request: bool| -> Value {
+        let mut props = serde_json::Map::new();
+        if is_request {
+            props.insert(
+                "method".into(),
+                json!({ "type": "string", "description": "HTTP method (e.g. GET, POST)." }),
+            );
+            props.insert(
+                "url".into(),
+                json!({ "type": "string", "description": "Full request URL." }),
+            );
+        } else {
+            props.insert(
+                "status_code".into(),
+                json!({ "type": "integer", "minimum": 100, "maximum": 599, "description": "HTTP status code." }),
+            );
+            props.insert(
+                "reason".into(),
+                json!({ "type": "string", "description": "HTTP reason phrase." }),
+            );
+        }
+        props.insert(
+            "headers".into(),
+            json!({
+                "type": "array",
+                "items": header_pair,
+                "description": "Replace all headers with [name, value] pairs."
+            }),
+        );
+        props.insert(
+            "set_headers".into(),
+            json!({
+                "type": "array",
+                "items": header_pair,
+                "description": "Add or overwrite specific [name, value] headers."
+            }),
+        );
+        props.insert(
+            "remove_headers".into(),
+            json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Header names to remove (case-insensitive)."
+            }),
+        );
+        props.insert(
+            "body".into(),
+            json!({ "type": "string", "description": "UTF-8 decoded body text (re-encoded if Content-Encoding is set)." }),
+        );
+        props.insert(
+            "body_base64".into(),
+            json!({ "type": "string", "description": "Base64-encoded raw body bytes." }),
+        );
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": props
+        })
+    };
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "request": message_patch(true),
+            "response": message_patch(false),
+            "marked": { "type": "string", "description": "Optional marker icon/label." },
+            "comment": { "type": "string", "description": "Optional user comment." }
+        }
+    })
+}
+
+fn validate_plugin_tool_args(schema: &Value, args: &Value) -> Result<(), ServiceError> {
+    let Some(schema_obj) = schema.as_object() else {
+        return Ok(());
+    };
+    let Some(args_obj) = args.as_object() else {
+        return Err(ServiceError::new(
+            "invalid_params",
+            "tool arguments must be a JSON object",
+        ));
+    };
+    if let Some(required) = schema_obj.get("required").and_then(Value::as_array) {
+        for field in required.iter().filter_map(Value::as_str) {
+            if !args_obj.contains_key(field) {
+                return Err(ServiceError::new(
+                    "invalid_params",
+                    format!("missing required parameter `{field}`"),
+                ));
+            }
+        }
+    }
+    if let Some(properties) = schema_obj.get("properties").and_then(Value::as_object) {
+        for (key, value) in args_obj {
+            if let Some(prop_schema) = properties.get(key)
+                && let Some(expected_type) = prop_schema.get("type").and_then(Value::as_str)
+            {
+                let matches = match expected_type {
+                    "string" => value.is_string(),
+                    "boolean" => value.is_boolean(),
+                    "integer" => value.is_i64() || value.is_u64(),
+                    "number" => value.is_number(),
+                    "array" => value.is_array(),
+                    "object" => value.is_object(),
+                    "null" => value.is_null(),
+                    _ => true,
+                };
+                if !matches {
+                    return Err(ServiceError::new(
+                        "invalid_params",
+                        format!("parameter `{key}` must be of type `{expected_type}`"),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, ServiceError> {

@@ -17,7 +17,7 @@ fn failure(host: &str, timestamp: f64) -> TlsFailureRecord {
 }
 
 #[test]
-fn toasts_show_at_the_top_right_of_every_page_until_closed() {
+fn toasts_show_at_the_bottom_right_of_every_page_until_closed() {
     for page in [ActivePage::Flows, ActivePage::Capture, ActivePage::Settings] {
         for size in SIZES {
             let mut app = MitmoraApp::new(build_runtime(), Arc::new(NoopMcpController));
@@ -30,7 +30,7 @@ fn toasts_show_at_the_top_right_of_every_page_until_closed() {
                 .find(|item| item.text.contains("address in use"))
                 .unwrap_or_else(|| panic!("{page:?} {size:?}: toast not shown"));
             assert!(
-                toast.rect.top() < 160.0,
+                toast.rect.top() > size.1 / 2.0 && toast.rect.bottom() <= size.1,
                 "{page:?} {size:?}: {:?}",
                 toast.rect
             );

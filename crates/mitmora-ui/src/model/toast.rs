@@ -13,8 +13,10 @@ const MAX_TOASTS: usize = 4;
 /// What a toast reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastLevel {
-    /// Something happened as asked.
+    /// Something succeeded as asked.
     Info,
+    /// Neutral informational notice (e.g. user cancelled an OS prompt).
+    Notice,
     /// An action failed.
     Error,
 }
@@ -45,7 +47,7 @@ impl Toasts {
         let message = message.into();
         self.items.retain(|toast| toast.message != message);
         let duration = match level {
-            ToastLevel::Info => INFO_DURATION,
+            ToastLevel::Info | ToastLevel::Notice => INFO_DURATION,
             ToastLevel::Error => ERROR_DURATION,
         };
         self.next_id += 1;
@@ -63,6 +65,11 @@ impl Toasts {
     /// Closes the toast with `id`.
     pub fn close(&mut self, id: u64) {
         self.items.retain(|toast| toast.id != id);
+    }
+
+    /// Removes all currently displayed toasts (e.g. when switching UI language).
+    pub fn clear(&mut self) {
+        self.items.clear();
     }
 
     /// Drops toasts that expired by `now`; returns how long until the next one does.

@@ -151,7 +151,12 @@ impl Upstream {
         .await
         {
             Ok(Ok(stream)) => stream,
-            Ok(Err(error)) => return Err(format!("TLS handshake with the server failed: {error}")),
+            Ok(Err(error)) => {
+                return Err(format!(
+                    "TLS handshake with the server failed: {}",
+                    describe_tls_error(&error)
+                ));
+            }
             Err(_) => return Err("TLS handshake with the server timed out".to_owned()),
         };
         record_handshake(&mut tls, stream.get_ref().1);
@@ -168,6 +173,13 @@ impl Upstream {
         let mut head = Vec::new();
         match &self.forwarding {
             Some(proxy) => encode_request_head(&proxy.forwarded(request), &mut head),
+            None if request.headers.get("proxy-connection").is_some() => {
+                // Strip the hop-by-hop Proxy-Connection header before forwarding to an origin
+                // server (RFC 9110 §7.6.1) without mutating the recorded client request.
+                let mut outbound = request.clone();
+                outbound.headers.remove("proxy-connection");
+                encode_request_head(&outbound, &mut head);
+            }
             None => encode_request_head(request, &mut head),
         }
         self.conn.write(&head).await
@@ -194,5 +206,53 @@ fn display_address(host: &str, port: u16) -> String {
         format!("[{host}]:{port}")
     } else {
         format!("{host}:{port}")
+    }
+}
+
+/// Formats rustls handshake errors into concise, user-facing descriptions instead of exposing
+/// internal `Debug` wrappers like `Other(OtherError(CaUsedAsEndEntity))`.
+fn describe_tls_error(error: &io::Error) -> String {
+    let Some(tls_err) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    else {
+        return error.to_string();
+    };
+    match tls_err {
+        rustls::Error::InvalidCertificate(cert_err) => match cert_err {
+            rustls::CertificateError::UnknownIssuer => {
+                "untrusted server certificate (unknown issuer)".to_owned()
+            }
+            rustls::CertificateError::Expired => "server certificate has expired".to_owned(),
+            rustls::CertificateError::NotValidYet => {
+                "server certificate is not valid yet".to_owned()
+            }
+            rustls::CertificateError::NotValidForName
+            | rustls::CertificateError::NotValidForNameContext { .. } => {
+                "server certificate hostname mismatch".to_owned()
+            }
+            rustls::CertificateError::Revoked => "server certificate has been revoked".to_owned(),
+            rustls::CertificateError::BadEncoding => {
+                "malformed server certificate encoding".to_owned()
+            }
+            rustls::CertificateError::BadSignature => {
+                "invalid server certificate signature".to_owned()
+            }
+            rustls::CertificateError::Other(other) => {
+                let raw = other.to_string();
+                if raw.contains("CaUsedAsEndEntity") {
+                    "server certificate is a CA certificate and cannot be used as an end-entity certificate".to_owned()
+                } else if raw.contains("EndEntityUsedAsCa") {
+                    "certificate chain contains an end-entity certificate used as a CA".to_owned()
+                } else if raw.contains("SelfSigned") {
+                    "self-signed server certificate is not trusted".to_owned()
+                } else {
+                    format!("invalid server certificate ({raw})")
+                }
+            }
+            other => format!("invalid server certificate ({other:?})"),
+        },
+        rustls::Error::AlertReceived(alert) => format!("server sent TLS alert ({alert:?})"),
+        other => other.to_string(),
     }
 }

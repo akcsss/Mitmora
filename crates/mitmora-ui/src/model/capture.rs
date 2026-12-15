@@ -395,7 +395,11 @@ impl AppViewModel {
             ToastLevel::Info
         };
         self.toasts.push(level, message.clone());
-        *self.notice_slot(kind) = Some(SystemNotice { error, message });
+        *self.notice_slot(kind) = Some(SystemNotice {
+            error,
+            neutral: false,
+            message,
+        });
     }
 }
 

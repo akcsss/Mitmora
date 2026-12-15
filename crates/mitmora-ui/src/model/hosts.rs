@@ -241,6 +241,8 @@ mod tests {
             intercepted: false,
             has_error: false,
             is_websocket: false,
+            is_http: true,
+            message_count: None,
             search_haystack: String::new(),
         }
     }

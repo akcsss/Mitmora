@@ -20,11 +20,11 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Run the proxy without a user interface and print flows (like mitmdump).
     Run(Box<RunArgs>),
-    /// Pack, inspect, install, uninstall, list or invoke external Mitmora plugins (FR-PLUG-010/015).
+    /// Pack, inspect, install, uninstall, list or invoke external Mitmora plugins.
     Plugin(PluginArgs),
-    /// Inspect, export, install or remove the Mitmora root CA certificate (FR-CLI-005).
+    /// Inspect, export, install or remove the Mitmora root CA certificate.
     Cert(CertArgs),
-    /// Run an offline loopback self-test verifying CA generation and HTTP proxying (FR-CLI-005).
+    /// Run an offline loopback self-test verifying CA generation and HTTP proxying.
     Selftest(SelftestArgs),
 }
 
@@ -191,7 +191,7 @@ pub(crate) struct RunArgs {
     /// Use the Host header for URLs in the output.
     #[arg(long)]
     showhost: bool,
-    /// Enable the embedded MCP Streamable HTTP server on 127.0.0.1 (FR-MCP-001).
+    /// Enable the embedded MCP Streamable HTTP server on 127.0.0.1.
     #[arg(long)]
     mcp: bool,
     /// Print the MCP client configuration once, including the bearer token when enabled.
@@ -200,13 +200,13 @@ pub(crate) struct RunArgs {
     /// Port for the MCP server (default 8000; always binds to 127.0.0.1).
     #[arg(long, default_value_t = 8000, value_name = "PORT")]
     mcp_port: u16,
-    /// Run the MCP server in read-only mode (expose only query tools, FR-MCP-003).
+    /// Run the MCP server in read-only mode (expose only query tools).
     #[arg(long)]
     mcp_read_only: bool,
     /// Fixed bearer access token for the MCP server (generated randomly by default).
     #[arg(long, value_name = "TOKEN")]
     mcp_token: Option<String>,
-    /// Load an external plugin directory in development mode with live hot reload (FR-PLUG-015).
+    /// Load an external plugin directory in development mode with live hot reload.
     /// May be repeated.
     #[arg(long = "plugin", value_name = "DIR")]
     plugin: Vec<PathBuf>,
@@ -283,6 +283,7 @@ impl RunArgs {
         if !self.mode.is_empty() {
             options.mode = self.mode;
         }
+        let explicit_host = self.listen.is_some() || self.listen_host.is_some();
         if let Some(listen) = &self.listen {
             let (host, port) = parse_listen(listen)?;
             (options.listen_host, options.listen_port) = (host, Some(port));
@@ -292,6 +293,19 @@ impl RunArgs {
         }
         if let Some(port) = self.listen_port {
             options.listen_port = Some(port);
+        }
+        if explicit_host {
+            let listen_host = format_host_for_spec(&options.listen_host);
+            for mode in &mut options.mode {
+                let base = mode.split('@').next().unwrap_or(mode);
+                if (base == "wireguard" || base.starts_with("wireguard:")) && !mode.contains('@') {
+                    if let Some(port) = options.listen_port {
+                        *mode = format!("{mode}@{listen_host}:{port}");
+                    } else {
+                        *mode = format!("{mode}@{listen_host}:51820");
+                    }
+                }
+            }
         }
         if let Some(level) = self.flow_detail {
             dump.flow_detail = level;
@@ -362,6 +376,14 @@ fn parse_listen(listen: &str) -> anyhow::Result<(String, u16)> {
         .unwrap_or(host);
     let host = if host.is_empty() { "0.0.0.0" } else { host };
     Ok((host.to_owned(), port))
+}
+
+fn format_host_for_spec(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    }
 }
 
 #[cfg(test)]

@@ -100,6 +100,10 @@ pub struct FlowRow {
     pub has_error: bool,
     /// Whether this flow upgraded to WebSocket.
     pub is_websocket: bool,
+    /// Whether this flow is an HTTP flow (eligible for HAR export).
+    pub is_http: bool,
+    /// Message count for transport (TCP/UDP/DNS) or WebSocket flows, formatted via i18n in views.
+    pub message_count: Option<usize>,
     /// Pre-lowercased haystack (`host + path`) for instant substring search.
     pub search_haystack: String,
 }
@@ -110,7 +114,17 @@ impl FlowRow {
         match flow {
             Flow::Http(http) => {
                 let method = http.request.method_str().into_owned();
-                let host = http.request.pretty_host().into_owned();
+                let pretty_host = http.request.pretty_host();
+                let default_port = if http.request.scheme.eq_ignore_ascii_case(b"https") {
+                    443
+                } else {
+                    80
+                };
+                let host = if http.request.port != default_port && !pretty_host.contains(':') {
+                    format!("{pretty_host}:{}", http.request.port)
+                } else {
+                    pretty_host.into_owned()
+                };
                 let path = String::from_utf8_lossy(&http.request.path).into_owned();
                 let status = http.response.as_ref().map(|r| r.status_code);
                 let raw_ct = http
@@ -119,6 +133,7 @@ impl FlowRow {
                     .and_then(|r| r.headers.get_str("content-type"))
                     .unwrap_or("");
                 let is_websocket = http.websocket.is_some();
+                let message_count = http.websocket.as_ref().map(|ws| ws.messages.len());
                 let content_type = if is_websocket {
                     "websocket".to_owned()
                 } else {
@@ -153,6 +168,8 @@ impl FlowRow {
                     intercepted: http.intercepted,
                     has_error: http.error.is_some(),
                     is_websocket,
+                    is_http: true,
+                    message_count,
                     search_haystack,
                 }
             }
@@ -162,7 +179,6 @@ impl FlowRow {
                     .address
                     .as_ref()
                     .map_or_else(|| flow.protocol().to_owned(), |(h, p)| format!("{h}:{p}"));
-                let path = format!(" · {} msg", tcp.messages.len());
                 let search_haystack = host.to_ascii_lowercase();
                 Self {
                     index,
@@ -170,7 +186,7 @@ impl FlowRow {
                     mark: tcp.marked.clone(),
                     method: flow.protocol().to_ascii_uppercase(),
                     host,
-                    path,
+                    path: String::new(),
                     status: None,
                     content_type: flow.protocol().to_owned(),
                     size: tcp.messages.content_len() as u64,
@@ -179,6 +195,8 @@ impl FlowRow {
                     intercepted: false,
                     has_error: tcp.error.is_some(),
                     is_websocket: false,
+                    is_http: false,
+                    message_count: Some(tcp.messages.len()),
                     search_haystack,
                 }
             }
@@ -197,6 +215,8 @@ impl FlowRow {
                 intercepted: false,
                 has_error: false,
                 is_websocket: false,
+                is_http: false,
+                message_count: None,
                 search_haystack: String::new(),
             },
         }

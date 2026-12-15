@@ -155,7 +155,7 @@ struct MutableState {
 /// plugin logs and custom repository update checks.
 pub(crate) struct PluginManager {
     bundled: Vec<Arc<dyn BuiltinPlugin>>,
-    rule_options: RuleOptions,
+    rule_options: Mutex<RuleOptions>,
     rules_hook: Arc<RulesHook>,
     live_addon: Arc<FlowHookAddon>,
     plugins_dir: Option<PathBuf>,
@@ -220,7 +220,7 @@ impl PluginManager {
         Self {
             bundled,
             official_repository: cfg.official_repository,
-            rule_options: cfg.rule_options,
+            rule_options: Mutex::new(cfg.rule_options),
             rules_hook,
             live_addon,
             plugins_dir: cfg.plugins_dir,
@@ -243,6 +243,38 @@ impl PluginManager {
     /// Current live [`PluginHost`] snapshot.
     pub(crate) fn host(&self) -> Arc<PluginHost> {
         Arc::clone(&self.host.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Current snapshot of runtime rule options.
+    pub(crate) fn rule_options(&self) -> RuleOptions {
+        self.rule_options
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Validates and applies a rule option update immediately to the live rules hook.
+    pub(crate) fn set_rule_option(
+        &self,
+        name: &str,
+        values: &[&str],
+    ) -> Result<(), crate::ServiceError> {
+        let _changes = self.lock_changes();
+        let mut guard = self
+            .rule_options
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut candidate = guard.clone();
+        candidate
+            .set(name, values)
+            .map_err(|err| crate::ServiceError::new("invalid_option", err.to_string()))?;
+        // Validate rules syntax and referenced paths before swapping.
+        let _ = Rules::new(&candidate)
+            .map_err(|err| crate::ServiceError::new("invalid_option", err.to_string()))?;
+        let host = self.host();
+        apply_rules(&candidate, &host, &self.rules_hook);
+        *guard = candidate;
+        Ok(())
     }
 
     /// Rebuilds the plugin host from disk and swaps flow hooks & rules atomically.
@@ -290,7 +322,8 @@ impl PluginManager {
             self.script_limits,
             &self.callbacks,
         );
-        apply_rules(&self.rule_options, &next, &self.rules_hook);
+        let current_rules = self.rule_options();
+        apply_rules(&current_rules, &next, &self.rules_hook);
         let mut host = self.host.write().unwrap_or_else(PoisonError::into_inner);
         host.retire();
         self.live_addon.replace_from(&next.flow_hooks());

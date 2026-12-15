@@ -43,9 +43,12 @@ impl CaptureServer {
     /// Starts the independently elevated Windows helper for an explicit process selector.
     pub async fn local(selector: &str) -> Result<Self, CaptureError> {
         if !local_capture_available() {
-            return Err(CaptureError::Source(
-                "Windows process capture requires an x64 build with the redirector embedded".into(),
-            ));
+            let reason = if cfg!(windows) {
+                "Windows process capture requires an x64 build with the redirector embedded"
+            } else {
+                "local process capture is currently supported on Windows x64 only"
+            };
+            return Err(CaptureError::Source(reason.into()));
         }
         if !valid_selector(selector) {
             return Err(CaptureError::Source(

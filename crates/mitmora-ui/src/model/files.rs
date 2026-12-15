@@ -158,21 +158,26 @@ impl Drop for DialogReply {
 }
 
 impl AppViewModel {
-    /// Number of flows a HAR export with `scope` would write.
+    /// Number of HTTP flows a HAR export with `scope` would write.
     pub fn har_scope_count(&self, scope: HarScope) -> usize {
-        match scope {
-            HarScope::Selected => self.selection.len(),
-            HarScope::Filtered => self.visible.len(),
-            HarScope::All => self.rows.len(),
-        }
+        self.har_scope_ids(scope).len()
     }
 
     fn har_scope_ids(&self, scope: HarScope) -> Vec<FlowId> {
-        let visible = self.visible.iter().filter_map(|&idx| self.rows.get(idx));
+        let visible_http = self
+            .visible
+            .iter()
+            .filter_map(|&idx| self.rows.get(idx))
+            .filter(|row| row.is_http);
         match scope {
-            HarScope::Selected => self.selection.ordered(visible.map(|row| row.id)),
-            HarScope::Filtered => visible.map(|row| row.id).collect(),
-            HarScope::All => self.rows.iter().map(|row| row.id).collect(),
+            HarScope::Selected => self.selection.ordered(visible_http.map(|row| row.id)),
+            HarScope::Filtered => visible_http.map(|row| row.id).collect(),
+            HarScope::All => self
+                .rows
+                .iter()
+                .filter(|row| row.is_http)
+                .map(|row| row.id)
+                .collect(),
         }
     }
 

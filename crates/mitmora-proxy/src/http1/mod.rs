@@ -146,9 +146,11 @@ enum Delivery {
     Tunnel,
 }
 
-/// Whether a connection can carry another message after this exchange.
-/// How long a client connection may wait for its next request head.
-const HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+/// How long a newly accepted client connection may wait for its first request head.
+const INITIAL_HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long an idle keep-alive connection may wait between requests.
+const KEEPALIVE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn reusable(request: &Request, response: &Response, size: BodySize) -> bool {
     size != BodySize::UntilEof
@@ -168,6 +170,8 @@ pub(crate) struct Session {
     upstream: Option<Upstream>,
     /// The destination of the `CONNECT` tunnel the requests arrive in, if any.
     tunnel: Option<Destination>,
+    /// Whether this connection has already completed at least one request head.
+    served_any: bool,
 }
 
 impl Session {
@@ -186,6 +190,7 @@ impl Session {
             client_info,
             upstream: None,
             tunnel: None,
+            served_any: false,
         }
     }
 
@@ -213,16 +218,24 @@ impl Session {
     }
 
     async fn serve_one(&mut self) -> Next {
-        // A client gets a bounded time to send each request head; an idle keep-alive
-        // connection or a slow-header client is closed when the deadline elapses.
-        // The deadline applies only to reading the head.
-        let read = tokio::time::timeout(HEAD_TIMEOUT, self.client.read_head()).await;
+        // A newly accepted client gets a tight deadline for its first request head so idle or
+        // slow-header connections cannot exhaust the connection limit; reused keep-alive
+        // connections get a longer idle window between requests.
+        let timeout = if self.served_any {
+            KEEPALIVE_IDLE_TIMEOUT
+        } else {
+            INITIAL_HEAD_TIMEOUT
+        };
+        let read = tokio::time::timeout(timeout, self.client.read_head()).await;
         let Ok(read) = read else {
             tracing::debug!(client = %self.client_info.peername, "request head timed out");
             return Next::Close;
         };
         let head = match read {
-            Ok(Some(head)) => head,
+            Ok(Some(head)) => {
+                self.served_any = true;
+                head
+            }
             Ok(None) => return Next::Close,
             Err(error) => {
                 let failure = Failure::from_client_read(error);

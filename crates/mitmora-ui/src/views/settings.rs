@@ -77,7 +77,7 @@ const CATEGORIES: [(SettingsCategory, &str, &str, &str); 10] = [
 ];
 
 /// Option groups rendered as cards, in display order.
-const GROUPS: [(OptionGroup, SettingsCategory, &str); 5] = [
+const GROUPS: [(OptionGroup, SettingsCategory, &str); 6] = [
     (
         OptionGroup::Proxy,
         SettingsCategory::Proxy,
@@ -97,6 +97,11 @@ const GROUPS: [(OptionGroup, SettingsCategory, &str); 5] = [
         OptionGroup::Interception,
         SettingsCategory::Interception,
         "settings-group-interception",
+    ),
+    (
+        OptionGroup::Rules,
+        SettingsCategory::Interception,
+        "settings-group-rules",
     ),
     (
         OptionGroup::Hosts,

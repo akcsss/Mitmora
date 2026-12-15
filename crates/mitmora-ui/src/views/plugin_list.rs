@@ -162,15 +162,12 @@ fn plugin_row(
                     .truncate(),
                 );
             });
-            if !plugin.description.is_empty() {
+            let desc = localized_builtin_description(plugin, i18n);
+            if !desc.is_empty() {
                 ui.add_space(2.0);
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(&plugin.description)
-                            .size(12.5)
-                            .color(tokens.text_muted),
-                    )
-                    .wrap(),
+                    egui::Label::new(RichText::new(desc).size(12.5).color(tokens.text_muted))
+                        .wrap(),
                 );
             }
             clicked.then(|| ListAction::Details(plugin.id.clone()))
@@ -460,4 +457,15 @@ pub(crate) fn permission_lines(
         lines.push((icons::CHECK_CIRCLE, i18n.t("plugin-perm-none")));
     }
     lines
+}
+
+fn localized_builtin_description(plugin: &PluginSummary, i18n: &I18n) -> String {
+    let key = match plugin.id.as_str() {
+        "com.mitmora.onboarding" => Some("plugin-builtin-onboarding-desc"),
+        "com.mitmora.rules" => Some("plugin-builtin-rules-desc"),
+        "com.mitmora.intercept" => Some("plugin-builtin-intercept-desc"),
+        "com.mitmora.mcp" => Some("plugin-builtin-mcp-desc"),
+        _ => None,
+    };
+    key.map_or_else(|| plugin.description.clone(), |k| i18n.t(k))
 }

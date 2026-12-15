@@ -32,7 +32,7 @@ Section: net
 Priority: optional
 Architecture: $(dpkg --print-architecture)
 Installed-Size: $installed_kb
-Maintainer: Mitmora contributors
+Maintainer: nomukii <nomukii@mitmora.com>
 Depends: libc6, libgcc-s1, libxkbcommon0, libgl1, libegl1, libwayland-client0, libx11-6
 Recommends: xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | zenity, fonts-noto-cjk, pkexec, ca-certificates, openssl
 Description: Mitmora desktop and command-line debugging proxy

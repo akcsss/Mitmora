@@ -1318,9 +1318,23 @@ impl AppViewModel {
                 self.notify_error(self.i18n.t("mcp-invalid-port"));
                 return;
             };
-            self.mcp_status =
+            let mut status =
                 self.mcp
                     .start(port, self.mcp_read_only_input, self.mcp_require_token_input);
+            if let Some(raw) = &status.last_error {
+                let lower = raw.to_ascii_lowercase();
+                if lower.contains("address already in use")
+                    || lower.contains("os error 98")
+                    || lower.contains("os error 48")
+                    || lower.contains("os error 10048")
+                {
+                    status.last_error = Some(
+                        self.i18n
+                            .t_with("mcp-port-in-use", &[("port", i64::from(port))]),
+                    );
+                }
+            }
+            self.mcp_status = status;
         }
     }
 

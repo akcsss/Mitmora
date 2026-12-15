@@ -59,7 +59,7 @@ pub(crate) fn apply_action(ctx: &egui::Context, vm: &mut AppViewModel, action: S
         SystemAction::ChainUpstream => vm.chain_detected_upstream(),
         SystemAction::DismissUpstream => vm.dismiss_upstream_banner(),
         SystemAction::InstallCert => vm.install_ca_cert(),
-        SystemAction::UninstallCert => vm.uninstall_ca_cert(),
+        SystemAction::UninstallCert => vm.request_uninstall_ca_cert(),
         SystemAction::Copy(text) => {
             ctx.copy_text(text);
             vm.notify(vm.i18n.t("mcp-copied"));
@@ -116,8 +116,13 @@ pub(crate) fn cert_button(
     }
     match vm.system.cert_trust {
         CertTrustStatus::Trusted => {
-            let label = vm.i18n.t("system-cert-uninstall");
-            subtle_button(ui, &label, false, tokens)
+            let key = if vm.system.confirm_cert_uninstall {
+                "system-cert-uninstall-confirm"
+            } else {
+                "system-cert-uninstall"
+            };
+            let label = vm.i18n.t(key);
+            subtle_button(ui, &label, vm.system.confirm_cert_uninstall, tokens)
                 .clicked()
                 .then_some(SystemAction::UninstallCert)
         }
@@ -194,6 +199,8 @@ pub(crate) fn show_system_cards(
     if let Some(notice) = &vm.system.notice {
         let (fill, fg) = if notice.error {
             (tokens.error_bg, tokens.error_fg)
+        } else if notice.neutral {
+            (tokens.soft_tint(tokens.accent), tokens.text_primary)
         } else {
             (tokens.soft_tint(tokens.status_2xx), tokens.status_2xx)
         };
@@ -253,18 +260,15 @@ fn proxy_card(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<S
     row_divider(ui, tokens);
     let mut tray = vm.tray_available && vm.close_to_tray;
     let tray_title = t("system-close-to-tray");
+    let tray_desc = if vm.tray_available {
+        t("system-close-to-tray-desc")
+    } else {
+        t("system-close-to-tray-unavailable")
+    };
     let tray_changed = two_col_row(
         ui,
         52.0,
-        |ui| {
-            title_block(
-                ui,
-                &tray_title,
-                None,
-                &t("system-close-to-tray-desc"),
-                tokens,
-            )
-        },
+        |ui| title_block(ui, &tray_title, None, &tray_desc, tokens),
         |ui| {
             ui.add_enabled_ui(vm.tray_available, |ui| {
                 toggle_switch(ui, &mut tray, &tray_title, tokens).changed()

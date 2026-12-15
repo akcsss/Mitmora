@@ -252,21 +252,8 @@ impl PluginHostBuilder {
             }
         }
 
-        let mut ext_dirs = self.external_dirs;
-        for parent in &self.scan_dirs {
-            if let Ok(entries) = fs::read_dir(parent) {
-                let mut found: Vec<PathBuf> = entries
-                    .flatten()
-                    .map(|e| e.path())
-                    // Dot-directories hold staged or backed-up installs that are not committed.
-                    .filter(|p| !is_hidden_dir(p) && p.is_dir() && p.join("plugin.json").is_file())
-                    .collect();
-                found.sort();
-                ext_dirs.extend(found);
-            }
-        }
-
-        for dir in ext_dirs {
+        let mut dev_ids = HashSet::new();
+        for dir in self.external_dirs {
             let desc_path = dir.join("plugin.json");
             let text = match fs::read_to_string(&desc_path) {
                 Ok(t) => t,
@@ -282,7 +269,55 @@ impl PluginHostBuilder {
                 }
             };
             match Descriptor::parse(&text, Origin::External) {
-                Ok(descriptor) => candidates.push((descriptor, CandidateSource::ExternalDir(dir))),
+                Ok(descriptor) => {
+                    dev_ids.insert(descriptor.id().clone());
+                    candidates.push((descriptor, CandidateSource::ExternalDir(dir)));
+                }
+                Err(error) => rejected.push(Rejected {
+                    source: dir.display().to_string(),
+                    error,
+                }),
+            }
+        }
+
+        let mut scanned_dirs = Vec::new();
+        for parent in &self.scan_dirs {
+            if let Ok(entries) = fs::read_dir(parent) {
+                let mut found: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    // Dot-directories hold staged or backed-up installs that are not committed.
+                    .filter(|p| !is_hidden_dir(p) && p.is_dir() && p.join("plugin.json").is_file())
+                    .collect();
+                found.sort();
+                scanned_dirs.extend(found);
+            }
+        }
+
+        for dir in scanned_dirs {
+            let desc_path = dir.join("plugin.json");
+            let text = match fs::read_to_string(&desc_path) {
+                Ok(t) => t,
+                Err(err) => {
+                    rejected.push(Rejected {
+                        source: dir.display().to_string(),
+                        error: DescriptorError::Invalid(vec![mitmora_plugin_api::Issue {
+                            path: "plugin.json".into(),
+                            message: err.to_string(),
+                        }]),
+                    });
+                    continue;
+                }
+            };
+            match Descriptor::parse(&text, Origin::External) {
+                Ok(descriptor) => {
+                    // Explicitly passed development directories (`--plugin`) override installed
+                    // copies with the same ID instead of failing with `DuplicateId`.
+                    if dev_ids.contains(descriptor.id()) {
+                        continue;
+                    }
+                    candidates.push((descriptor, CandidateSource::ExternalDir(dir)));
+                }
                 Err(error) => rejected.push(Rejected {
                     source: dir.display().to_string(),
                     error,

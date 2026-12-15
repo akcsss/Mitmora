@@ -34,7 +34,63 @@ impl NetInfo for SystemNetInfo {
                 out.push(ip);
             }
         }
+        #[cfg(target_os = "linux")]
+        append_linux_interface_ipv4(&mut out);
+        #[cfg(target_os = "macos")]
+        append_macos_interface_ipv4(&mut out);
         out
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn append_linux_interface_ipv4(out: &mut Vec<Ipv4Addr>) {
+    // Fallback when no default route exists (e.g. isolated LAN or container with eth0):
+    // parse `ip -4 -o addr show up scope global` output (`... inet 192.168.1.10/24 ...`).
+    let Ok(output) = std::process::Command::new("ip")
+        .args(["-4", "-o", "addr", "show", "up", "scope", "global"])
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let mut tokens = line.split_whitespace();
+        while let Some(tok) = tokens.next() {
+            if tok == "inet"
+                && let Some(cidr) = tokens.next()
+                && let Some(ip_str) = cidr.split('/').next()
+                && let Ok(ip) = ip_str.parse::<Ipv4Addr>()
+                && usable(ip)
+                && !out.contains(&ip)
+            {
+                out.push(ip);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn append_macos_interface_ipv4(out: &mut Vec<Ipv4Addr>) {
+    let Ok(output) = std::process::Command::new("/sbin/ifconfig").output() else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("inet ")
+            && let Some(ip_str) = rest.split_whitespace().next()
+            && let Ok(ip) = ip_str.parse::<Ipv4Addr>()
+            && usable(ip)
+            && !out.contains(&ip)
+        {
+            out.push(ip);
+        }
     }
 }
 

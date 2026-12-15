@@ -16,7 +16,9 @@ use core_foundation::dictionary::{
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use security_framework_sys::authorization::{
-    AuthorizationCreate, AuthorizationFree, AuthorizationRef,
+    AuthorizationCopyRights, AuthorizationCreate, AuthorizationFlags, AuthorizationFree,
+    AuthorizationItem, AuthorizationRef, AuthorizationRights, errAuthorizationCanceled,
+    kAuthorizationFlagExtendRights, kAuthorizationFlagInteractionAllowed,
 };
 use system_configuration_sys::network_configuration::{
     SCNetworkProtocolGetConfiguration, SCNetworkProtocolGetEnabled,
@@ -216,9 +218,30 @@ impl SystemProxy for MacProxy {
         // SAFETY: the output pointer is valid and the authorization outlives the locked session.
         let (_auth, locked) = unsafe {
             if AuthorizationCreate(null(), null(), 0, &mut auth) != 0 {
-                return Err(failure("authorization unavailable"));
+                return Err(PlatformError::AuthUnavailable);
             }
             let authorization = Authorization(auth);
+            let right_name = b"system.preferences\0";
+            let mut item = AuthorizationItem {
+                name: right_name.as_ptr().cast(),
+                valueLength: 0,
+                value: null_mut(),
+                flags: 0,
+            };
+            let rights = AuthorizationRights {
+                count: 1,
+                items: &mut item,
+            };
+            let flags: AuthorizationFlags =
+                kAuthorizationFlagInteractionAllowed | kAuthorizationFlagExtendRights;
+            let status =
+                AuthorizationCopyRights(authorization.0, &rights, null(), flags, null_mut());
+            if status == errAuthorizationCanceled {
+                return Err(PlatformError::Cancelled);
+            }
+            if status != 0 {
+                return Err(failure("authorization denied"));
+            }
             let prefs = owned(SCPreferencesCreateWithAuthorization(
                 null(),
                 name.as_concrete_TypeRef(),

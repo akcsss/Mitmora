@@ -249,6 +249,8 @@ fn performance_filters_and_sorts_100k_flows() {
                 intercepted: false,
                 has_error: is_err,
                 is_websocket: false,
+                is_http: true,
+                message_count: None,
                 search_haystack,
             }
         })

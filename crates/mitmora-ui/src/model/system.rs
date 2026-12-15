@@ -22,6 +22,8 @@ use crate::model::toast::ToastLevel;
 pub struct SystemNotice {
     /// Whether the notice reports a failure (rendered in the error tone).
     pub error: bool,
+    /// Whether the notice is neutral (e.g. user cancelled authorization) rather than a success.
+    pub neutral: bool,
     /// Localized message text.
     pub message: String,
 }
@@ -48,6 +50,8 @@ pub struct SystemState {
     pub notice: Option<SystemNotice>,
     /// Whether the user dismissed the "upstream proxy detected" banner.
     pub upstream_dismissed: bool,
+    /// Armed second-click confirmation before triggering OS CA removal authorization.
+    pub confirm_cert_uninstall: bool,
     chain_task: Option<oneshot::Receiver<Result<ModeStatus, ServiceError>>>,
     cert_task: Option<oneshot::Receiver<Result<&'static str, ServiceError>>>,
 }
@@ -71,6 +75,7 @@ impl SystemState {
             onboarding_url: runtime.onboarding_url(),
             notice: None,
             upstream_dismissed: false,
+            confirm_cert_uninstall: false,
             chain_task: None,
             cert_task: None,
         }
@@ -148,12 +153,24 @@ impl AppViewModel {
 
     /// Requests installation without blocking the UI on an OS authorization dialog.
     pub fn install_ca_cert(&mut self) {
+        self.system.confirm_cert_uninstall = false;
         self.change_cert(true);
     }
 
     /// Requests removal from the platform trust store.
     pub fn uninstall_ca_cert(&mut self) {
+        self.system.confirm_cert_uninstall = false;
         self.change_cert(false);
+    }
+
+    /// Arms or confirms in-app certificate removal so a single click never triggers an OS
+    /// authorization prompt unexpectedly.
+    pub fn request_uninstall_ca_cert(&mut self) {
+        if self.system.confirm_cert_uninstall {
+            self.uninstall_ca_cert();
+        } else {
+            self.system.confirm_cert_uninstall = true;
+        }
     }
 
     fn change_cert(&mut self, install: bool) {
@@ -303,7 +320,13 @@ impl AppViewModel {
     fn report_error(&mut self, key: &str, err: &ServiceError) {
         match err.code {
             "auth_cancelled" => {
-                self.report_system(false, self.i18n.t("system-auth-cancelled"));
+                let message = self.i18n.t("system-auth-cancelled");
+                self.toasts.push(ToastLevel::Notice, message.clone());
+                self.system.notice = Some(SystemNotice {
+                    error: false,
+                    neutral: true,
+                    message,
+                });
             }
             "auth_unavailable" => {
                 self.report_system(true, self.i18n.t("system-auth-unavailable"));
@@ -322,6 +345,10 @@ impl AppViewModel {
             ToastLevel::Info
         };
         self.toasts.push(level, message.clone());
-        self.system.notice = Some(SystemNotice { error, message });
+        self.system.notice = Some(SystemNotice {
+            error,
+            neutral: false,
+            message,
+        });
     }
 }

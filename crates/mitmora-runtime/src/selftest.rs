@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mitmora_platform::{CertTrustStatus, DataPaths, NetInfo, SystemNetInfo};
+use mitmora_platform::{DataPaths, NetInfo, SystemNetInfo};
 use mitmora_proxy::Options;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -102,13 +102,13 @@ pub async fn run_selftest(ca: CaSource, data_paths: Option<&DataPaths>) -> Selft
         .collect();
     let mode_str =
         data_paths.map_or_else(|| "ephemeral".to_owned(), |p| p.root.display().to_string());
+    let cert_trust_status = runtime.cert_trust_status();
     checks.push(SelftestCheck {
         name: "environment",
         ok: true,
         detail: format!(
-            "data={mode_str}, lan_ipv4=[{}], cert_trust={:?}",
+            "data={mode_str}, lan_ipv4=[{}], cert_trust={cert_trust_status:?}",
             lan.join(", "),
-            CertTrustStatus::Unsupported
         ),
     });
 

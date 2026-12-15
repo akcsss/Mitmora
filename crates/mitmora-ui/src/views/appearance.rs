@@ -78,6 +78,8 @@ pub(crate) fn show_appearance_cards(ui: &mut Ui, vm: &mut AppViewModel, tokens: 
     );
     if let Some(code) = picked {
         vm.i18n.set_language(&code);
+        vm.toasts.clear();
+        vm.system.notice = None;
     }
     ui.add_space(tokens.spacing_md);
 }

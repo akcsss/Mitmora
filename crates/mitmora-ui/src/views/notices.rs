@@ -13,8 +13,9 @@ use crate::views::widgets::{CONTROL_HEIGHT, subtle_button};
 
 /// Width of a toast.
 const TOAST_WIDTH: f32 = 360.0;
-/// Gap between the toasts and the window's top-right corner (below the page toolbar).
-const TOAST_OFFSET: egui::Vec2 = egui::vec2(-16.0, 64.0);
+/// Gap between the toasts and the window's bottom-right corner (above the status bar, so
+/// toasts never obscure the top toolbar or filter tabs).
+const TOAST_OFFSET: egui::Vec2 = egui::vec2(-16.0, -40.0);
 /// Height of the TLS failure list before it scrolls.
 const TLS_LIST_HEIGHT: f32 = 260.0;
 /// Width of the TLS failure list.
@@ -32,7 +33,7 @@ pub(crate) fn show_toasts(ctx: &egui::Context, vm: &mut AppViewModel, tokens: &D
     let close_label = vm.i18n.t("toast-close");
     let mut closed = None;
     egui::Area::new(egui::Id::new("mitmora_toasts"))
-        .anchor(Align2::RIGHT_TOP, TOAST_OFFSET)
+        .anchor(Align2::RIGHT_BOTTOM, TOAST_OFFSET)
         .order(egui::Order::Foreground)
         .interactable(true)
         .show(ctx, |ui| {
@@ -40,6 +41,7 @@ pub(crate) fn show_toasts(ctx: &egui::Context, vm: &mut AppViewModel, tokens: &D
             for toast in vm.toasts.items() {
                 let (icon, fg, fill) = match toast.level {
                     ToastLevel::Info => (icons::CHECK_CIRCLE, tokens.status_2xx, tokens.bg_surface),
+                    ToastLevel::Notice => (icons::INFO, tokens.accent, tokens.bg_surface),
                     ToastLevel::Error => (icons::WARNING_CIRCLE, tokens.error_fg, tokens.error_bg),
                 };
                 Frame::new()

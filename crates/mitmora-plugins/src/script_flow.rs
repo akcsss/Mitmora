@@ -182,22 +182,20 @@ impl FlowHookHandler for ScriptFlowHook {
                     && patch.response.is_some()
                     && flow.response.is_none()
                 {
-                    self.runtime.logs().push(
-                        PluginLogLevel::Warn,
-                        format!(
-                            "flow hook `{}` returned `response` during request stage before an \
-                             upstream response exists; use `respond` to send a synthetic response",
-                            self.id
-                        ),
+                    let msg = format!(
+                        "flow hook `{}` returned `response` during request stage before an \
+                         upstream response exists; use `respond` to send a synthetic response",
+                        self.id
                     );
+                    tracing::warn!(hook = %self.id, "{msg}");
+                    self.runtime.logs().push(PluginLogLevel::Warn, msg);
                 }
                 apply_http_patch(flow, patch);
             }
             Err(err) => {
-                self.runtime.logs().push(
-                    PluginLogLevel::Warn,
-                    format!("flow hook `{}` returned invalid patch: {err}", self.id),
-                );
+                let msg = format!("flow hook `{}` returned invalid patch: {err}", self.id);
+                tracing::warn!(hook = %self.id, "{msg}");
+                self.runtime.logs().push(PluginLogLevel::Warn, msg);
             }
         }
     }

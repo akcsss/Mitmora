@@ -245,11 +245,15 @@ fn proxy_step(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<S
 }
 
 fn lan_step(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<SystemAction> {
-    let proxy = vm
-        .lan_proxy_addresses()
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| vm.primary_proxy_addr());
-    let action = copy_row(ui, vm, &vm.i18n.t("onboarding-proxy-addr"), &proxy, tokens);
+    let action = if let Some(proxy) = vm.lan_proxy_addresses().into_iter().next() {
+        copy_row(ui, vm, &vm.i18n.t("onboarding-proxy-addr"), &proxy, tokens)
+    } else {
+        ui.label(
+            RichText::new(vm.i18n.t("system-lan-none"))
+                .size(12.5)
+                .color(tokens.text_muted),
+        );
+        None
+    };
     action.or(cert_download_row(ui, vm, "system-cert-download", tokens))
 }

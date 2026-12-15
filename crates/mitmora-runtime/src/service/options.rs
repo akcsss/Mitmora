@@ -15,6 +15,7 @@ pub const MCP_RESTRICTED_OPTIONS: &[&str] = &[
     "ssl_insecure",
     "upstream_auth",
     "validate_inbound_headers",
+    "map_local",
 ];
 
 /// Data type of an option.
@@ -43,6 +44,8 @@ pub enum OptionGroup {
     Protocol,
     /// Interception filter and toggle.
     Interception,
+    /// Traffic rewrite and rule options.
+    Rules,
     /// Host ignore/allow/tcp patterns.
     Hosts,
 }
