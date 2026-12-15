@@ -1,0 +1,24 @@
+---
+source: crates/mitmora-proto/tests/http1.rs
+expression: "(response.status_code, &response.headers, size)"
+---
+(
+    200,
+    Headers {
+        fields: [
+            (
+                b"Transfer-Encoding",
+                b"chunked",
+            ),
+            (
+                b"Set-Cookie",
+                b"a=1",
+            ),
+            (
+                b"Set-Cookie",
+                b"b=2",
+            ),
+        ],
+    },
+    Chunked,
+)

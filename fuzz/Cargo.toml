@@ -1,0 +1,70 @@
+# Fuzz targets for the Mitmora parsers. Requires nightly and cargo-fuzz:
+#   cargo +nightly fuzz run http1_head
+[package]
+name = "mitmora-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bytes = "1"
+libfuzzer-sys = "0.4"
+mitmora-filter = { path = "../crates/mitmora-filter" }
+mitmora-formats = { path = "../crates/mitmora-formats" }
+mitmora-model = { path = "../crates/mitmora-model" }
+mitmora-proto = { path = "../crates/mitmora-proto" }
+mitmora-tls = { path = "../crates/mitmora-tls" }
+
+[workspace]
+
+[[bin]]
+name = "http1_head"
+path = "fuzz_targets/http1_head.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http1_body"
+path = "fuzz_targets/http1_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tls_client_hello"
+path = "fuzz_targets/tls_client_hello.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "content_decode"
+path = "fuzz_targets/content_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "websocket_reader"
+path = "fuzz_targets/websocket_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "filter_parse"
+path = "fuzz_targets/filter_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tnetstring"
+path = "fuzz_targets/tnetstring.rs"
+test = false
+doc = false
+bench = false

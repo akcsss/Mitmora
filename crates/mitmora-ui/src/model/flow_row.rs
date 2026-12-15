@@ -1,0 +1,277 @@
+//! Pre-computed table row projection for fast virtual scrolling, filtering and sorting
+//! (FR-VIEW-001, FR-VIEW-002, NFR-PERF-004).
+
+use mitmora_model::{Flow, FlowId};
+
+/// Quick filter pill categories (FR-VIEW-006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum QuickFilter {
+    /// Show every flow.
+    #[default]
+    All,
+    /// JSON / XHR / API payloads.
+    Xhr,
+    /// JavaScript responses.
+    JavaScript,
+    /// CSS stylesheets.
+    Css,
+    /// Image resources.
+    Image,
+    /// WebSocket connections.
+    WebSocket,
+    /// 4xx / 5xx responses or flow errors.
+    Errors,
+}
+
+impl QuickFilter {
+    /// All quick filter categories in toolbar order.
+    pub const ALL: &'static [Self] = &[
+        Self::All,
+        Self::Xhr,
+        Self::JavaScript,
+        Self::Css,
+        Self::Image,
+        Self::WebSocket,
+        Self::Errors,
+    ];
+
+    /// Fluent i18n label key.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::All => "quick-all",
+            Self::Xhr => "quick-xhr",
+            Self::JavaScript => "quick-js",
+            Self::Css => "quick-css",
+            Self::Image => "quick-img",
+            Self::WebSocket => "quick-ws",
+            Self::Errors => "quick-err",
+        }
+    }
+}
+
+/// Sort direction for table columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortDirection {
+    /// Ascending order.
+    #[default]
+    Asc,
+    /// Descending order.
+    Desc,
+}
+
+impl SortDirection {
+    /// Flips ascending/descending.
+    pub fn flip(self) -> Self {
+        match self {
+            Self::Asc => Self::Desc,
+            Self::Desc => Self::Asc,
+        }
+    }
+}
+
+/// Lightweight row projection kept in contiguous memory for 100k-flow responsiveness.
+#[derive(Debug, Clone)]
+pub struct FlowRow {
+    /// 1-based display sequence number.
+    pub index: usize,
+    /// Flow identifier.
+    pub id: FlowId,
+    /// User marker.
+    pub mark: String,
+    /// HTTP method or `"TCP"`.
+    pub method: String,
+    /// Display host.
+    pub host: String,
+    /// Request path or TCP summary.
+    pub path: String,
+    /// HTTP status code, if received.
+    pub status: Option<u16>,
+    /// Short MIME type label (e.g. `"json"`, `"html"`, `"ws"`).
+    pub content_type: String,
+    /// Response body size (or TCP byte count).
+    pub size: u64,
+    /// Duration in milliseconds, if known.
+    pub duration_ms: Option<u64>,
+    /// Unix creation timestamp in seconds.
+    pub timestamp_created: f64,
+    /// Whether the flow is currently paused at an interception breakpoint.
+    pub intercepted: bool,
+    /// Whether the flow ended with an error.
+    pub has_error: bool,
+    /// Whether this flow upgraded to WebSocket.
+    pub is_websocket: bool,
+    /// Pre-lowercased haystack (`host + path`) for instant substring search.
+    pub search_haystack: String,
+}
+
+impl FlowRow {
+    /// Builds a [`FlowRow`] from a stored [`Flow`] snapshot.
+    pub fn from_flow(index: usize, flow: &Flow) -> Self {
+        match flow {
+            Flow::Http(http) => {
+                let method = http.request.method_str().into_owned();
+                let host = http.request.pretty_host().into_owned();
+                let path = String::from_utf8_lossy(&http.request.path).into_owned();
+                let status = http.response.as_ref().map(|r| r.status_code);
+                let raw_ct = http
+                    .response
+                    .as_ref()
+                    .and_then(|r| r.headers.get_str("content-type"))
+                    .unwrap_or("");
+                let is_websocket = http.websocket.is_some();
+                let content_type = if is_websocket {
+                    "websocket".to_owned()
+                } else {
+                    short_mime(raw_ct)
+                };
+                let size = http
+                    .response
+                    .as_ref()
+                    .map_or_else(|| http.request.body.size(), |r| r.body.size());
+                let duration_ms = match (
+                    http.request.timestamp_start,
+                    http.response.as_ref().and_then(|r| r.timestamp_end),
+                ) {
+                    (Some(start), Some(end)) if end >= start => {
+                        Some(((end - start) * 1000.0) as u64)
+                    }
+                    _ => None,
+                };
+                let search_haystack = format!("{host}{path}").to_ascii_lowercase();
+                Self {
+                    index,
+                    id: http.id,
+                    mark: http.marked.clone(),
+                    method,
+                    host,
+                    path,
+                    status,
+                    content_type,
+                    size,
+                    duration_ms,
+                    timestamp_created: http.timestamp_created,
+                    intercepted: http.intercepted,
+                    has_error: http.error.is_some(),
+                    is_websocket,
+                    search_haystack,
+                }
+            }
+            Flow::Tcp(tcp) | Flow::Udp(tcp) | Flow::Dns(tcp) => {
+                let host = tcp
+                    .server_conn
+                    .address
+                    .as_ref()
+                    .map_or_else(|| flow.protocol().to_owned(), |(h, p)| format!("{h}:{p}"));
+                let path = format!(" · {} msg", tcp.messages.len());
+                let search_haystack = host.to_ascii_lowercase();
+                Self {
+                    index,
+                    id: tcp.id,
+                    mark: tcp.marked.clone(),
+                    method: flow.protocol().to_ascii_uppercase(),
+                    host,
+                    path,
+                    status: None,
+                    content_type: flow.protocol().to_owned(),
+                    size: tcp.messages.content_len() as u64,
+                    duration_ms: None,
+                    timestamp_created: tcp.timestamp_created,
+                    intercepted: false,
+                    has_error: tcp.error.is_some(),
+                    is_websocket: false,
+                    search_haystack,
+                }
+            }
+            _ => Self {
+                index,
+                id: flow.id(),
+                mark: String::new(),
+                method: "?".to_owned(),
+                host: String::new(),
+                path: String::new(),
+                status: None,
+                content_type: String::new(),
+                size: 0,
+                duration_ms: None,
+                timestamp_created: 0.0,
+                intercepted: false,
+                has_error: false,
+                is_websocket: false,
+                search_haystack: String::new(),
+            },
+        }
+    }
+
+    /// Evaluates whether this row matches a [`QuickFilter`] without allocations.
+    pub fn matches_quick(&self, quick: QuickFilter) -> bool {
+        match quick {
+            QuickFilter::All => true,
+            QuickFilter::Xhr => {
+                self.content_type.contains("json")
+                    || self.content_type.contains("xml")
+                    || self.content_type.contains("grpc")
+                    || self.content_type.contains("protobuf")
+            }
+            QuickFilter::JavaScript => {
+                self.content_type.contains("javascript") || self.content_type == "js"
+            }
+            QuickFilter::Css => self.content_type.contains("css"),
+            QuickFilter::Image => self.content_type.starts_with("image/"),
+            QuickFilter::WebSocket => self.is_websocket,
+            QuickFilter::Errors => self.has_error || self.status.is_some_and(|code| code >= 400),
+        }
+    }
+}
+
+/// Formats byte sizes concisely (`512 B`, `12.4 KB`, `1.8 MB`).
+pub fn format_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// Formats elapsed milliseconds concisely (`12 ms`, `1.24 s`).
+pub fn format_duration(ms: Option<u64>) -> String {
+    match ms {
+        Some(ms) if ms < 1000 => format!("{ms} ms"),
+        Some(ms) => format!("{:.2} s", ms as f64 / 1000.0),
+        None => "-".to_owned(),
+    }
+}
+
+fn short_mime(content_type: &str) -> String {
+    let media = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if media.is_empty() {
+        return String::new();
+    }
+    if media.contains("json") {
+        "json".into()
+    } else if media.contains("javascript") {
+        "js".into()
+    } else if media == "text/css" {
+        "css".into()
+    } else if media == "text/html" {
+        "html".into()
+    } else if media.contains("xml") {
+        "xml".into()
+    } else if media.starts_with("image/") {
+        media
+    } else if media.contains("grpc") {
+        "grpc".into()
+    } else if media.contains("protobuf") {
+        "protobuf".into()
+    } else if media == "text/plain" {
+        "text".into()
+    } else {
+        media
+    }
+}

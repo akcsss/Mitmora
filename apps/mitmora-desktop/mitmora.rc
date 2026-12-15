@@ -1,0 +1,3 @@
+// Windows resources of mitmora-desktop.exe. Icon 1 is what Explorer, the Start menu and the
+// installers show; assets/mitmora.ico is generated from the UI's procedural icon.
+1 ICON "assets/mitmora.ico"

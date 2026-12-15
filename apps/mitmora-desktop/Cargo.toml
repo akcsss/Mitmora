@@ -1,0 +1,44 @@
+[package]
+name = "mitmora-desktop"
+description = "Mitmora desktop application shell."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Marks the single-file portable artifact in `--version`; data always lives in the per-user
+# data directory (docs/PACKAGING.md §1).
+portable = []
+
+[[bin]]
+name = "mitmora-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+embed-resource.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+mitmora-mcp.workspace = true
+mitmora-runtime.workspace = true
+mitmora-ui.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd.workspace = true
+tray-icon.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni.workspace = true
+rfd = { workspace = true, features = ["xdg-portal", "wayland"] }
+
+[lints]
+workspace = true

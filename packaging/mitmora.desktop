@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Mitmora
+Exec=mitmora-desktop
+Icon=mitmora
+Terminal=false
+Categories=Development;Network;

@@ -1,0 +1,27 @@
+[package]
+name = "mitmora-formats"
+description = "Mitmora file formats: mitmproxy flow files (tnetstring), HAR and request exports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+hickory-proto.workspace = true
+mitmora-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["formatting", "parsing"] }
+
+[dev-dependencies]
+flate2.workspace = true
+insta = { workspace = true, features = ["json"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,64 @@
+#!/bin/sh
+# Installed root-owned under /usr/libexec/mitmora. Polkit authorizes each invocation.
+# Input is one public DER certificate on stdin. Never accept a filesystem path.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 022
+fail() { echo "$1" >&2; exit 1; }
+[ "$#" = 2 ] || fail "Expected action and SHA-256 fingerprint"
+case "$1" in install|remove) ;; *) fail "Invalid CA action" ;; esac
+case "$2" in *[!0-9a-f]*) fail "Invalid fingerprint" ;; esac
+[ "${#2}" = 64 ] || fail "Invalid fingerprint length"
+
+if [ -x /usr/sbin/update-ca-certificates ]; then
+    anchors=/usr/local/share/ca-certificates
+    refresh() { /usr/sbin/update-ca-certificates; }
+elif [ -x /usr/bin/update-ca-trust ]; then
+    if [ -d /etc/pki/ca-trust ]; then
+        anchors=/etc/pki/ca-trust/source/anchors
+    else
+        anchors=/etc/ca-certificates/trust-source/anchors
+    fi
+    refresh() { /usr/bin/update-ca-trust extract; }
+else
+    fail "No supported trust store"
+fi
+
+mkdir -p "$anchors"
+file="$anchors/mitmora-$2.crt"
+work=$(mktemp -d /tmp/mitmora-ca-XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+# Re-encode with OpenSSL to discard any trailing data. A second certificate, a key,
+# or an unexpected DER encoding cannot pass the caller's original fingerprint check.
+dd bs=65537 count=1 iflag=fullblock status=none > "$work/input"
+[ "$(wc -c < "$work/input")" -le 65536 ] || fail "Certificate too large"
+openssl x509 -inform DER -in "$work/input" -out "$work/public.pem"
+openssl x509 -in "$work/public.pem" -outform DER -out "$work/public.der"
+digest=$(sha256sum "$work/public.der")
+[ "${digest%% *}" = "$2" ] || fail "Certificate fingerprint mismatch"
+[ ! -L "$file" ] || fail "Refusing a symbolic link"
+if [ -e "$file" ]; then
+    if [ ! -f "$file" ] || ! cmp -s "$file" "$work/public.pem"; then
+        fail "Existing anchor differs"
+    fi
+    if [ "$1" = install ]; then
+        refresh
+        exit 0
+    fi
+    mv "$file" "$work/previous"
+    if ! refresh; then
+        mv "$work/previous" "$file"
+        refresh || true
+        fail "Could not refresh trust store after removal"
+    fi
+elif [ "$1" = install ]; then
+    openssl x509 -in "$work/public.pem" -noout -ext basicConstraints | grep -q 'CA:TRUE' || fail "Not a CA"
+    openssl verify -check_ss_sig -CAfile "$work/public.pem" "$work/public.pem"
+    install -m 0644 "$work/public.pem" "$file"
+    if ! refresh; then
+        rm -f "$file"
+        refresh || true
+        fail "Could not refresh trust store after installation"
+    fi
+fi

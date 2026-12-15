@@ -1,0 +1,5 @@
+[toolchain]
+# Latest stable at project start (2026-12). Must stay >= mitmproxy_rs MSRV (1.95 as of v0.12.16).
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

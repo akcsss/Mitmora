@@ -1,0 +1,72 @@
+{
+  "id": "com.mitmora.redact-export",
+  "name": "Redacted HAR Export",
+  "version": "1.0.1",
+  "author": {
+    "name": "Mitmora",
+    "url": "https://github.com/nomukii/Mitmora"
+  },
+  "description": "Previews and exports HAR files with common sensitive fields masked and binary bodies omitted.",
+  "compatibility": {
+    "apiVersion": "^1.1"
+  },
+  "main": "main.js",
+  "permissions": {
+    "flows": "read"
+  },
+  "actions": [
+    {
+      "id": "exportRedacted",
+      "text": {
+        "key": "redact-export-action",
+        "default": "Export redacted HAR…"
+      },
+      "description": {
+        "key": "redact-export-description",
+        "default": "Save the flows as HAR without credentials, cookies, tokens and secret fields"
+      },
+      "groups": [
+        "FlowContextMenu",
+        "FlowDetailToolbar",
+        "MainToolbar"
+      ],
+      "requiresSelection": true
+    }
+  ],
+  "extensions": {
+    "mitmora.toolWindow": [
+      {
+        "id": "redactedHar",
+        "title": { "key": "redact-export-tool", "default": "Redacted HAR" },
+        "icon": "shield"
+      }
+    ],
+    "mitmora.locale": [
+      {
+        "code": "zh-CN",
+        "name": "简体中文",
+        "resource": "locales/zh-CN.ftl"
+      }
+    ],
+    "mitmora.mcpTool": [
+      {
+        "id": "redactHar",
+        "name": "redact_har",
+        "description": "Removes credentials, cookies, tokens and secret fields from a HAR document given as text; returns the redacted HAR and how many values were replaced.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "har": {
+              "type": "string",
+              "description": "HAR 1.2 JSON text"
+            }
+          },
+          "required": [
+            "har"
+          ]
+        },
+        "readOnly": true
+      }
+    ]
+  }
+}

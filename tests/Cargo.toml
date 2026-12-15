@@ -1,0 +1,27 @@
+[package]
+name = "mitmora-tests"
+description = "Cross-crate end-to-end tests and test support for Mitmora."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+mitmora-runtime.workspace = true
+mitmora-tls.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+mitmora-model.workspace = true
+reqwest = { workspace = true, features = ["rustls"] }

@@ -1,0 +1,130 @@
+---
+source: crates/mitmora-formats/src/har/tests.rs
+expression: har
+---
+{
+  "log": {
+    "creator": {
+      "name": "Mitmora",
+      "version": "test"
+    },
+    "entries": [
+      {
+        "cache": {},
+        "comment": "checked",
+        "request": {
+          "bodySize": 12,
+          "cookies": [
+            {
+              "name": "sid",
+              "value": "abc"
+            },
+            {
+              "name": "theme",
+              "value": "dark"
+            }
+          ],
+          "headers": [
+            {
+              "name": "Host",
+              "value": "api.mitmora.com"
+            },
+            {
+              "name": "Cookie",
+              "value": "sid=abc; theme=dark"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            },
+            {
+              "name": "content-length",
+              "value": "12"
+            }
+          ],
+          "headersSize": 123,
+          "httpVersion": "HTTP/1.1",
+          "method": "POST",
+          "postData": {
+            "mimeType": "application/x-www-form-urlencoded",
+            "params": [
+              {
+                "name": "name",
+                "value": "a b"
+              },
+              {
+                "name": "n",
+                "value": "1"
+              }
+            ],
+            "text": "name=a+b&n=1"
+          },
+          "queryString": [
+            {
+              "name": "q",
+              "value": "中 1"
+            },
+            {
+              "name": "page",
+              "value": "2"
+            }
+          ],
+          "url": "https://api.mitmora.com/v1/items?q=%E4%B8%AD+1&page=2"
+        },
+        "response": {
+          "bodySize": 8,
+          "content": {
+            "mimeType": "application/json",
+            "size": 8,
+            "text": "{\"id\":7}"
+          },
+          "cookies": [
+            {
+              "expires": "Wed, 21 Oct 2026 07:28:00 GMT",
+              "httpOnly": true,
+              "name": "sid",
+              "path": "/",
+              "secure": false,
+              "value": "new"
+            }
+          ],
+          "headers": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Set-Cookie",
+              "value": "sid=new; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly"
+            },
+            {
+              "name": "Location",
+              "value": "/v1/items/7"
+            },
+            {
+              "name": "content-length",
+              "value": "8"
+            }
+          ],
+          "headersSize": 154,
+          "httpVersion": "HTTP/1.1",
+          "redirectURL": "/v1/items/7",
+          "status": 201,
+          "statusText": "Created"
+        },
+        "serverIPAddress": "93.184.216.34",
+        "startedDateTime": "2025-12-06T05:46:40Z",
+        "time": 200.0,
+        "timings": {
+          "connect": 50.0,
+          "receive": 40.0,
+          "send": 10.0,
+          "ssl": 20.0,
+          "wait": 100.0
+        }
+      }
+    ],
+    "pages": [],
+    "version": "1.2"
+  }
+}

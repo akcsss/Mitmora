@@ -1,0 +1,3 @@
+redact-export-action = 导出脱敏 HAR…
+redact-export-description = 保存为 HAR，去掉凭据、Cookie、Token 和敏感字段
+redact-export-tool = HAR 脱敏

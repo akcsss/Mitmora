@@ -1,0 +1,22 @@
+{
+  "id": "io.github.your-name.my-plugin",
+  "name": "My Mitmora Plugin",
+  "version": "0.1.0",
+  "author": "Your Name",
+  "description": "Starter template for a Mitmora QuickJS script plugin.",
+  "compatibility": { "apiVersion": "^1.0.0" },
+  "main": "dist/index.js",
+  "permissions": {
+    "flows": "write",
+    "storage": true
+  },
+  "extensions": {
+    "mitmora.flowHook": [
+      {
+        "id": "inspect",
+        "hooks": ["response"],
+        "match": "~m GET"
+      }
+    ]
+  }
+}

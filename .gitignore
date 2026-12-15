@@ -1,0 +1,22 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Build-time downloaded assets (fetched by xtask, never committed)
+/crates/mitmora-capture/assets/
+
+# Local runtime data (portable mode data dir)
+mitmora-data/
+
+# Coverage / fuzz / snapshot pending output
+lcov.info
+/fuzz/artifacts/
+/fuzz/corpus/
+*.pending-snap

@@ -1,0 +1,26 @@
+[package]
+name = "mitmora-tls"
+description = "Mitmora TLS building blocks: mitmproxy-compatible CA, certificate issuing and ClientHello parsing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+p12-keystore.workspace = true
+pem.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+rustls-pki-types.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tracing.workspace = true
+webpki-roots.workspace = true
+x509-parser.workspace = true

@@ -1,0 +1,37 @@
+[package]
+name = "mitmora-plugins"
+description = "Mitmora plugin host: registry, extension points, message bus and JavaScript runtime."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+http.workspace = true
+mitmora-contentview.workspace = true
+mitmora-filter.workspace = true
+mitmora-model.workspace = true
+mitmora-plugin-api.workspace = true
+mitmora-proto.workspace = true
+mitmora-proxy.workspace = true
+rquickjs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+tracing.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

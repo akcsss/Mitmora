@@ -1,0 +1,26 @@
+[package]
+name = "mitmora-filter"
+description = "Mitmora implementation of the mitmproxy flow filter expression language."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+memchr.workspace = true
+mitmora-model.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+flate2.workspace = true
+proptest.workspace = true
+serde.workspace = true
+serde_json.workspace = true

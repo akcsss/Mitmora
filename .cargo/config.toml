@@ -1,0 +1,7 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+# Link the C runtime statically so release binaries do not need the VC++ redistributable
+# (NFR-PKG-001). Do not set RUSTFLAGS globally in CI: it would replace this setting.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

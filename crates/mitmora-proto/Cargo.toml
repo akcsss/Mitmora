@@ -1,0 +1,27 @@
+[package]
+name = "mitmora-proto"
+description = "Mitmora sans-IO protocol codecs: HTTP/1, HTTP/2 adapters, WebSocket frames, content encodings and DNS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+brotli.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+http.workspace = true
+memchr.workspace = true
+mitmora-model.workspace = true
+thiserror.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true

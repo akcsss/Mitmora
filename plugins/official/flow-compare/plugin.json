@@ -1,0 +1,30 @@
+{
+  "id": "com.mitmora.flow-compare",
+  "name": "Flow Comparison",
+  "version": "1.0.0",
+  "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
+  "description": "Compare HTTP status, time and response size for selected flows.",
+  "compatibility": { "apiVersion": "^1.1" },
+  "main": "main.js",
+  "permissions": { "flows": "read", "storage": true },
+  "actions": [{
+    "id": "compare",
+    "text": { "key": "flow-compare-tool", "default": "Compare flows" },
+    "groups": ["FlowContextMenu", "FlowDetailToolbar", "MainToolbar"],
+    "requiresSelection": true
+  }],
+  "extensions": {
+    "mitmora.toolWindow": [{
+      "id": "compare",
+      "title": { "key": "flow-compare-tool", "default": "Compare flows" },
+      "icon": "chart"
+    }],
+    "mitmora.settingsPage": [{
+      "id": "preferences",
+      "title": { "key": "flow-compare-settings", "default": "Comparison settings" }
+    }],
+    "mitmora.locale": [
+      { "code": "zh-CN", "name": "简体中文", "resource": "locales/zh-CN.ftl" }
+    ]
+  }
+}

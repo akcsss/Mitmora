@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Per-machine MSI for Mitmora (the NSIS setup is the per-user alternative).
+  Shows the standard WixUI wizard (welcome, MIT license, install folder, progress, finish with
+  an optional "launch Mitmora" box) and adds a Start menu shortcut. Built by `cargo xtask dist
+  installer` with the WixToolset.UI and WixToolset.Util extensions.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Mitmora" Manufacturer="Mitmora Contributors" Version="$(var.AppVersion)"
+           Scope="perMachine" Language="$(var.LanguageId)"
+           UpgradeCode="FC05EE4F-BA0A-4B48-99B8-A593010A4789">
+    <!-- Development builds share a version, so a rebuilt MSI replaces the installed one. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="!(loc.Downgrade)" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="MitmoraIcon" SourceFile="apps/mitmora-desktop/assets/mitmora.ico" />
+    <Property Id="ARPPRODUCTICON" Value="MitmoraIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/nomukii/Mitmora" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Mitmora">
+        <Component Id="Desktop">
+          <File Id="DesktopExe" Source="$(var.DesktopExe)" KeyPath="yes" />
+        </Component>
+        <Component Id="Cli">
+          <File Id="CliExe" Source="$(var.CliExe)" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut">
+        <Shortcut Id="MitmoraShortcut" Name="Mitmora" Target="[#DesktopExe]"
+                  WorkingDirectory="INSTALLFOLDER" Icon="MitmoraIcon" />
+        <RegistryValue Root="HKCU" Key="Software\Mitmora\Installer" Name="StartMenuShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Mitmora" Title="Mitmora">
+      <ComponentRef Id="Desktop" />
+      <ComponentRef Id="Cli" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <WixVariable Id="WixUILicenseRtf" Value="packaging/license.rtf" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.LaunchApp)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <ui:WixUI Id="WixUI_InstallDir" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchMitmora"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
+    <Property Id="WixShellExecTarget" Value="[#DesktopExe]" />
+    <CustomAction Id="LaunchMitmora" DllEntry="WixShellExec" Impersonate="yes"
+                  BinaryRef="Wix4UtilCA_X64" />
+  </Package>
+</Wix>

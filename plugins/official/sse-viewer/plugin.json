@@ -1,0 +1,20 @@
+{
+  "id": "com.mitmora.sse-viewer",
+  "name": "Streams & LLM Viewer",
+  "version": "1.0.1",
+  "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
+  "description": "Lists Server-Sent Events and NDJSON streams event by event, and rebuilds OpenAI- and Anthropic-style LLM responses: reply text, tool calls and token usage.",
+  "compatibility": { "apiVersion": "^1.1" },
+  "main": "main.js",
+  "permissions": { "flows": "read" },
+  "extensions": {
+    "mitmora.contentView": [
+      {
+        "id": "events",
+        "name": "Events",
+        "contentTypes": ["text/event-stream", "application/x-ndjson", "application/ndjson", "application/jsonl"]
+      }
+    ],
+    "mitmora.flowDetailTab": [{ "id": "llm", "title": "LLM", "live": true }]
+  }
+}

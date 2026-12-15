@@ -1,0 +1,28 @@
+[package]
+name = "mitmora-addons"
+description = "Mitmora built-in addons: interception, rewrite rules, replay, console output, onboarding."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+mitmora-filter.workspace = true
+mitmora-model.workspace = true
+mitmora-proto.workspace = true
+mitmora-proxy.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

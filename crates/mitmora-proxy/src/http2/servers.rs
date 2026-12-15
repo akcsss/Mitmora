@@ -1,0 +1,376 @@
+//! The server side of an HTTP/2 client connection.
+//!
+//! Behaviour ported from mitmproxy `proxy/layers/http/__init__.py` (`HttpLayer.get_connection`,
+//! `register_connection`) and `_http1.py` (`Http1Client`), v12.2.3, MIT. The first request
+//! opens a connection offering `h2` and `http/1.1` (or takes the one `upstream_cert` opened).
+//! If the server picks `h2`, every stream of the client connection shares that connection;
+//! otherwise each request gets a new HTTP/1.1 connection, used once, so no request waits for
+//! another. A request an addon sent elsewhere (map remote) gets its own HTTP/1.1 connection,
+//! used once.
+
+use bytes::Bytes;
+use h2::client::{ResponseFuture, SendRequest};
+use mitmora_model::{HttpFlow, Request, Response, ServerConn};
+use mitmora_proto::http1::{BodyDecoder, BodySize, expected_body_size, parse_response_head};
+use mitmora_proto::http2::{ALPN_H2, downgrade_request, request_to_h2, response_from_h2};
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+
+use super::body::{H2Body, H2Sink, stream_error};
+use super::{announced, client_builder};
+use crate::body::{
+    BodyLimits, BodySink, BodySource, PendingBody, Piece, ReadError, RelayError, Relayed,
+};
+use crate::http1::{Destination, Failure, Http1Body, Http1Sink, Upstream, announced_length};
+use crate::route::Route;
+use crate::server::Context;
+use crate::stream::Prefixed;
+
+/// Server connections for the streams of one client connection.
+pub(super) struct Servers {
+    destination: Destination,
+    route: Route,
+    state: Mutex<State>,
+}
+
+enum State {
+    /// No server connection yet, except the one opened for `upstream_cert`.
+    New(Option<Upstream>),
+    /// The server speaks HTTP/2; `driver` runs the connection.
+    Http2 {
+        sender: SendRequest<Bytes>,
+        info: ServerConn,
+        driver: AbortOnDrop,
+    },
+    /// The server speaks HTTP/1.
+    Http1,
+}
+
+/// A connection ready for one request.
+pub(super) enum Server {
+    Http2(SendRequest<Bytes>),
+    Http1(Box<Upstream>),
+}
+
+/// A request sent to the server, waiting for the response.
+pub(super) enum Sent {
+    Http2(ResponseFuture),
+    /// `request` is the HTTP/1 request that was sent.
+    Http1 {
+        upstream: Box<Upstream>,
+        request: Box<Request>,
+    },
+}
+
+/// The body of a response, still to be read from the server.
+pub(super) enum ResponseBody {
+    Http2(H2Body),
+    Http1 {
+        upstream: Box<Upstream>,
+        decoder: BodyDecoder,
+        size: BodySize,
+    },
+}
+
+impl Servers {
+    pub(super) fn new(
+        destination: Destination,
+        route: Route,
+        preconnected: Option<Upstream>,
+    ) -> Self {
+        Self {
+            destination,
+            route,
+            state: Mutex::new(State::New(preconnected)),
+        }
+    }
+
+    /// A connection for the request of `flow`, recorded as its server connection.
+    pub(super) async fn connect(
+        &self,
+        context: &Context,
+        flow: &mut HttpFlow,
+    ) -> Result<Server, Failure> {
+        let destination = Destination::for_request(&flow.request, Some(&self.destination))?;
+        if destination != self.destination {
+            let upstream = open(context, &self.route, &destination, None, false).await?;
+            flow.server_conn = upstream.info.clone();
+            return Ok(Server::Http1(Box::new(upstream)));
+        }
+        let mut state = self.state.lock().await;
+        match &*state {
+            State::Http2 {
+                sender,
+                info,
+                driver,
+            } if !driver.0.is_finished() => {
+                flow.server_conn = info.clone();
+                return Ok(Server::Http2(sender.clone()));
+            }
+            State::Http1 => {
+                drop(state);
+                let upstream = open(context, &self.route, &self.destination, None, false).await?;
+                flow.server_conn = upstream.info.clone();
+                return Ok(Server::Http1(Box::new(upstream)));
+            }
+            State::New(_) | State::Http2 { .. } => {}
+        }
+        // Other streams wait until the protocol of the server is known.
+        let preconnected = match std::mem::replace(&mut *state, State::New(None)) {
+            State::New(upstream) => upstream,
+            State::Http2 { .. } | State::Http1 => None,
+        };
+        let upstream = open(
+            context,
+            &self.route,
+            &self.destination,
+            preconnected,
+            context.options.http2,
+        )
+        .await?;
+        flow.server_conn = upstream.info.clone();
+        let alpn = upstream
+            .info
+            .tls
+            .as_ref()
+            .and_then(|tls| tls.alpn.as_deref());
+        if alpn != Some(ALPN_H2) {
+            *state = State::Http1;
+            return Ok(Server::Http1(Box::new(upstream)));
+        }
+        let (stream, pending) = upstream.conn.into_parts();
+        let (sender, connection) = client_builder()
+            .handshake(Prefixed::new(pending, stream))
+            .await
+            .map_err(|error| server_failed(&stream_error(error)))?;
+        let driver = tokio::spawn(async move {
+            if let Err(error) = connection.await {
+                tracing::debug!(%error, "HTTP/2 server connection failed");
+            }
+        });
+        *state = State::Http2 {
+            sender: sender.clone(),
+            info: upstream.info,
+            driver: AbortOnDrop(driver),
+        };
+        Ok(Server::Http2(sender))
+    }
+}
+
+/// A connection to `destination`: `preconnected` (with TLS started if it is still plain TCP)
+/// or a new one.
+async fn open(
+    context: &Context,
+    route: &Route,
+    destination: &Destination,
+    preconnected: Option<Upstream>,
+    offer_h2: bool,
+) -> Result<Upstream, Failure> {
+    let bad_gateway = |message| Failure::respond(502, message);
+    let upstream = match (preconnected, &destination.server_name) {
+        (Some(upstream), _) => upstream,
+        (None, None) => route
+            .plain_http(context, &destination.address)
+            .await
+            .map_err(bad_gateway)?,
+        (None, Some(_)) => route
+            .tunnel(context, &destination.address)
+            .await
+            .map_err(bad_gateway)?,
+    };
+    match &destination.server_name {
+        None => Ok(upstream),
+        Some(_) if upstream.info.tls.is_some() => Ok(upstream),
+        Some(name) => upstream
+            .start_tls(context.upstream_tls.offering(offer_h2), name.clone())
+            .await
+            .map_err(bad_gateway),
+    }
+}
+
+impl Server {
+    /// Sends a complete request.
+    pub(super) async fn send(self, request: &Request) -> Result<Sent, Failure> {
+        match self {
+            Self::Http2(sender) => {
+                let body = request.body.to_bytes();
+                let end = body.is_empty() && request.trailers.is_none();
+                let (response, stream) = send_head(sender, request, end).await?;
+                if !end {
+                    let mut sink = H2Sink::new(stream);
+                    let sent = async {
+                        if !body.is_empty() {
+                            sink.send_data(body).await?;
+                        }
+                        sink.finish(request.trailers.as_ref()).await
+                    };
+                    sent.await.map_err(|error| server_failed(&error))?;
+                }
+                Ok(Sent::Http2(response))
+            }
+            Self::Http1(mut upstream) => {
+                let request = downgrade_request(request, Some(request.body.size()));
+                upstream
+                    .send_request(&request)
+                    .await
+                    .map_err(|error| server_failed(&error))?;
+                Ok(Sent::Http1 {
+                    upstream,
+                    request: Box::new(request),
+                })
+            }
+        }
+    }
+
+    /// Sends the request head and relays the body while the client sends it.
+    pub(super) async fn send_streamed(
+        self,
+        request: &Request,
+        pending: PendingBody,
+        source: &mut impl BodySource,
+        limits: BodyLimits,
+    ) -> Result<(Sent, Relayed), Failure> {
+        let relay_failed = |error| match error {
+            RelayError::Read(error) => Failure::from_client_read(error),
+            RelayError::Write(error) => server_failed(&error),
+        };
+        match self {
+            Self::Http2(sender) => {
+                let (response, stream) = send_head(sender, request, false).await?;
+                let mut sink = H2Sink::new(stream);
+                let relayed = pending.relay(source, &mut sink, limits).await;
+                Ok((Sent::Http2(response), relayed.map_err(relay_failed)?))
+            }
+            Self::Http1(mut upstream) => {
+                let request = downgrade_request(request, announced(&request.headers));
+                let size = expected_body_size(&request, None).unwrap_or(BodySize::Chunked);
+                let sent = async {
+                    upstream.send_head(&request).await?;
+                    upstream.conn.flush().await
+                };
+                sent.await.map_err(|error| server_failed(&error))?;
+                let mut sink = Http1Sink {
+                    conn: &mut upstream.conn,
+                    size,
+                };
+                let relayed = pending.relay(source, &mut sink, limits).await;
+                let relayed = relayed.map_err(relay_failed)?;
+                let request = Box::new(request);
+                Ok((Sent::Http1 { upstream, request }, relayed))
+            }
+        }
+    }
+}
+
+async fn send_head(
+    sender: SendRequest<Bytes>,
+    request: &Request,
+    end_of_stream: bool,
+) -> Result<(ResponseFuture, h2::SendStream<Bytes>), Failure> {
+    let head = request_to_h2(request).map_err(|error| Failure::respond(502, error.to_string()))?;
+    let mut sender = sender
+        .ready()
+        .await
+        .map_err(|error| server_failed(&stream_error(error)))?;
+    sender
+        .send_request(head, end_of_stream)
+        .map_err(|error| server_failed(&stream_error(error)))
+}
+
+impl Sent {
+    /// Waits for the final response head. Interim (1xx) responses are not passed on.
+    pub(super) async fn response(self) -> Result<(Response, ResponseBody), Failure> {
+        match self {
+            Self::Http2(response) => {
+                let response = response
+                    .await
+                    .map_err(|error| server_failed(&stream_error(error)))?;
+                let (parts, body) = response.into_parts();
+                Ok((
+                    response_from_h2(&parts),
+                    ResponseBody::Http2(H2Body::new(body)),
+                ))
+            }
+            Self::Http1 {
+                mut upstream,
+                request,
+            } => {
+                let response = read_final_head(&mut upstream).await?;
+                let size = expected_body_size(&request, Some(&response)).map_err(|error| {
+                    Failure::respond(502, format!("Cannot parse HTTP response: {error}"))
+                })?;
+                let decoder = BodyDecoder::new(size);
+                let body = ResponseBody::Http1 {
+                    upstream,
+                    decoder,
+                    size,
+                };
+                Ok((response, body))
+            }
+        }
+    }
+}
+
+async fn read_final_head(upstream: &mut Upstream) -> Result<Response, Failure> {
+    let unparsable = |error: &dyn std::fmt::Display| {
+        Failure::respond(502, format!("Cannot parse HTTP response: {error}"))
+    };
+    loop {
+        let head = match upstream.conn.read_head().await {
+            Ok(Some(head)) => head,
+            Ok(None) => return Err(Failure::respond(502, "Server closed connection.")),
+            Err(ReadError::Io(error)) => return Err(server_failed(&error)),
+            Err(error) => return Err(unparsable(&error)),
+        };
+        let response = parse_response_head(&head).map_err(|error| unparsable(&error))?;
+        match response.status_code {
+            101 => {
+                let message = "Server switched protocols, which HTTP/2 cannot carry.";
+                return Err(Failure::respond(502, message));
+            }
+            100..=199 => {}
+            _ => return Ok(response),
+        }
+    }
+}
+
+impl ResponseBody {
+    /// The length the response announced.
+    pub(super) fn announced_length(&self, response: &Response) -> Option<u64> {
+        match self {
+            Self::Http2(_) => announced(&response.headers),
+            Self::Http1 { size, .. } => announced_length(*size),
+        }
+    }
+}
+
+impl BodySource for ResponseBody {
+    async fn next_piece(&mut self) -> Result<Piece, ReadError> {
+        match self {
+            Self::Http2(body) => body.next_piece().await,
+            Self::Http1 {
+                upstream, decoder, ..
+            } => {
+                let mut body = Http1Body {
+                    conn: &mut upstream.conn,
+                    decoder,
+                    streaming: false,
+                };
+                body.next_piece().await
+            }
+        }
+    }
+}
+
+fn server_failed(error: &std::io::Error) -> Failure {
+    Failure::respond(502, format!("Server connection failed: {error}"))
+}
+
+/// Stops the task when dropped, so a server connection ends with its client connection.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}

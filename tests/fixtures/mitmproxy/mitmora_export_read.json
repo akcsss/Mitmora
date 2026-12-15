@@ -1,0 +1,23 @@
+[
+  {
+    "method": "GET",
+    "url": "https://mitmora.com/api?q=%E4%B8%AD",
+    "request_body": "",
+    "status": 200,
+    "response_body": "7b226e616d65223a22e4b8ad227d"
+  },
+  {
+    "method": "POST",
+    "url": "https://mitmora.com/submit",
+    "request_body": "6e616d653d612b62266e3d31",
+    "status": 302,
+    "response_body": ""
+  },
+  {
+    "method": "PUT",
+    "url": "https://mitmora.com/upload",
+    "request_body": "414a2b536c673d3d",
+    "status": 200,
+    "response_body": "89504e47"
+  }
+]

@@ -1,0 +1,12 @@
+app-title = Mitmora
+nav-flows = トラフィック
+nav-settings = 設定
+toolbar-capturing = キャプチャ中
+toolbar-paused = 一時停止
+toolbar-intercept = インターセプト
+toolbar-clear = クリア
+empty-title = トラフィック待機中
+empty-proxy-addr = プロキシアドレス
+empty-cert-url = HTTPS 証明書ページ
+settings-title = 設定
+settings-plugins = プラグイン

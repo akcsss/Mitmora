@@ -1,0 +1,1221 @@
+{
+ "mitmproxy": "12.2.3",
+ "flows": [
+  {
+   "name": "html",
+   "client": [
+    "127.0.0.1",
+    50000
+   ],
+   "server": [
+    "mitmora.com",
+    80
+   ],
+   "request": {
+    "method": "GET",
+    "scheme": "http",
+    "host": "mitmora.com",
+    "port": 80,
+    "path": "/index.html?q=1",
+    "http_version": "HTTP/1.1",
+    "headers": [
+     [
+      "Host",
+      "mitmora.com"
+     ],
+     [
+      "User-Agent",
+      "curl/8.0"
+     ]
+    ],
+    "content": ""
+   },
+   "response": {
+    "status": 200,
+    "reason": "OK",
+    "http_version": "HTTP/1.1",
+    "headers": [
+     [
+      "Content-Type",
+      "text/html; charset=utf-8"
+     ],
+     [
+      "Server",
+      "nginx"
+     ]
+    ],
+    "content": "3c68746d6c3e68656c6c6f20776f726c643c2f68746d6c3e"
+   }
+  },
+  {
+   "name": "json_gzip",
+   "client": [
+    "192.168.1.20",
+    61000
+   ],
+   "server": [
+    "api.test",
+    8443
+   ],
+   "marked": ":star:",
+   "comment": "check the user id\nsecond line",
+   "request": {
+    "method": "POST",
+    "scheme": "https",
+    "host": "api.test",
+    "port": 8443,
+    "path": "/v1/users",
+    "http_version": "HTTP/1.1",
+    "headers": [
+     [
+      "Host",
+      "api.test:8443"
+     ],
+     [
+      "Content-Type",
+      "application/json"
+     ]
+    ],
+    "content": "7b226e616d65223a2022e5bca0e4b889227d"
+   },
+   "response": {
+    "status": 201,
+    "reason": "Created",
+    "http_version": "HTTP/1.1",
+    "headers": [
+     [
+      "content-type",
+      "application/json"
+     ],
+     [
+      "Content-Encoding",
+      "gzip"
+     ]
+    ],
+    "content": "1f8b08000000000002ffab56ca4c51b25230d751502ac9cf4ecd03b295825d9d835c43946a0133cae8b11c000000"
+   }
+  },
+  {
+   "name": "pending_upload",
+   "client": [
+    "10.0.0.5",
+    52000
+   ],
+   "server": [
+    "upload.test",
+    80
+   ],
+   "request": {
+    "method": "PUT",
+    "scheme": "http",
+    "host": "upload.test",
+    "port": 80,
+    "path": "/files/a.bin",
+    "http_version": "HTTP/1.1",
+    "headers": [
+     [
+      "Host",
+      "upload.test"
+     ],
+     [
+      "Content-Type",
+      "application/octet-stream"
+     ]
+    ],
+    "content": "000102ff6162"
+   }
+  },
+  {
+   "name": "failed",
+   "client": [
+    "127.0.0.1",
+    50001
+   ],
+   "server": [
+    "down.test",
+    443
+   ],
+   "error": "Connection refused",
+   "request": {
+    "method": "GET",
+    "scheme": "https",
+    "host": "down.test",
+    "port": 443,
+    "path": "/",
+    "http_version": "HTTP/2.0",
+    "headers": [],
+    "authority": "down.test",
+    "content": ""
+   }
+  },
+  {
+   "name": "script_asset",
+   "client": [
+    "::1",
+    60000
+   ],
+   "server": [
+    "cdn.test",
+    80
+   ],
+   "request": {
+    "method": "GET",
+    "scheme": "http",
+    "host": "10.1.1.1",
+    "port": 80,
+    "path": "/static/app.js",
+    "http_version": "HTTP/1.1",
+    "headers": [
+     [
+      "Host",
+      "cdn.test"
+     ],
+     [
+      "Accept",
+      "*/*"
+     ]
+    ],
+    "content": ""
+   },
+   "response": {
+    "status": 304,
+    "reason": "Not Modified",
+    "http_version": "HTTP/1.1",
+    "headers": [
+     [
+      "Content-Type",
+      "application/javascript"
+     ]
+    ],
+    "content": ""
+   }
+  },
+  {
+   "name": "image_missing",
+   "client": [
+    "127.0.0.1",
+    50002
+   ],
+   "server": [
+    "img.test",
+    80
+   ],
+   "request": {
+    "method": "GET",
+    "scheme": "http",
+    "host": "img.test",
+    "port": 80,
+    "path": "/logo.png",
+    "http_version": "HTTP/1.1",
+    "headers": [
+     [
+      "Host",
+      "img.test:80"
+     ]
+    ],
+    "content": ""
+   },
+   "response": {
+    "status": 404,
+    "reason": "Not Found",
+    "http_version": "HTTP/1.1",
+    "headers": [
+     [
+      "Content-Type",
+      "image/png"
+     ]
+    ],
+    "content": "6e6f7420666f756e64"
+   }
+  },
+  {
+   "name": "websocket",
+   "client": [
+    "127.0.0.1",
+    50003
+   ],
+   "server": [
+    "ws.test",
+    80
+   ],
+   "request": {
+    "method": "GET",
+    "scheme": "http",
+    "host": "ws.test",
+    "port": 80,
+    "path": "/chat",
+    "http_version": "HTTP/1.1",
+    "headers": [
+     [
+      "Host",
+      "ws.test"
+     ],
+     [
+      "Upgrade",
+      "websocket"
+     ],
+     [
+      "Connection",
+      "Upgrade"
+     ]
+    ],
+    "content": ""
+   },
+   "response": {
+    "status": 101,
+    "reason": "Switching Protocols",
+    "http_version": "HTTP/1.1",
+    "headers": [
+     [
+      "Upgrade",
+      "websocket"
+     ],
+     [
+      "Connection",
+      "Upgrade"
+     ]
+    ],
+    "content": ""
+   },
+   "websocket": [
+    [
+     true,
+     "68656c6c6f20736572766572"
+    ],
+    [
+     false,
+     "68656c6c6f20636c69656e74"
+    ]
+   ]
+  },
+  {
+   "name": "tcp",
+   "kind": "tcp",
+   "client": [
+    "10.0.0.9",
+    40000
+   ],
+   "server": [
+    "mail.test",
+    25
+   ],
+   "messages": [
+    [
+     false,
+     "323230206d61696c2e746573742072656164790d0a"
+    ],
+    [
+     true,
+     "45484c4f206d650d0a"
+    ]
+   ]
+  },
+  {
+   "name": "tcp_failed",
+   "kind": "tcp",
+   "client": [
+    "10.0.0.9",
+    40001
+   ],
+   "server": [
+    "mail.test",
+    25
+   ],
+   "error": "connection reset",
+   "messages": []
+  }
+ ],
+ "cases": [
+  {
+   "expression": "~all",
+   "valid": true,
+   "matches": [
+    "html",
+    "json_gzip",
+    "pending_upload",
+    "failed",
+    "script_asset",
+    "image_missing",
+    "websocket",
+    "tcp",
+    "tcp_failed"
+   ]
+  },
+  {
+   "expression": "~q",
+   "valid": true,
+   "matches": [
+    "pending_upload",
+    "failed"
+   ]
+  },
+  {
+   "expression": "~s",
+   "valid": true,
+   "matches": [
+    "html",
+    "json_gzip",
+    "script_asset",
+    "image_missing",
+    "websocket"
+   ]
+  },
+  {
+   "expression": "~e",
+   "valid": true,
+   "matches": [
+    "failed",
+    "tcp_failed"
+   ]
+  },
+  {
+   "expression": "~a",
+   "valid": true,
+   "matches": [
+    "script_asset",
+    "image_missing"
+   ]
+  },
+  {
+   "expression": "~http",
+   "valid": true,
+   "matches": [
+    "html",
+    "json_gzip",
+    "pending_upload",
+    "failed",
+    "script_asset",
+    "image_missing",
+    "websocket"
+   ]
+  },
+  {
+   "expression": "~websocket",
+   "valid": true,
+   "matches": [
+    "websocket"
+   ]
+  },
+  {
+   "expression": "~tcp",
+   "valid": true,
+   "matches": [
+    "tcp",
+    "tcp_failed"
+   ]
+  },
+  {
+   "expression": "~udp",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~dns",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~marked",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~replay",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~replayq",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~replays",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~c 200",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~c 404",
+   "valid": true,
+   "matches": [
+    "image_missing"
+   ]
+  },
+  {
+   "expression": "~c 0201",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~c 99999999999999999999",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~c 200x",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "mitmora",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~u mitmora.com",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~u ^https://",
+   "valid": true,
+   "matches": [
+    "json_gzip",
+    "failed"
+   ]
+  },
+  {
+   "expression": "~u \\.js$",
+   "valid": true,
+   "matches": [
+    "script_asset"
+   ]
+  },
+  {
+   "expression": "~u /v1/users$",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~u 'q=1'",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~d mitmora.com",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~d ^cdn\\.test$",
+   "valid": true,
+   "matches": [
+    "script_asset"
+   ]
+  },
+  {
+   "expression": "~d 10\\.1\\.1\\.1",
+   "valid": true,
+   "matches": [
+    "script_asset"
+   ]
+  },
+  {
+   "expression": "~d API.TEST",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~d down",
+   "valid": true,
+   "matches": [
+    "failed"
+   ]
+  },
+  {
+   "expression": "~m GET",
+   "valid": true,
+   "matches": [
+    "html",
+    "failed",
+    "script_asset",
+    "image_missing",
+    "websocket"
+   ]
+  },
+  {
+   "expression": "~m ^p",
+   "valid": true,
+   "matches": [
+    "json_gzip",
+    "pending_upload"
+   ]
+  },
+  {
+   "expression": "~m put",
+   "valid": true,
+   "matches": [
+    "pending_upload"
+   ]
+  },
+  {
+   "expression": "~m '^(GET|POST)$'",
+   "valid": true,
+   "matches": [
+    "html",
+    "json_gzip",
+    "failed",
+    "script_asset",
+    "image_missing",
+    "websocket"
+   ]
+  },
+  {
+   "expression": "~h 'host: mitmora.com'",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~h ^server",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~hq user-agent",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~hs nginx",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~hq nginx",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~h 'content-type: image'",
+   "valid": true,
+   "matches": [
+    "image_missing"
+   ]
+  },
+  {
+   "expression": "~t json",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~tq json",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~ts json",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~t html",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~ts octet",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~tq octet",
+   "valid": true,
+   "matches": [
+    "pending_upload"
+   ]
+  },
+  {
+   "expression": "~t '^image/png$'",
+   "valid": true,
+   "matches": [
+    "image_missing"
+   ]
+  },
+  {
+   "expression": "~b hello",
+   "valid": true,
+   "matches": [
+    "html",
+    "websocket"
+   ]
+  },
+  {
+   "expression": "~bq hello",
+   "valid": true,
+   "matches": [
+    "websocket"
+   ]
+  },
+  {
+   "expression": "~bs hello",
+   "valid": true,
+   "matches": [
+    "html",
+    "websocket"
+   ]
+  },
+  {
+   "expression": "~b token",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~b SECRET",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~bs secret",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~b 张三",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~bq '\\x00\\x01'",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~b EHLO",
+   "valid": true,
+   "matches": [
+    "tcp"
+   ]
+  },
+  {
+   "expression": "~bq EHLO",
+   "valid": true,
+   "matches": [
+    "tcp"
+   ]
+  },
+  {
+   "expression": "~bs EHLO",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~bs ready",
+   "valid": true,
+   "matches": [
+    "tcp"
+   ]
+  },
+  {
+   "expression": "~b 'world</html>$'",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~b ''",
+   "valid": true,
+   "matches": [
+    "html",
+    "json_gzip",
+    "pending_upload",
+    "failed",
+    "script_asset",
+    "image_missing",
+    "websocket",
+    "tcp"
+   ]
+  },
+  {
+   "expression": "~bq ''",
+   "valid": true,
+   "matches": [
+    "html",
+    "json_gzip",
+    "pending_upload",
+    "failed",
+    "script_asset",
+    "image_missing",
+    "websocket",
+    "tcp"
+   ]
+  },
+  {
+   "expression": "~src 127.0.0.1",
+   "valid": true,
+   "matches": [
+    "html",
+    "failed",
+    "image_missing",
+    "websocket"
+   ]
+  },
+  {
+   "expression": "~src ^::1:",
+   "valid": true,
+   "matches": [
+    "script_asset"
+   ]
+  },
+  {
+   "expression": "~src :50000$",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~dst mitmora.com:80",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~dst mail",
+   "valid": true,
+   "matches": [
+    "tcp",
+    "tcp_failed"
+   ]
+  },
+  {
+   "expression": "~dst ':25$'",
+   "valid": true,
+   "matches": [
+    "tcp",
+    "tcp_failed"
+   ]
+  },
+  {
+   "expression": "~marker star",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~marker ^$",
+   "valid": true,
+   "matches": [
+    "html",
+    "pending_upload",
+    "failed",
+    "script_asset",
+    "image_missing",
+    "websocket",
+    "tcp",
+    "tcp_failed"
+   ]
+  },
+  {
+   "expression": "~comment user",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~comment '^second'",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~meta .*",
+   "valid": true,
+   "matches": [
+    "html",
+    "json_gzip",
+    "pending_upload",
+    "failed",
+    "script_asset",
+    "image_missing",
+    "websocket",
+    "tcp",
+    "tcp_failed"
+   ]
+  },
+  {
+   "expression": "~meta x",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "!~s",
+   "valid": true,
+   "matches": [
+    "pending_upload",
+    "failed",
+    "tcp",
+    "tcp_failed"
+   ]
+  },
+  {
+   "expression": "!!~q",
+   "valid": true,
+   "matches": [
+    "pending_upload",
+    "failed"
+   ]
+  },
+  {
+   "expression": "! ~e",
+   "valid": true,
+   "matches": [
+    "html",
+    "json_gzip",
+    "pending_upload",
+    "script_asset",
+    "image_missing",
+    "websocket",
+    "tcp"
+   ]
+  },
+  {
+   "expression": "~q & ~e",
+   "valid": true,
+   "matches": [
+    "failed"
+   ]
+  },
+  {
+   "expression": "~q | ~tcp",
+   "valid": true,
+   "matches": [
+    "pending_upload",
+    "failed",
+    "tcp",
+    "tcp_failed"
+   ]
+  },
+  {
+   "expression": "~s & !~c 200",
+   "valid": true,
+   "matches": [
+    "json_gzip",
+    "script_asset",
+    "image_missing",
+    "websocket"
+   ]
+  },
+  {
+   "expression": "~d test & ~m GET | ~tcp",
+   "valid": true,
+   "matches": [
+    "failed",
+    "script_asset",
+    "image_missing",
+    "websocket",
+    "tcp",
+    "tcp_failed"
+   ]
+  },
+  {
+   "expression": "~d test & (~m GET | ~tcp)",
+   "valid": false
+  },
+  {
+   "expression": "~q | ~s ~e",
+   "valid": true,
+   "matches": [
+    "failed"
+   ]
+  },
+  {
+   "expression": "~h host ~c 200",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "!(~s)",
+   "valid": false
+  },
+  {
+   "expression": "(~d a & ~m p)",
+   "valid": true,
+   "matches": [
+    "json_gzip",
+    "pending_upload"
+   ]
+  },
+  {
+   "expression": "~m GET ~d mitmora",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "foo bar",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~d a&~q",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "a|b",
+   "valid": true,
+   "matches": [
+    "html",
+    "json_gzip",
+    "pending_upload",
+    "script_asset",
+    "websocket"
+   ]
+  },
+  {
+   "expression": "&x",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~q & &x",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "a!b",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "(~d mitmora | ~d cdn) & ~s",
+   "valid": true,
+   "matches": [
+    "html",
+    "script_asset"
+   ]
+  },
+  {
+   "expression": "~tcp & ~b ready",
+   "valid": true,
+   "matches": [
+    "tcp"
+   ]
+  },
+  {
+   "expression": "~http & !~websocket",
+   "valid": true,
+   "matches": [
+    "html",
+    "json_gzip",
+    "pending_upload",
+    "failed",
+    "script_asset",
+    "image_missing"
+   ]
+  },
+  {
+   "expression": "~u \"mitmora\\.com\"",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~u 'index\\.html'",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~d \"API\\.TEST\"",
+   "valid": true,
+   "matches": [
+    "json_gzip"
+   ]
+  },
+  {
+   "expression": "~b \"hello\\tworld\"",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "~b 'hello world'",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~h \"agent: curl\"",
+   "valid": true,
+   "matches": [
+    "html"
+   ]
+  },
+  {
+   "expression": "~u '\\\\.js'",
+   "valid": true,
+   "matches": [
+    "script_asset"
+   ]
+  },
+  {
+   "expression": "",
+   "valid": false
+  },
+  {
+   "expression": " ",
+   "valid": false
+  },
+  {
+   "expression": "~",
+   "valid": false
+  },
+  {
+   "expression": "~xx",
+   "valid": false
+  },
+  {
+   "expression": "~h",
+   "valid": false
+  },
+  {
+   "expression": "~c",
+   "valid": false
+  },
+  {
+   "expression": "~c abc",
+   "valid": false
+  },
+  {
+   "expression": "~dfoo",
+   "valid": false
+  },
+  {
+   "expression": "~c200",
+   "valid": false
+  },
+  {
+   "expression": "~d (a)",
+   "valid": false
+  },
+  {
+   "expression": "~u a)",
+   "valid": false
+  },
+  {
+   "expression": "(~q",
+   "valid": false
+  },
+  {
+   "expression": "~q)",
+   "valid": false
+  },
+  {
+   "expression": "~q &",
+   "valid": true,
+   "matches": []
+  },
+  {
+   "expression": "| ~q",
+   "valid": true,
+   "matches": [
+    "pending_upload",
+    "failed"
+   ]
+  },
+  {
+   "expression": "~u '(unclosed'",
+   "valid": false
+  },
+  {
+   "expression": "~u 'unterminated",
+   "valid": false
+  },
+  {
+   "expression": "()",
+   "valid": false
+  },
+  {
+   "expression": "~q~s",
+   "valid": false
+  },
+  {
+   "expression": "(~q)",
+   "valid": false
+  },
+  {
+   "expression": "~q&~s",
+   "valid": false
+  },
+  {
+   "expression": "~q|~s",
+   "valid": false
+  },
+  {
+   "expression": "(~s | ~e)",
+   "valid": false
+  },
+  {
+   "expression": "~q (~s | ~e) & ~c 200",
+   "valid": false
+  },
+  {
+   "expression": "(~q ~s)",
+   "valid": false
+  },
+  {
+   "expression": "!~q)",
+   "valid": false
+  }
+ ]
+}

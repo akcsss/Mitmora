@@ -1,0 +1,448 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "integration tests and their helpers fail by panicking"
+)]
+
+use std::net::SocketAddr;
+
+use bytes::Bytes;
+use mitmora_model::{Body, ClientConn, Flow, Headers, HttpFlow, Request, Response, ServerConn};
+use mitmora_runtime::{
+    BusEvent, EventService, ExportFormat, FlowFileFormat, FlowPatch, FlowService, MessagePatch,
+    ModeService, ModeState, OptionService, PluginService, Runtime, RuntimeConfig, SystemService,
+};
+
+fn sample_http_flow(host: &str, path: &str, status: u16, resp_body: &'static str) -> Flow {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 40000));
+    let mut headers = Headers::new();
+    headers.append("Host", host.to_owned());
+    headers.append("Content-Type", "application/json");
+    let request = Request {
+        host: host.to_owned(),
+        port: 443,
+        method: Bytes::from_static(b"POST"),
+        scheme: Bytes::from_static(b"https"),
+        authority: Bytes::new(),
+        path: Bytes::copy_from_slice(path.as_bytes()),
+        http_version: Bytes::from_static(b"HTTP/1.1"),
+        headers,
+        body: Body::from(r#"{"q":"hello"}"#),
+        trailers: None,
+        stream: false,
+        timestamp_start: Some(1.0),
+        timestamp_end: Some(1.1),
+    };
+    let mut flow = HttpFlow::new(
+        ClientConn::new(addr, addr, 1.0),
+        ServerConn::new(Some((host.to_owned(), 443))),
+        request,
+        1.0,
+    );
+    flow.live = false;
+    let mut resp_headers = Headers::new();
+    resp_headers.append("Content-Type", "application/json");
+    flow.response = Some(Response::new(status, resp_headers, resp_body));
+    Flow::Http(flow)
+}
+
+#[test]
+fn mitm_file_import_is_atomic_and_adds_snapshots_without_replacing_live_ids() {
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let mut events = runtime.subscribe();
+    let flow = sample_http_flow("mitmora.test", "/capture", 200, "captured");
+    let id = flow.id();
+    runtime.store().upsert(flow);
+    assert!(matches!(events.try_recv(), Ok(BusEvent::FlowAdded(f)) if f.id() == id));
+    let mut bytes = Vec::new();
+    assert_eq!(
+        runtime
+            .write_flow_file(&[id], FlowFileFormat::Mitm, &mut bytes)
+            .unwrap(),
+        1
+    );
+    let mut damaged = bytes.clone();
+    damaged.extend_from_slice(b"23:broken");
+    assert!(
+        runtime
+            .read_flow_file(FlowFileFormat::Mitm, &mut damaged.as_slice())
+            .is_err()
+    );
+    assert_eq!(runtime.count(None).unwrap(), 1);
+    assert!(events.try_recv().is_err());
+    let imported = runtime
+        .read_flow_file(FlowFileFormat::Mitm, &mut bytes.as_slice())
+        .unwrap();
+    assert_eq!(imported.imported, 1);
+    assert_eq!(runtime.count(None).unwrap(), 2);
+    assert!(matches!(events.try_recv(), Ok(BusEvent::FlowAdded(flow)) if flow.id() != id));
+}
+
+#[tokio::test]
+async fn flow_service_covers_filter_search_edit_revert_diff_export_and_contentview() {
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let mut events = runtime.subscribe();
+
+    let f1 = sample_http_flow("api.mitmora.com", "/v1/a", 200, r#"{"ok":true}"#);
+    let f2 = sample_http_flow("cdn.mitmora.com", "/v1/b", 404, r#"{"ok":false}"#);
+    let id1 = f1.id();
+    let id2 = f2.id();
+    runtime.store().upsert(f1);
+    runtime.store().upsert(f2);
+    assert!(matches!(events.try_recv(), Ok(BusEvent::FlowAdded(f)) if f.id() == id1));
+    assert!(matches!(events.try_recv(), Ok(BusEvent::FlowAdded(f)) if f.id() == id2));
+
+    assert_eq!(runtime.count(None).unwrap(), 2);
+    assert_eq!(runtime.count(Some("~c 404")).unwrap(), 1);
+    assert_eq!(
+        runtime
+            .list(Some("~d api.mitmora.com"), 0, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(runtime.list(Some("~invalid"), 0, 10).is_err());
+
+    assert_eq!(runtime.search("hello", 10).len(), 2);
+    assert_eq!(runtime.search("cdn.mitmora", 10), vec![id2]);
+
+    runtime.set_mark(id1, ":star:".into()).unwrap();
+    runtime.set_comment(id1, "important".into()).unwrap();
+    assert!(runtime.is_modified(id1));
+    assert!(matches!(events.try_recv(), Ok(BusEvent::FlowUpdated(_))));
+
+    let curl = runtime.export_flow(id1, ExportFormat::Curl).unwrap();
+    assert!(curl.contains("https://api.mitmora.com/v1/a"));
+
+    let (view_id, view) = runtime
+        .render_content(None, br#"{"ok":true}"#, Some("application/json"), None)
+        .unwrap();
+    assert_eq!(view_id, "json");
+    assert!(view.to_plain_text().contains("\"ok\": true"));
+
+    let diff = runtime.diff_flows(id1, id2).unwrap();
+    assert_eq!(diff.status_code, Some((Some(200), Some(404))));
+    assert!(!diff.response_body_diff.is_empty());
+
+    let dup = runtime.duplicate(id1).unwrap();
+    assert_ne!(dup.id(), id1);
+    assert_eq!(runtime.count(None).unwrap(), 3);
+
+    runtime
+        .update_flow(
+            id1,
+            FlowPatch {
+                response: Some(MessagePatch {
+                    status_code: Some(201),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let reverted = runtime.revert(id1).unwrap();
+    let Flow::Http(http) = reverted.as_ref() else {
+        unreachable!()
+    };
+    assert_eq!(http.response.as_ref().unwrap().status_code, 200);
+    assert_eq!(http.marked, ":star:");
+    assert_eq!(http.comment, "important");
+
+    assert!(runtime.delete(dup.id()));
+    runtime.clear();
+    assert_eq!(runtime.count(None).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn option_mode_system_and_plugin_services_work_together() {
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+
+    // High-risk options are rejected when MCP restriction is enforced (FR-MCP-004).
+    let err = runtime
+        .set_option("listen_port", vec!["9999".into()], true)
+        .unwrap_err();
+    assert_eq!(err.code, "option_restricted");
+
+    // Non-restricted options like intercept can be changed via MCP.
+    runtime
+        .set_option("intercept", vec!["~d mitmora.com".into()], true)
+        .unwrap();
+    assert_eq!(
+        runtime.intercept_filter().as_deref(),
+        Some("~d mitmora.com")
+    );
+
+    // One-click ignore appends an exact regex pattern.
+    let pattern = runtime.add_ignore_host("pinned.test", 443).unwrap();
+    assert_eq!(pattern, r"^pinned\.test:443$");
+
+    // Dynamic mode start/stop on an ephemeral loopback port.
+    let started = runtime.start_mode("regular@127.0.0.1:0").await.unwrap();
+    assert_eq!(started.state, ModeState::Running);
+    assert!(started.listen_addr.is_some());
+    runtime.stop_mode(&started.spec).await.unwrap();
+
+    // System & plugin services.
+    assert!(runtime.ca_certificate_pem().contains("BEGIN CERTIFICATE"));
+    assert_eq!(runtime.onboarding_url(), "http://mitmora.local/");
+    let plugin_ids: Vec<String> = runtime
+        .plugins()
+        .into_iter()
+        .map(|p| p.id.to_string())
+        .collect();
+    assert!(plugin_ids.contains(&"mitmora.onboarding".to_owned()));
+    assert!(plugin_ids.contains(&"mitmora.rules".to_owned()));
+    assert!(plugin_ids.contains(&"mitmora.intercept".to_owned()));
+}
+
+#[tokio::test]
+async fn har_export_writes_decoded_http_flows_and_import_adds_them_back() {
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let mut gzipped = sample_http_flow("api.mitmora.com", "/v1/a", 200, "");
+    if let Flow::Http(http) = &mut gzipped
+        && let Some(response) = http.response.as_mut()
+    {
+        response.headers.append("Content-Encoding", "gzip");
+        let body = mitmora_proto::encoding::encode(br#"{"ok":true}"#, "gzip").unwrap();
+        response.set_body(Bytes::from(body));
+    }
+    let plain = sample_http_flow("cdn.mitmora.com", "/v1/b", 404, r#"{"ok":false}"#);
+    let ids = [gzipped.id(), plain.id(), mitmora_model::FlowId::new()];
+    runtime.store().upsert(gzipped);
+    runtime.store().upsert(plain);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flows.har");
+    assert_eq!(runtime.export_har(&ids, &path).unwrap(), 2);
+    let har: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let entries = har["log"]["entries"].as_array().unwrap();
+    assert_eq!(entries[0]["response"]["content"]["text"], r#"{"ok":true}"#);
+    assert_eq!(entries[1]["request"]["url"], "https://cdn.mitmora.com/v1/b");
+
+    let mut events = runtime.subscribe();
+    let summary = runtime.import_har(&path).unwrap();
+    assert_eq!((summary.imported, summary.skipped), (2, 0));
+    let added = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| matches!(event, BusEvent::FlowAdded(_)))
+        .count();
+    assert_eq!(added, 2, "imported flows are announced to the UI and MCP");
+    assert_eq!(runtime.count(None).unwrap(), 4);
+    assert_eq!(
+        runtime.count(Some("~d cdn.mitmora.com & ~c 404")).unwrap(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn failed_har_export_leaves_no_file_and_bad_files_are_rejected() {
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let missing_dir = dir.path().join("missing").join("flows.har");
+    let error = runtime.export_har(&[], &missing_dir).unwrap_err();
+    assert_eq!(error.code, "har_write_failed");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    let not_har = dir.path().join("page.html");
+    std::fs::write(&not_har, "<html></html>").unwrap();
+    assert_eq!(
+        runtime.import_har(&not_har).unwrap_err().code,
+        "har_invalid"
+    );
+    assert_eq!(
+        runtime
+            .import_har(&dir.path().join("absent.har"))
+            .unwrap_err()
+            .code,
+        "har_read_failed"
+    );
+}
+
+#[tokio::test]
+async fn chaining_an_upstream_replaces_the_regular_mode_on_the_same_address() {
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let regular = runtime.start_mode("regular@127.0.0.1:0").await.unwrap();
+    let addr = regular.listen_addr.unwrap();
+    let running = || -> Vec<String> {
+        let modes = runtime.modes().into_iter();
+        modes
+            .filter(|m| m.state == ModeState::Running)
+            .map(|m| m.spec)
+            .collect()
+    };
+
+    // A spec that cannot be parsed leaves the running proxy alone.
+    let invalid = runtime.start_chained_upstream("").await.unwrap_err();
+    assert_eq!(invalid.code, "invalid_mode");
+    assert_eq!(running(), std::slice::from_ref(&regular.spec));
+
+    let chained = runtime
+        .start_chained_upstream("http://127.0.0.1:10809")
+        .await
+        .unwrap();
+    assert_eq!(chained.state, ModeState::Running);
+    assert_eq!(chained.listen_addr, Some(addr));
+    assert_eq!(
+        running(),
+        [format!("upstream:http://127.0.0.1:10809@{addr}")]
+    );
+
+    // Chaining again swaps the upstream, still on the same address.
+    let again = runtime
+        .start_chained_upstream("http://127.0.0.1:7890")
+        .await
+        .unwrap();
+    assert_eq!(again.listen_addr, Some(addr));
+    assert_eq!(
+        running(),
+        [format!("upstream:http://127.0.0.1:7890@{addr}")]
+    );
+}
+
+fn gzip_flow() -> (Flow, Vec<u8>) {
+    let Flow::Http(mut http) = sample_http_flow("gz.test", "/z", 200, "") else {
+        unreachable!()
+    };
+    let raw = mitmora_proto::encoding::encode(b"{\"zipped\":true}", "gzip").unwrap();
+    let resp = http.response.as_mut().unwrap();
+    resp.headers.append("Content-Encoding", "gzip");
+    resp.set_body(raw.clone());
+    (Flow::Http(http), raw)
+}
+
+fn response_of(flow: &Flow) -> Response {
+    let Flow::Http(http) = flow else {
+        unreachable!()
+    };
+    http.response.clone().unwrap()
+}
+
+#[test]
+fn header_only_edit_keeps_compressed_body_bytes_and_decoded_edit_is_reencoded() {
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let (flow, raw) = gzip_flow();
+    let id = flow.id();
+    runtime.store().upsert(flow);
+
+    let headers_only = FlowPatch {
+        response: Some(MessagePatch {
+            headers: Some(vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("Content-Encoding".into(), "gzip".into()),
+                ("X-Edited".into(), "1".into()),
+            ]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let updated = runtime.update_flow(id, headers_only).unwrap();
+    assert_eq!(&response_of(&updated).body.to_bytes()[..], &raw[..]);
+
+    let body_edit = FlowPatch {
+        response: Some(MessagePatch {
+            decoded_body: Some(b"{\"edited\":1}".to_vec()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let updated = runtime.update_flow(id, body_edit).unwrap();
+    let resp = response_of(&updated);
+    assert_eq!(resp.headers.get_str("content-encoding"), Some("gzip"));
+    let decoded = mitmora_proto::encoding::decode(&resp.body.to_bytes(), "gzip", 1 << 20).unwrap();
+    assert_eq!(decoded, b"{\"edited\":1}");
+}
+
+#[test]
+fn failing_patch_commits_nothing() {
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let flow = sample_http_flow("atomic.test", "/a", 200, "ok");
+    let id = flow.id();
+    runtime.store().upsert(flow);
+    let mut events = runtime.subscribe();
+
+    let bad = FlowPatch {
+        request: Some(MessagePatch {
+            method: Some("PUT".into()),
+            url: Some("not a url".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(runtime.update_flow(id, bad).is_err());
+    let Flow::Http(http) = runtime.store().get(id).unwrap().as_ref().clone() else {
+        unreachable!()
+    };
+    assert_eq!(&http.request.method[..], b"POST");
+    assert!(!runtime.store().is_modified(id));
+    assert!(events.try_recv().is_err(), "no event for a rejected patch");
+}
+
+#[test]
+fn concurrent_plugin_toggles_end_in_the_state_of_the_last_one() {
+    let runtime = std::sync::Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
+    let id = runtime
+        .plugins()
+        .into_iter()
+        .find(|plugin| plugin.bundled)
+        .map(|plugin| plugin.id)
+        .unwrap();
+    let workers: Vec<_> = (0..8)
+        .map(|i| {
+            let (runtime, id) = (std::sync::Arc::clone(&runtime), id.clone());
+            std::thread::spawn(move || {
+                for round in 0..5 {
+                    let _ = runtime.set_plugin_enabled(&id, (i + round) % 2 == 0);
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    runtime.set_plugin_enabled(&id, false).unwrap();
+    let summary = runtime.plugins().into_iter().find(|p| p.id == id).unwrap();
+    assert!(!summary.enabled);
+    assert_eq!(summary.status, mitmora_runtime::PluginStatus::Disabled);
+}
+
+#[tokio::test]
+async fn spilled_bodies_are_searchable_and_a_vanished_spill_fails_the_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::build(RuntimeConfig {
+        spill: Some(mitmora_runtime::SpillConfig {
+            dir: dir.path().join("spill"),
+            threshold_bytes: 4,
+        }),
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let flow = sample_http_flow("spill.test", "/s", 200, "needle-in-a-spilled-body");
+    let id = flow.id();
+    runtime.store().upsert(flow);
+    assert_eq!(
+        runtime.count(Some("~b needle")).unwrap(),
+        1,
+        "~b searches spilled bodies"
+    );
+
+    // A snapshot outlives the flow in the store; its spilled file is gone with it.
+    let snapshot = runtime.store().get(id).unwrap();
+    let copy = runtime.duplicate(id).unwrap();
+    let Flow::Http(http) = snapshot.as_ref() else {
+        unreachable!()
+    };
+    let path = http
+        .response
+        .as_ref()
+        .unwrap()
+        .body
+        .spilled_path()
+        .unwrap()
+        .to_path_buf();
+    std::fs::remove_file(&path).unwrap();
+    let out = dir.path().join("out.har");
+    let result = runtime.export_har(&[copy.id()], &out);
+    assert!(
+        result.is_err(),
+        "an unreadable body is an error, not an empty body"
+    );
+    assert!(!out.exists());
+}

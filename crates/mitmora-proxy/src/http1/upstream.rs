@@ -1,0 +1,198 @@
+//! Connections to upstream servers.
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use mitmora_model::{Request, ServerConn, TlsInfo};
+use mitmora_proto::http1::{BodySize, encode_request_head, expected_body_size};
+use rustls::ClientConfig;
+use rustls_pki_types::ServerName;
+use tokio::net::{TcpStream, lookup_host};
+use tokio_rustls::TlsConnector;
+
+use super::transfer::write_body;
+use super::wire::Conn;
+use crate::clock::now;
+use crate::route::UpstreamProxy;
+use crate::server::ListenerRegistry;
+use crate::stream::BoxStream;
+use crate::tls::record_handshake;
+
+/// How long establishing a TCP connection to the upstream server may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// An open connection to an upstream server.
+pub(crate) struct Upstream {
+    pub(crate) conn: Conn<BoxStream>,
+    pub(crate) info: ServerConn,
+    /// Set on a connection to an upstream proxy that plain HTTP requests are forwarded to.
+    pub(crate) forwarding: Option<Arc<UpstreamProxy>>,
+}
+
+impl Upstream {
+    /// Opens a TCP connection to `address`; the error is a user-facing message.
+    pub(crate) async fn connect(address: &(String, u16)) -> Result<Self, String> {
+        Self::connect_checked(address, None).await
+    }
+
+    /// Opens a TCP connection to `address`, rejecting targets that resolve to one of the
+    /// proxy's own listening sockets in `listeners` to prevent self-connect loops.
+    pub(crate) async fn connect_checked(
+        address: &(String, u16),
+        listeners: Option<&ListenerRegistry>,
+    ) -> Result<Self, String> {
+        let (host, port) = address;
+        let mut info = ServerConn::new(Some(address.clone()));
+        info.timestamp_start = Some(now());
+        let target = display_address(host, *port);
+        let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+
+        let resolved: Vec<std::net::SocketAddr> =
+            if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+                vec![std::net::SocketAddr::new(ip, *port)]
+            } else {
+                match tokio::time::timeout_at(deadline, lookup_host((host.as_str(), *port))).await {
+                    Ok(Ok(addrs)) => addrs.collect(),
+                    Ok(Err(error)) => {
+                        return Err(format!("Server connection to {target} failed: {error}"));
+                    }
+                    Err(_) => return Err(format!("Server connection to {target} timed out")),
+                }
+            };
+        if resolved.is_empty() {
+            return Err(format!(
+                "Server connection to {target} failed: could not resolve address"
+            ));
+        }
+        if let Some(registry) = listeners
+            && resolved.iter().any(|&addr| registry.is_self(addr))
+        {
+            return Err(format!(
+                "Request destination unknown: refusing to connect to proxy's own listening address {target}"
+            ));
+        }
+
+        let mut last_error: Option<io::Error> = None;
+        let mut connected = None;
+        for addr in resolved {
+            match tokio::time::timeout_at(deadline, TcpStream::connect(addr)).await {
+                Ok(Ok(stream)) => {
+                    connected = Some(stream);
+                    break;
+                }
+                Ok(Err(error)) => last_error = Some(error),
+                Err(_) => return Err(format!("Server connection to {target} timed out")),
+            }
+        }
+        let stream = match connected {
+            Some(stream) => stream,
+            None => {
+                let error = last_error
+                    .map_or_else(|| "connection failed".to_owned(), |error| error.to_string());
+                return Err(format!("Server connection to {target} failed: {error}"));
+            }
+        };
+        let peername = stream.peer_addr().ok();
+        let sockname = stream.local_addr().ok();
+        if let Some(peer) = peername
+            && (sockname == Some(peer) || listeners.is_some_and(|registry| registry.is_self(peer)))
+        {
+            return Err(format!(
+                "Request destination unknown: refusing to connect to proxy's own listening address {target}"
+            ));
+        }
+        if let Err(error) = stream.set_nodelay(true) {
+            tracing::debug!(%error, "cannot disable Nagle's algorithm");
+        }
+        info.peername = peername;
+        info.sockname = sockname;
+        info.timestamp_tcp_setup = Some(now());
+        Ok(Self {
+            conn: Conn::new(Box::new(stream)),
+            info,
+            forwarding: None,
+        })
+    }
+
+    /// Performs the TLS handshake on this connection; the error is a user-facing message.
+    pub(crate) async fn start_tls(
+        self,
+        config: Arc<ClientConfig>,
+        server_name: ServerName<'static>,
+    ) -> Result<Self, String> {
+        let Self {
+            conn,
+            mut info,
+            forwarding,
+        } = self;
+        let (stream, pending) = conn.into_parts();
+        if !pending.is_empty() {
+            return Err("Server sent data before the TLS handshake.".to_owned());
+        }
+        let mut tls = TlsInfo {
+            sni: match &server_name {
+                ServerName::DnsName(name) => Some(name.as_ref().to_owned()),
+                _ => None,
+            },
+            alpn_offers: config
+                .alpn_protocols
+                .iter()
+                .cloned()
+                .map(Bytes::from)
+                .collect(),
+            ..TlsInfo::default()
+        };
+        let stream = match tokio::time::timeout(
+            Duration::from_secs(30),
+            TlsConnector::from(config).connect(server_name, stream),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => return Err(format!("TLS handshake with the server failed: {error}")),
+            Err(_) => return Err("TLS handshake with the server timed out".to_owned()),
+        };
+        record_handshake(&mut tls, stream.get_ref().1);
+        info.tls = Some(tls);
+        Ok(Self {
+            conn: Conn::new(Box::new(stream)),
+            info,
+            forwarding,
+        })
+    }
+
+    /// Sends the request head (not flushed); the body follows separately.
+    pub(crate) async fn send_head(&mut self, request: &Request) -> io::Result<()> {
+        let mut head = Vec::new();
+        match &self.forwarding {
+            Some(proxy) => encode_request_head(&proxy.forwarded(request), &mut head),
+            None => encode_request_head(request, &mut head),
+        }
+        self.conn.write(&head).await
+    }
+
+    /// Sends the request head and body.
+    pub(crate) async fn send_request(&mut self, request: &Request) -> io::Result<()> {
+        self.send_head(request).await?;
+        let size =
+            expected_body_size(request, None).unwrap_or(BodySize::Known(request.body.len() as u64));
+        write_body(
+            &mut self.conn,
+            size,
+            request.body.as_bytes(),
+            request.trailers.as_ref(),
+        )
+        .await?;
+        self.conn.flush().await
+    }
+}
+
+fn display_address(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}

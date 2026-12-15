@@ -1,0 +1,30 @@
+{
+  "id": "com.mitmora.api-rewrite",
+  "name": "API Response Rewriter",
+  "version": "1.0.0",
+  "author": "Mitmora Examples",
+  "description": "Rewrites JSON responses matching a target domain and tracks rewritten count.",
+  "compatibility": { "apiVersion": "^1.0.0" },
+  "main": "dist/index.js",
+  "permissions": {
+    "flows": "write",
+    "storage": true
+  },
+  "extensions": {
+    "mitmora.flowHook": [
+      {
+        "id": "rewriteApi",
+        "hooks": ["response"],
+        "match": "~d api.demo.local"
+      }
+    ],
+    "mitmora.mcpTool": [
+      {
+        "id": "stats",
+        "name": "stats",
+        "description": "Returns how many responses were rewritten by this plugin",
+        "readOnly": true
+      }
+    ]
+  }
+}

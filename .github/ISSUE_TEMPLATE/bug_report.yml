@@ -1,0 +1,40 @@
+name: 问题反馈 / Bug report
+description: 报告一个缺陷 / Report something that does not work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么 / What happened
+      description: 实际结果和期望结果 / Actual and expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: |
+        1. mitmora run --listen 127.0.0.1:8080
+        2. curl -x http://127.0.0.1:8080 http://mitmora.com/
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / Version
+      placeholder: 版本号和安装方式（便携版 / 安装版 / CLI）
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统 / OS
+      placeholder: Windows 11 23H2
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / Logs
+      description: 请先删除 Cookie、Authorization 等敏感信息 / Remove cookies, tokens and other secrets first
+      render: text

@@ -1,0 +1,13 @@
+{
+  "id": "com.mitmora.theme.sunset",
+  "name": "Sunset Dark Theme",
+  "version": "1.0.0",
+  "author": "Mitmora Examples",
+  "description": "Warm sunset dark theme token pack resource plugin.",
+  "compatibility": { "apiVersion": "^1.0.0" },
+  "extensions": {
+    "mitmora.theme": [
+      { "id": "sunset", "name": "Sunset Dark", "resource": "themes/sunset.json" }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "mitmora.intercept",
+  "name": "Intercept",
+  "version": "0.1.0",
+  "description": "Holds the requests and responses the intercept filter selects until they are resumed or killed.",
+  "compatibility": { "apiVersion": "^1" },
+  "extensions": {
+    "mitmora.flowHook": [
+      { "id": "intercept", "hooks": ["request", "response"], "match": "~all" }
+    ]
+  }
+}

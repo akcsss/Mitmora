@@ -1,0 +1,30 @@
+[package]
+name = "mitmora-capture"
+description = "Mitmora packet sources (WireGuard, local process capture) built on mitmproxy_rs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+boringtun.workspace = true
+getrandom.workspace = true
+mitmproxy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+zip.workspace = true
+
+[build-dependencies]
+sha2.workspace = true

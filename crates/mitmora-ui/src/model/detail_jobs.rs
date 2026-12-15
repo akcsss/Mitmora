@@ -1,0 +1,258 @@
+//! Decoding and rendering large bodies of the selected flow off the UI thread.
+//!
+//! Small bodies render in the frame that selects them. Larger ones go to a worker thread;
+//! the result is applied only if it belongs to the newest request for the flow still
+//! selected, so a late result never replaces a newer view.
+
+use std::sync::{Arc, mpsc};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use mitmora_model::{Body, Flow, FlowId, Headers};
+use mitmora_runtime::{ContentViewOutput, FlowService, Runtime, ServiceError};
+
+use crate::model::state::AppViewModel;
+
+/// Raw body bytes (request and response together) above which rendering moves off the UI
+/// thread.
+pub const BACKGROUND_RENDER_BYTES: usize = 256 << 10;
+
+/// A rendering of one side: `(view id, output)`, `None` if it failed.
+pub(crate) type Rendered = Option<(String, ContentViewOutput)>;
+
+/// What a worker produced for one request.
+pub(crate) struct DetailResult {
+    generation: u64,
+    flow: Arc<Flow>,
+    req: Vec<u8>,
+    resp: Option<Vec<u8>>,
+    /// Built-in renderings, `None` for a side left to a plugin view.
+    rendered: [Option<Rendered>; 2],
+}
+
+/// Background detail work for the selected flow.
+#[derive(Debug)]
+pub struct DetailJobs {
+    tx: mpsc::Sender<DetailResult>,
+    rx: mpsc::Receiver<DetailResult>,
+    generation: u64,
+    pending: Option<FlowId>,
+    copy: Option<mpsc::Receiver<Result<BodyCopy, ServiceError>>>,
+}
+
+struct BodyCopy {
+    text: String,
+    binary: bool,
+    truncated: bool,
+}
+
+impl std::fmt::Debug for DetailResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetailResult")
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for DetailJobs {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            tx,
+            rx,
+            generation: 0,
+            pending: None,
+            copy: None,
+        }
+    }
+}
+
+impl DetailJobs {
+    /// Whether a rendering is on its way.
+    pub fn pending(&self) -> bool {
+        self.pending.is_some() || self.copy_pending()
+    }
+
+    pub(crate) fn copy_pending(&self) -> bool {
+        self.copy.is_some()
+    }
+
+    /// Whether `flow` is being rendered in the background.
+    pub fn rendering(&self, flow: FlowId) -> bool {
+        self.pending == Some(flow)
+    }
+
+    /// Forgets any rendering on its way.
+    pub(crate) fn cancel(&mut self) {
+        self.generation += 1;
+        self.pending = None;
+    }
+}
+
+/// Whether the bodies of `http` are large enough to render in the background.
+pub(crate) fn is_large(http: &mitmora_model::HttpFlow) -> bool {
+    let resp = http.response.as_ref().map_or(0, |r| r.body.len());
+    http.request.body.len().saturating_add(resp) > BACKGROUND_RENDER_BYTES
+}
+
+impl AppViewModel {
+    pub(crate) fn copy_http_body(&mut self, headers: &Headers, body: &Body) {
+        if self.detail_jobs.copy_pending() || body.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let runtime = Arc::clone(self.runtime());
+        let (headers, body) = (headers.clone(), body.clone());
+        let job = std::thread::Builder::new()
+            .name("mitmora-copy-body".into())
+            .spawn(move || {
+                let result = runtime.decode_body(&headers, &body).map(|bytes| {
+                    let (text, binary) = match std::str::from_utf8(&bytes) {
+                        Ok(text) if !text.contains('\0') => (text.to_owned(), false),
+                        _ => (STANDARD.encode(&bytes), true),
+                    };
+                    BodyCopy {
+                        text,
+                        binary,
+                        truncated: body.is_truncated(),
+                    }
+                });
+                let _ = tx.send(result);
+            });
+        match job {
+            Ok(_) => self.detail_jobs.copy = Some(rx),
+            Err(error) => {
+                self.notify_error(format!("{} · {error}", self.i18n.t("detail-copy-failed")))
+            }
+        }
+    }
+
+    pub(crate) fn poll_body_copy(&mut self) -> Option<String> {
+        let result = self.detail_jobs.copy.as_ref()?.try_recv();
+        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+            return None;
+        }
+        self.detail_jobs.copy = None;
+        match result {
+            Ok(Ok(copy)) if !copy.text.is_empty() => {
+                let key = match (copy.truncated, copy.binary) {
+                    (true, true) => "detail-copy-prefix-base64",
+                    (true, false) => "detail-copy-prefix",
+                    (false, true) => "detail-copy-base64",
+                    (false, false) => "mcp-copied",
+                };
+                self.notify(self.i18n.t(key));
+                Some(copy.text)
+            }
+            Ok(Err(error)) => {
+                self.notify_error(format!(
+                    "{} · {}",
+                    self.i18n.t("detail-copy-failed"),
+                    error.message
+                ));
+                None
+            }
+            _ => {
+                self.notify_error(self.i18n.t("detail-copy-failed"));
+                None
+            }
+        }
+    }
+
+    /// Starts decoding and rendering `flow` on a worker thread. `views` holds, per side, the
+    /// built-in view to render, or `None` when a plugin view takes that side. Returns `false`
+    /// when no thread could be started, so the caller renders in the frame instead.
+    pub(crate) fn start_detail_job(&mut self, flow: Arc<Flow>, views: [Option<String>; 2]) -> bool {
+        let Flow::Http(http) = flow.as_ref() else {
+            return false;
+        };
+        self.detail_jobs.generation += 1;
+        let generation = self.detail_jobs.generation;
+        let id = http.id;
+        let runtime = Arc::clone(self.runtime());
+        let tx = self.detail_jobs.tx.clone();
+        let job_flow = Arc::clone(&flow);
+        let spawned = std::thread::Builder::new()
+            .name("mitmora-detail-render".into())
+            .spawn(move || {
+                let result = run(&runtime, generation, job_flow, &views);
+                // The UI is gone if this fails; nothing left to do.
+                let _ = tx.send(result);
+            });
+        if spawned.is_err() {
+            return false;
+        }
+        self.detail_jobs.pending = Some(id);
+        true
+    }
+
+    /// Applies finished background renderings. Returns whether anything changed.
+    pub fn poll_detail_jobs(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(result) = self.detail_jobs.rx.try_recv() {
+            if result.generation != self.detail_jobs.generation
+                || self.selected_flow != Some(result.flow.id())
+            {
+                continue; // superseded
+            }
+            self.detail_jobs.pending = None;
+            let Flow::Http(http) = result.flow.as_ref() else {
+                continue;
+            };
+            self.apply_detail(http, &result.req, result.resp.as_deref(), result.rendered);
+            changed = true;
+        }
+        changed
+    }
+}
+
+fn run(
+    runtime: &Runtime,
+    generation: u64,
+    flow: Arc<Flow>,
+    views: &[Option<String>; 2],
+) -> DetailResult {
+    let Flow::Http(http) = flow.as_ref() else {
+        return DetailResult {
+            generation,
+            flow,
+            req: Vec::new(),
+            resp: None,
+            rendered: [None, None],
+        };
+    };
+    let req = runtime
+        .decode_body(&http.request.headers, &http.request.body)
+        .unwrap_or_default()
+        .to_vec();
+    let resp = http.response.as_ref().map(|resp| {
+        runtime
+            .decode_body(&resp.headers, &resp.body)
+            .unwrap_or_default()
+            .to_vec()
+    });
+    let render = |view: &Option<String>, bytes: &[u8], headers: &mitmora_model::Headers| {
+        view.as_ref().map(|view| {
+            runtime
+                .render_content(
+                    Some(view),
+                    bytes,
+                    headers.get_str("content-type"),
+                    headers.get_str("grpc-encoding"),
+                )
+                .ok()
+        })
+    };
+    let req_rendered = render(&views[0], &req, &http.request.headers);
+    let resp_rendered = match (&http.response, &resp) {
+        (Some(response), Some(bytes)) => render(&views[1], bytes, &response.headers),
+        _ => None,
+    };
+    let flow_clone = Arc::clone(&flow);
+    DetailResult {
+        generation,
+        flow: flow_clone,
+        req,
+        resp,
+        rendered: [req_rendered, resp_rendered],
+    }
+}

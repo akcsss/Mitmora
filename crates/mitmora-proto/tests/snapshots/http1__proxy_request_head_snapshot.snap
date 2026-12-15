@@ -1,0 +1,26 @@
+---
+source: crates/mitmora-proto/tests/http1.rs
+expression: "(request.url(), &request.headers, size)"
+---
+(
+    "http://mitmora.com:8080/api?q=1",
+    Headers {
+        fields: [
+            (
+                b"Host",
+                b"mitmora.com:8080",
+            ),
+            (
+                b"Content-Length",
+                b"4",
+            ),
+            (
+                b"X-Folded",
+                b"a\r\n b",
+            ),
+        ],
+    },
+    Known(
+        4,
+    ),
+)
