@@ -2,6 +2,15 @@
 
 All notable changes to Mitmora are documented in this file.
 
+## [1.1.3] - 2026-12-16
+
+### Desktop UI, Rendering & Memory
+
+- **Windows DX12 renderer with OpenGL fallback**: switch Windows desktop rendering to `wgpu` + DirectX 12 by default with automatic `Lost`/`Outdated` surface recreation to prevent UI freezes and driver crashes after display changes, screen-off, or remote-desktop reconnections; automatically fall back to OpenGL if DX12 initialization fails before window creation. macOS and Linux remain unchanged.
+- **Lower DX12 memory footprint**: configure `wgpu::MemoryHints::MemoryUsage` to reduce idle DX12 working-set and private-commit memory without degrading 144Hz frame pacing or UI responsiveness.
+- **Release cleared flow memory**: drop peak capacities of flow list buffers and clear rendered detail caches, edit drafts, diff results, and stale plugin tab views when clearing flows from either the UI or runtime.
+- **Opt-in render diagnostics**: add `MITMORA_RENDER_LOG` diagnostic logging and silence verbose `wgpu_hal`/`naga` shader info output on the default console filter.
+
 ## [1.1.2] - 2026-12-15
 
 ### Proxy Engine, Routing & Security
