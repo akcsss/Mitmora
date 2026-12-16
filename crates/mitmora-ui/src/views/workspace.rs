@@ -1,11 +1,8 @@
 //! Single-column capture and plugin pages, and the About settings cards.
 
-use egui::{
-    Color32, FontId, Label, OpenUrl, RichText, ScrollArea, TextFormat, Ui, text::LayoutJob,
-};
+use egui::{Color32, OpenUrl, RichText, ScrollArea, Ui};
 use egui_phosphor::regular as icons;
 use mitmora_runtime::{ApplicationUpdate, PROJECT_URL};
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
 use crate::icon::paint_brand_mark;
 use crate::model::{APP_VERSION, ActivePage, AppViewModel, UpdateState};
@@ -14,7 +11,7 @@ use crate::views::widgets::{
     card_header, centered_column, page_header, primary_button, row_divider, section_card,
     subtle_button, two_col_row,
 };
-use crate::views::{capture, plugins};
+use crate::views::{capture, plugins, release_notes};
 
 /// Maximum width of the page column.
 const COLUMN_WIDTH: f32 = 760.0;
@@ -62,12 +59,11 @@ pub(crate) fn show_about(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignToke
         if let UpdateState::Finished(ApplicationUpdate::Available {
             notes: Some(notes), ..
         }) = &vm.about.state
+            && release_notes::has_content(notes)
         {
-            let notes = release_notes(notes, tokens);
-            if !notes.text.trim().is_empty() {
-                row_divider(ui, tokens);
-                ui.add(Label::new(notes).wrap().selectable(true));
-            }
+            row_divider(ui, tokens);
+            ui.add_space(4.0);
+            release_notes::show(ui, notes, tokens);
         }
         action
     });
@@ -81,46 +77,6 @@ pub(crate) fn show_about(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignToke
         Some(AboutAction::Install) => vm.about.request_install(),
         None => {}
     }
-}
-
-/// Displays the text of the published Markdown, without interactive links, images or HTML.
-fn release_notes(notes: &str, tokens: &DesignTokens) -> LayoutJob {
-    let body = TextFormat::simple(FontId::proportional(tokens.font_body), tokens.text_primary);
-    let heading = TextFormat::simple(
-        FontId::proportional(tokens.font_body + 2.0),
-        tokens.text_primary,
-    );
-    let code = TextFormat::simple(FontId::monospace(tokens.font_body), tokens.text_primary);
-    let mut detail = LayoutJob::default();
-    let mut in_heading = false;
-    for event in Parser::new(notes) {
-        match event {
-            Event::Start(Tag::Heading { .. }) => in_heading = true,
-            Event::Start(Tag::Item) => detail.append("• ", 0.0, body.clone()),
-            Event::End(TagEnd::Heading(_)) => {
-                in_heading = false;
-                detail.append("\n", 0.0, body.clone());
-            }
-            Event::End(TagEnd::Item | TagEnd::Paragraph | TagEnd::CodeBlock)
-            | Event::HardBreak
-            | Event::Rule => {
-                if !detail.text.ends_with('\n') {
-                    detail.append("\n", 0.0, body.clone());
-                }
-            }
-            Event::End(TagEnd::List(_)) if !detail.text.is_empty() => {
-                detail.append("\n", 0.0, body.clone());
-            }
-            Event::SoftBreak => detail.append(" ", 0.0, body.clone()),
-            Event::Text(text) => {
-                let format = if in_heading { &heading } else { &body };
-                detail.append(&text, 0.0, format.clone());
-            }
-            Event::Code(text) => detail.append(&text, 0.0, code.clone()),
-            _ => {}
-        }
-    }
-    detail
 }
 
 fn identity_row(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<AboutAction> {

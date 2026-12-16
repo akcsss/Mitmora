@@ -77,14 +77,20 @@ fn about_page_shows_the_version_and_each_update_state_inside_the_window() {
                     &state,
                     UpdateState::Finished(ApplicationUpdate::Available { .. })
                 ) {
+                    let heading = items
+                        .iter()
+                        .find(|item| item.text.trim() == "Changes")
+                        .expect("release notes heading below the update status");
                     let notes = notes.expect("release notes below the update status");
-                    assert!(notes.rect.top() >= button.bottom());
+                    assert!(heading.rect.top() >= button.bottom());
+                    assert!(notes.rect.top() >= heading.rect.bottom());
+                    assert!(notes.text.contains("Faster searches with"));
+                    assert!(notes.text.contains("filters"));
                     assert!(
-                        notes
-                            .text
-                            .contains("Changes\n• Faster searches with filters.")
+                        !items
+                            .iter()
+                            .any(|item| item.text.contains("example.invalid"))
                     );
-                    assert!(!notes.text.contains("example.invalid"));
                 } else {
                     assert!(notes.is_none());
                 }

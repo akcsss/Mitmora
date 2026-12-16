@@ -23,6 +23,7 @@ pub(crate) mod plugin_tool;
 pub(crate) mod plugin_ui;
 pub(crate) mod plugins;
 pub(crate) mod process_picker;
+pub(crate) mod release_notes;
 pub(crate) mod settings;
 pub(crate) mod system;
 pub(crate) mod toolbar;
