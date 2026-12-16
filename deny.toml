@@ -33,6 +33,8 @@ allow = [
     "BSL-1.0",
     "OFL-1.1",
     "Ubuntu-font-1.0",
+    # Transitive dependency of wgpu/naga (hexf-parse) for the Windows DX12 renderer.
+    "CC0-1.0",
 ]
 unused-allowed-license = "allow"
 exceptions = [

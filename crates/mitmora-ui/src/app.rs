@@ -34,6 +34,9 @@ const HOST_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const TASK_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 mod desktop;
+mod diagnostics;
+#[cfg(windows)]
+mod renderer;
 pub use desktop::{DesktopHost, HostCommand, NoopDesktopHost, UpdateOutcome, UpdateStaged};
 
 /// Top-level `egui` application wrapping [`AppViewModel`].
@@ -45,6 +48,7 @@ pub struct MitmoraApp {
     force_quit: bool,
     can_hide_window: bool,
     hidden_to_tray: bool,
+    diagnostics: Option<diagnostics::RenderProbe>,
     /// System proxy state last reported to the host.
     reported_proxy: Option<bool>,
     /// Tracks window focus transitions so external cert/proxy changes refresh when returning.
@@ -77,6 +81,7 @@ impl MitmoraApp {
             force_quit: false,
             can_hide_window: true,
             hidden_to_tray: false,
+            diagnostics: None,
             reported_proxy: None,
             was_focused: true,
             light_tokens: DesignTokens::light(),
@@ -448,9 +453,12 @@ impl MitmoraApp {
 }
 
 impl eframe::App for MitmoraApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.pump_host(ctx);
         self.render(ctx);
+        if let Some(probe) = &mut self.diagnostics {
+            probe.observe(ctx, frame, self.hidden_to_tray, self.vm.active_page);
+        }
         self.sync_host_proxy();
         if self.host.needs_polling() {
             ctx.request_repaint_after(HOST_POLL_INTERVAL);
@@ -480,14 +488,22 @@ pub fn run_desktop_with_host(
         ..eframe::NativeOptions::default()
     };
     let cjk_fonts = runtime.cjk_font_paths();
-    eframe::run_native(
+    #[cfg(not(windows))]
+    use eframe::run_native;
+    #[cfg(windows)]
+    use renderer::run_native;
+    run_native(
         "Mitmora",
         options,
         Box::new(move |cc| {
+            tracing::debug!(target: "mitmora_render", renderer = if cc.gl.is_some() { "OpenGL" } else { "DX12" }, "renderer ready");
             MitmoraApp::install_fonts(&cc.egui_ctx, &cjk_fonts);
             MitmoraApp::spawn_repaint_bridge(&runtime, cc.egui_ctx.clone());
             desktop::attach_waker(cc, host.as_ref());
             let mut app = MitmoraApp::new_with_host(runtime, mcp, host);
+            if std::env::var_os("MITMORA_RENDER_LOG").is_some() {
+                app.diagnostics = Some(diagnostics::RenderProbe::default());
+            }
             app.can_hide_window = desktop::can_hide_window(cc);
             on_ready(app.vm.system.proxy.supported);
             Ok(Box::new(app))

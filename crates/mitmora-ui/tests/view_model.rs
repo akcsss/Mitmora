@@ -70,6 +70,33 @@ fn make_http_flow(
 }
 
 #[test]
+fn clearing_flows_releases_rows_rendered_bodies_and_edit_drafts() {
+    let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
+    let mut vm = AppViewModel::new(Arc::clone(&runtime), Arc::new(NoopMcpController));
+    for external in [false, true] {
+        let flow = make_http_flow("example.org", "/", 200, "text/plain", "captured body");
+        let id = flow.id();
+        runtime.store().upsert(flow);
+        vm.reload_all_flows();
+        vm.select_flow(Some(id));
+        assert_eq!(vm.draft.resp_body, "captured body");
+        assert!(vm.detail_cache.resp_rendered.is_some());
+        if external {
+            runtime.clear();
+            vm.poll_events();
+        } else {
+            vm.dispatch_action(UiActionId::ClearFlows);
+        }
+        assert_eq!(vm.rows.capacity(), 0);
+        assert_eq!(vm.visible.capacity(), 0);
+        assert!(vm.detail_cache.resp_rendered.is_none());
+        assert!(vm.draft.resp_body.is_empty());
+        assert!(vm.draft.baseline.is_none());
+        vm.poll_events();
+    }
+}
+
+#[test]
 fn view_model_filters_edits_diffs_exports_and_handles_tls_failures() {
     let runtime = Arc::new(
         Runtime::build(RuntimeConfig {

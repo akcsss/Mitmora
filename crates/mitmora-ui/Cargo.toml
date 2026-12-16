@@ -31,6 +31,10 @@ unic-langid.workspace = true
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 raw-window-handle.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+eframe = { workspace = true, features = ["wgpu"] }
+wgpu = { version = "27.0.1", default-features = false, features = ["dx12"] }
+
 [dev-dependencies]
 bytes.workspace = true
 egui_kittest.workspace = true

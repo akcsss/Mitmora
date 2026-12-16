@@ -453,11 +453,7 @@ impl AppViewModel {
                             // Rebuilt once after the batch, so deleting many flows stays O(n).
                             needs_reload |= self.row_index_by_id.contains_key(&id);
                         }
-                        BusEvent::FlowsCleared => {
-                            self.forget_rows();
-                            self.detail_cache.flow_id = None;
-                            self.diff_result = None;
-                        }
+                        BusEvent::FlowsCleared => self.forget_rows(),
                         BusEvent::OptionChanged { .. } => {
                             self.options = self.runtime.list_options();
                             self.tls_failures = self.runtime.tls_failures();
@@ -597,12 +593,19 @@ impl AppViewModel {
     /// Drops every row after the store was cleared.
     fn forget_rows(&mut self) {
         self.plugin_tasks.columns.reset();
-        self.rows.clear();
-        self.row_index_by_id.clear();
-        self.visible.clear();
+        // Unlike a refilter or reload, a full clear should release the capture's peak capacity.
+        self.rows = Vec::new();
+        self.row_index_by_id = HashMap::new();
+        self.visible = Vec::new();
         self.hosts.reset();
-        self.selection.clear();
+        self.selection = FlowSelection::default();
         self.selected_flow = None;
+        self.editing_selected = false;
+        self.clear_pending_plugin_view(false);
+        self.clear_pending_plugin_view(true);
+        self.plugin_tasks.tab_view = None;
+        self.refresh_selected_detail();
+        self.diff_result = None;
     }
 
     /// Updates the search box. Text starting with `~`, `!` or `(` is a mitmproxy filter

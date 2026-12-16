@@ -152,6 +152,7 @@ impl DesktopShellHost {
     }
 
     fn push(&self, cmd: HostCommand) {
+        tracing::debug!(target: "mitmora_render", ?cmd, "host wake");
         self.queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -252,15 +253,41 @@ impl DesktopHost for DesktopShellHost {
     }
 }
 
-fn init_logging() {
+fn init_logging() -> anyhow::Result<()> {
     use std::io::IsTerminal as _;
+    use tracing_subscriber::prelude::*;
+
+    let diagnostics = std::env::var_os("MITMORA_RENDER_LOG")
+        .map(|path| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        })
+        .transpose()?
+        .map(|file| {
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(Mutex::new(file))
+                .with_filter(
+                    tracing_subscriber::filter::Targets::new()
+                        .with_target("mitmora_render", tracing::Level::DEBUG)
+                        .with_target("egui_glow", tracing::Level::ERROR)
+                        .with_target("egui_wgpu", tracing::Level::ERROR)
+                        .with_target("eframe", tracing::Level::ERROR),
+                )
+        });
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,wgpu_hal=warn,naga=warn"));
+    let console = tracing_subscriber::fmt::layer()
         .with_target(false)
         .with_ansi(std::io::stderr().is_terminal())
-        .try_init();
+        .with_filter(filter);
+    tracing_subscriber::registry()
+        .with(console)
+        .with(diagnostics)
+        .try_init()?;
+    Ok(())
 }
 
 fn restore_proxy_if_dirty() -> anyhow::Result<()> {
@@ -314,7 +341,7 @@ fn run() -> anyhow::Result<()> {
         return restore_proxy_if_dirty();
     }
 
-    init_logging();
+    init_logging()?;
 
     // Single-instance guard: if another instance is running, signal it to activate and exit.
     let single_instance = match SingleInstanceGuard::acquire(SINGLE_INSTANCE_NAME) {
@@ -365,6 +392,7 @@ fn run() -> anyhow::Result<()> {
         Arc::clone(&runtime),
         tokio_rt.handle().clone(),
     ));
+    tracing::debug!(target: "mitmora_render", pid = std::process::id(), "starting desktop");
     let ui_result = mitmora_ui::run_desktop_with_host(
         Arc::clone(&runtime),
         Arc::clone(&mcp) as _,
@@ -378,6 +406,7 @@ fn run() -> anyhow::Result<()> {
             tray = tray::start(proxy_supported, dispatch);
         },
     );
+    tracing::debug!(target: "mitmora_render", ?ui_result, "desktop stopped");
     drop(tray);
 
     // Ensure system proxy is always restored on normal exit (crash recovery handles abnormal exit).

@@ -524,6 +524,9 @@ impl AppViewModel {
                 if self.plugin_tasks.tab_pending == Some((flow, tab)) {
                     self.plugin_tasks.tab_pending = None;
                 }
+                if self.selected_flow != Some(flow) {
+                    return;
+                }
                 self.plugin_tasks.tab_view = Some(PluginTabView {
                     flow,
                     tab,
