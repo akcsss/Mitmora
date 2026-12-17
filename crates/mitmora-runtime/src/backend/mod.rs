@@ -254,6 +254,24 @@ impl ModeService for Runtime {
     }
 }
 
+enum HttpChange<'a> {
+    Lan(bool),
+    Port(u16),
+    Upstream(&'a str),
+}
+
+fn mode_head(spec: &str) -> &str {
+    spec.rsplit_once('@').map_or(spec, |(head, _)| head)
+}
+
+fn parse_mode(spec: &str) -> Result<ModeSpec, ServiceError> {
+    ModeSpec::parse(spec).map_err(|err| ServiceError::new("invalid_mode", err.to_string()))
+}
+
+fn http_spec(spec: &str) -> bool {
+    ModeSpec::parse(spec).is_ok_and(|spec| matches!(spec.mode(), Mode::Regular | Mode::Upstream(_)))
+}
+
 impl Runtime {
     /// Settles any `live` or `intercepted` flows left in the store after all capture/proxy
     /// modes have stopped so aborted connection tasks never leave permanently live flows.
@@ -301,6 +319,218 @@ impl Runtime {
         }
     }
 
+    /// Changes only the HTTP listener. An upstream chain remains session-local.
+    pub async fn set_proxy_lan(&self, enabled: bool) -> Result<ModeStatus, ServiceError> {
+        self.change_http_listener(HttpChange::Lan(enabled)).await
+    }
+
+    /// Binds the new port before retiring the old listener.
+    pub async fn set_proxy_port(&self, port: u16) -> Result<ModeStatus, ServiceError> {
+        if port == 0 {
+            return Err(ServiceError::new(
+                "invalid_option",
+                "Expected a port from 1 to 65535",
+            ));
+        }
+        self.change_http_listener(HttpChange::Port(port)).await
+    }
+
+    /// Forwards the primary HTTP listener through the detected upstream.
+    pub async fn start_chained_upstream(&self, url: &str) -> Result<ModeStatus, ServiceError> {
+        self.change_http_listener(HttpChange::Upstream(url)).await
+    }
+
+    /// User-facing fallback when the configured proxy is stopped or failed to bind.
+    pub fn configured_http_address(&self) -> Option<(String, u16)> {
+        let options = self
+            .options_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        options.mode.iter().find_map(|name| {
+            let spec = ModeSpec::parse(name).ok()?;
+            matches!(spec.mode(), Mode::Regular | Mode::Upstream(_))
+                .then(|| options.listen_address(&spec))?
+        })
+    }
+
+    async fn change_http_listener(
+        &self,
+        change: HttpChange<'_>,
+    ) -> Result<ModeStatus, ServiceError> {
+        let _change = self.mode_changes.lock().await;
+        let current = self.primary_proxy_mode();
+        let mut options = self
+            .options_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let previous = current.as_ref().map(|(_, addr)| *addr);
+        let (old_spec, mut host, mut port) = if let Some((mode, addr)) = current {
+            (mode.spec, addr.ip().to_string(), addr.port())
+        } else {
+            if let HttpChange::Upstream(url) = change {
+                drop(_change);
+                return self.start_mode(&format!("upstream:{url}")).await;
+            }
+            let failed = self
+                .modes()
+                .into_iter()
+                .find(|mode| {
+                    matches!(change, HttpChange::Port(_))
+                        && matches!(mode.state, ModeState::Failed { .. })
+                        && options.mode.contains(&mode.spec)
+                        && http_spec(&mode.spec)
+                })
+                .ok_or_else(|| {
+                    ServiceError::new("mode_not_running", "HTTP proxy is not running")
+                })?;
+            let parsed = parse_mode(&failed.spec)?;
+            (
+                failed.spec,
+                parsed.listen_host(&options.listen_host).to_owned(),
+                0,
+            )
+        };
+        let head = match change {
+            HttpChange::Upstream(url) => format!("upstream:{url}"),
+            HttpChange::Lan(enabled) => {
+                host = if enabled { "0.0.0.0" } else { "127.0.0.1" }.into();
+                mode_head(&old_spec).to_owned()
+            }
+            HttpChange::Port(next) => {
+                port = next;
+                mode_head(&old_spec).to_owned()
+            }
+        };
+        let parsed = parse_mode(&format!("{head}@{host}:{port}"))?;
+        // Persist the configured HTTP mode, never the temporary chain or global defaults.
+        let saved = if matches!(change, HttpChange::Upstream(_)) {
+            None
+        } else {
+            let index = options
+                .mode
+                .iter()
+                .position(|s| s == &old_spec)
+                .or_else(|| options.mode.iter().position(|s| http_spec(s)))
+                .ok_or_else(|| ServiceError::new("invalid_mode", "No configured HTTP proxy"))?;
+            options.mode[index] = format!("{}@{host}:{port}", mode_head(&options.mode[index]));
+            options
+                .validate()
+                .map_err(|err| ServiceError::new("invalid_option", err.to_string()))?;
+            Some(options.mode)
+        };
+        let same_port = previous.is_some_and(|old| old.port() == port);
+        if same_port {
+            self.retire_http(&old_spec).await;
+        }
+        let result = self.bind_http(parsed, previous, saved).await;
+        let server = match result {
+            Ok(server) => server,
+            Err(err) => {
+                if let Some(old) = previous.filter(|_| same_port) {
+                    let restore = parse_mode(&format!(
+                        "{}@{}:{}",
+                        mode_head(&old_spec),
+                        old.ip(),
+                        old.port()
+                    ))?;
+                    match self.proxy.start_mode(restore).await {
+                        Ok(server) => {
+                            self.publish_http(server);
+                        }
+                        Err(restore) => {
+                            let reason = format!("{}; restore failed: {restore}", err.message);
+                            self.modes
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .record_failure(&old_spec, reason.clone());
+                            self.bus.publish(BusEvent::ModeChanged { spec: old_spec });
+                            self.release_system_proxy_without_listener();
+                            return Err(ServiceError::new("mode_start_failed", reason));
+                        }
+                    }
+                }
+                return Err(err);
+            }
+        };
+        if !same_port {
+            self.retire_http(&old_spec).await;
+        }
+        Ok(self.publish_http(server))
+    }
+
+    async fn retire_http(&self, spec: &str) {
+        let old = self
+            .modes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entries
+            .remove(spec);
+        if let Some(server) = old.and_then(|entry| entry.server) {
+            server.shutdown().await;
+        }
+    }
+
+    fn publish_http(&self, server: RunningServer) -> ModeStatus {
+        let status = self
+            .modes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .register_running(RunningMode::Proxy(server));
+        self.bus.publish(BusEvent::ModeChanged {
+            spec: status.spec.clone(),
+        });
+        status
+    }
+
+    async fn bind_http(
+        &self,
+        parsed: ModeSpec,
+        previous: Option<SocketAddr>,
+        saved: Option<Vec<String>>,
+    ) -> Result<RunningServer, ServiceError> {
+        let server = self
+            .proxy
+            .start_mode(parsed)
+            .await
+            .map_err(|err| ServiceError::new("mode_start_failed", err.to_string()))?;
+        let next = server.local_addr();
+        let apply = || -> Result<(), ServiceError> {
+            let mut target = self
+                .system_proxy_target_addr
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let owned = target.is_some() && *target == previous;
+            let manager = self.system_proxy.as_ref().filter(|_| {
+                owned
+                    && previous
+                        .is_some_and(|old| system_proxy_target(old) != system_proxy_target(next))
+            });
+            if let Some(mgr) = manager {
+                mgr.enable(&system_proxy_target(next), DEFAULT_PROXY_BYPASS)
+                    .map_err(|err| map_platform_error("system_proxy_enable_failed", err))?;
+            }
+            if let Some(modes) = saved
+                && let Err(err) = self.set_option("mode", modes, false)
+            {
+                if let (Some(mgr), Some(old)) = (manager, previous) {
+                    mgr.enable(&system_proxy_target(old), DEFAULT_PROXY_BYPASS)
+                        .map_err(|err| map_platform_error("system_proxy_enable_failed", err))?;
+                }
+                return Err(err);
+            }
+            if owned {
+                *target = Some(next);
+            }
+            Ok(())
+        };
+        if let Err(err) = apply() {
+            server.shutdown().await;
+            return Err(err);
+        }
+        Ok(server)
+    }
+
     /// Restores the user's system proxy once the exact listener it points to is no longer
     /// running, so the OS is never left pointing at a closed port.
     pub(crate) fn release_system_proxy_without_listener(&self) {
@@ -328,12 +558,6 @@ impl Runtime {
             None => self.primary_proxy_mode().is_some(),
         };
         if still_serving {
-            return;
-        }
-        if self
-            .swapping_primary_mode
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
             return;
         }
         match mgr.disable() {

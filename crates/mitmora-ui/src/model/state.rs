@@ -252,6 +252,8 @@ pub struct AppViewModel {
     pub show_settings: bool,
     /// Search box inside the Settings panel (FR-UI-001).
     pub settings_search: String,
+    /// Unsaved text per setting, retained when switching between editors.
+    pub(crate) option_edits: HashMap<String, String>,
     /// Cached runtime options metadata.
     pub options: Vec<OptionMeta>,
     /// Cached mode statuses.
@@ -369,6 +371,7 @@ impl AppViewModel {
             diff_result: None,
             show_settings: false,
             settings_search: String::new(),
+            option_edits: HashMap::new(),
             options,
             modes,
             plugins,
@@ -1257,6 +1260,7 @@ impl AppViewModel {
         match self.runtime.set_option(name, values, false) {
             Ok(_) => {
                 self.options = self.runtime.list_options();
+                self.option_edits.remove(name);
                 // In effect now, but it would not survive a restart.
                 if let Some(error) = self.runtime.settings_save_error() {
                     self.notify_error(error);
@@ -1335,25 +1339,34 @@ impl AppViewModel {
             .find_map(|m| m.listen_addr)
     }
 
+    /// Address clients can use instead of a wildcard bind address.
+    pub fn client_proxy_addr(&self, addr: std::net::SocketAddr) -> String {
+        if addr.ip().is_unspecified() {
+            let ip = self
+                .system
+                .lan_addresses
+                .first()
+                .copied()
+                .unwrap_or(std::net::Ipv4Addr::LOCALHOST);
+            return format!("{ip}:{}", addr.port());
+        }
+        addr.to_string()
+    }
+
     /// Primary proxy address string (e.g. `127.0.0.1:8080`): the running HTTP proxy, or else
     /// the configured listen address.
     pub fn primary_proxy_addr(&self) -> String {
         if let Some(addr) = self.running_proxy_addr() {
-            return addr.to_string();
+            return self.client_proxy_addr(addr);
         }
-        let option = |name: &str| {
-            self.options
-                .iter()
-                .find(|o| o.name == name)
-                .map(|o| o.value.display_text())
-        };
-        let host = option("listen_host").filter(|h| !h.is_empty());
-        let port = option("listen_port").filter(|p| !p.is_empty());
-        format!(
-            "{}:{}",
-            host.as_deref().unwrap_or("127.0.0.1"),
-            port.as_deref().unwrap_or("8080")
-        )
+        let (host, port) = self
+            .runtime
+            .configured_http_address()
+            .unwrap_or_else(|| ("127.0.0.1".into(), 8080));
+        let configured = format!("{host}:{port}");
+        configured
+            .parse()
+            .map_or(configured, |addr| self.client_proxy_addr(addr))
     }
 
     /// Switches top-level workspace page, refreshing backing snapshots as needed.

@@ -256,6 +256,166 @@ async fn failed_har_export_leaves_no_file_and_bad_files_are_rejected() {
     );
 }
 
+#[test]
+fn settings_reject_invalid_edits_without_losing_applied_values() {
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    for (key, valid, invalid) in [
+        ("body_size_limit", "2m", "many"),
+        ("stream_large_bodies", "64k", "1kb?"),
+        ("ignore_hosts", "^localhost:443$", "["),
+        ("allow_hosts", "^example:443$", "["),
+        ("tcp_hosts", "^localhost:1234$", "["),
+        ("intercept", "~d localhost", "~("),
+        ("modify_headers", "/~q/X-Rule/added", "broken"),
+        ("block_list", "/~u blocked/403", "broken"),
+    ] {
+        let applied = runtime.set_option(key, vec![valid.into()], false).unwrap();
+        assert!(
+            runtime
+                .set_option(key, vec![invalid.into()], false)
+                .is_err(),
+            "{key}"
+        );
+        assert_eq!(runtime.get_option(key).unwrap().value, applied.value);
+        let clear = if matches!(applied.value, mitmora_runtime::OptionValue::StringList(_)) {
+            vec![]
+        } else {
+            vec![String::new()]
+        };
+        assert!(
+            runtime
+                .set_option(key, clear, false)
+                .unwrap()
+                .value
+                .display_text()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn changing_port_recovers_a_listener_that_failed_at_startup() {
+    let blocked = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let runtime = Runtime::build(RuntimeConfig {
+        options: mitmora_runtime::Options {
+            listen_port: Some(blocked.local_addr().unwrap().port()),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(runtime.start_mode("regular").await.is_err());
+    let next = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let status = runtime.set_proxy_port(next.port()).await.unwrap();
+    assert_eq!(runtime.modes(), [status]);
+    tokio::net::TcpStream::connect(next).await.unwrap();
+    runtime.stop_all_modes().await;
+}
+
+#[tokio::test]
+async fn port_changes_preserve_the_old_listener_on_failure_and_persist_on_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = || {
+        Runtime::build(RuntimeConfig {
+            settings_file: Some(dir.path().join("settings.json")),
+            ..RuntimeConfig::default()
+        })
+        .unwrap()
+    };
+    let runtime = build();
+    let original = runtime
+        .start_mode("regular@0")
+        .await
+        .unwrap()
+        .listen_addr
+        .unwrap();
+    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let next = occupied.local_addr().unwrap();
+    assert!(runtime.set_proxy_port(0).await.is_err());
+    assert!(runtime.set_proxy_port(next.port()).await.is_err());
+    tokio::net::TcpStream::connect(original).await.unwrap();
+    assert_eq!(build().options().listen_port, None);
+    drop(occupied);
+    let mode = runtime.set_proxy_port(next.port()).await.unwrap();
+    assert_eq!(mode.listen_addr, Some(next));
+    tokio::net::TcpStream::connect(next).await.unwrap();
+    let old = tokio::net::TcpListener::bind(original).await.unwrap();
+    assert_eq!(old.local_addr().unwrap(), original);
+    runtime.stop_all_modes().await;
+    let restarted = build();
+    assert_eq!(
+        restarted.start_managed_modes().await[0].listen_addr,
+        Some(next)
+    );
+    restarted.stop_all_modes().await;
+}
+
+#[tokio::test]
+async fn port_changes_keep_the_upstream_and_wireguard_running() {
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let wireguard = runtime.start_mode("wireguard@127.0.0.1:0").await.unwrap();
+    runtime.start_mode("regular@0").await.unwrap();
+    runtime
+        .start_chained_upstream("http://127.0.0.1:10809")
+        .await
+        .unwrap();
+    runtime.set_proxy_lan(true).await.unwrap();
+    let port = tokio::net::TcpListener::bind("0.0.0.0:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mode = runtime.set_proxy_port(port).await.unwrap();
+    assert_eq!(
+        mode.spec,
+        format!("upstream:http://127.0.0.1:10809@0.0.0.0:{port}")
+    );
+    assert!(runtime.modes().contains(&wireguard));
+    runtime.stop_all_modes().await;
+}
+
+#[tokio::test]
+async fn lan_switch_preserves_http_port_wireguard_and_saved_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = || {
+        Runtime::build(RuntimeConfig {
+            settings_file: Some(dir.path().join("settings.json")),
+            ..RuntimeConfig::default()
+        })
+        .unwrap()
+    };
+    let runtime = build();
+    let initial = runtime
+        .start_mode("regular@0")
+        .await
+        .unwrap()
+        .listen_addr
+        .unwrap();
+    assert!(initial.ip().is_loopback());
+    let wg = "wireguard@127.0.0.1:0";
+    let wireguard = runtime.start_mode(wg).await.unwrap();
+    let config = runtime.wireguard_client_config(wg).unwrap();
+    for enabled in [true, false] {
+        let status = runtime.set_proxy_lan(enabled).await.unwrap();
+        let addr = status.listen_addr.unwrap();
+        assert_eq!(addr.port(), initial.port());
+        assert_eq!(addr.ip().is_unspecified(), enabled);
+        assert_eq!(
+            build().configured_http_address(),
+            Some((addr.ip().to_string(), addr.port()))
+        );
+        assert!(runtime.modes().contains(&wireguard));
+        assert_eq!(runtime.wireguard_client_config(wg).unwrap(), config);
+        tokio::net::TcpStream::connect(initial).await.unwrap();
+    }
+    runtime.stop_all_modes().await;
+}
+
 #[tokio::test]
 async fn chaining_an_upstream_replaces_the_regular_mode_on_the_same_address() {
     let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
@@ -445,4 +605,97 @@ async fn spilled_bodies_are_searchable_and_a_vanished_spill_fails_the_export() {
         "an unreadable body is an error, not an empty body"
     );
     assert!(!out.exists());
+}
+
+#[tokio::test]
+async fn http_changes_are_scoped_to_the_explicit_http_mode_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = || {
+        Runtime::build(RuntimeConfig {
+            settings_file: Some(dir.path().join("settings.json")),
+            options: mitmora_runtime::Options {
+                mode: vec!["regular@127.0.0.1:0".into(), "socks5@0".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let runtime = build();
+    runtime.start_managed_modes().await;
+    let port = tokio::net::TcpListener::bind("0.0.0.0:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    runtime.set_proxy_port(port).await.unwrap();
+    runtime.set_proxy_lan(true).await.unwrap();
+    runtime.stop_all_modes().await;
+    let restarted = build();
+    assert_eq!(restarted.options().listen_host, "127.0.0.1");
+    assert_eq!(restarted.options().listen_port, None);
+    let modes = restarted.start_managed_modes().await;
+    assert_eq!(modes.len(), 2);
+    let socks = modes
+        .iter()
+        .find(|m| m.spec == "socks5@0")
+        .unwrap()
+        .listen_addr
+        .unwrap();
+    assert!(socks.ip().is_loopback());
+    assert_ne!(socks.port(), port);
+    assert!(
+        modes
+            .iter()
+            .any(|m| m.listen_addr == Some(SocketAddr::from(([0, 0, 0, 0], port))))
+    );
+    restarted.stop_all_modes().await;
+}
+
+#[tokio::test]
+async fn editing_the_port_does_not_start_a_manually_stopped_proxy() {
+    let runtime = Runtime::build(RuntimeConfig {
+        options: mitmora_runtime::Options {
+            listen_port: Some(0),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    runtime.start_mode("regular").await.unwrap();
+    runtime.stop_mode("regular").await.unwrap();
+    assert_eq!(
+        runtime.set_proxy_port(9090).await.unwrap_err().code,
+        "mode_not_running"
+    );
+    assert_eq!(runtime.modes()[0].state, ModeState::Stopped);
+}
+
+#[tokio::test]
+async fn failed_lan_bind_restores_only_the_previous_listener() {
+    let runtime = Runtime::build(RuntimeConfig {
+        options: mitmora_runtime::Options {
+            listen_host: "127.0.0.2".into(),
+            listen_port: Some(0),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let addr = runtime
+        .start_mode("regular")
+        .await
+        .unwrap()
+        .listen_addr
+        .unwrap();
+    let _other = tokio::net::TcpListener::bind(("127.0.0.1", addr.port()))
+        .await
+        .unwrap();
+    assert!(runtime.set_proxy_lan(false).await.is_err());
+    let modes = runtime.modes();
+    assert_eq!(modes.len(), 1);
+    assert_eq!(modes[0].listen_addr, Some(addr));
+    tokio::net::TcpStream::connect(addr).await.unwrap();
+    runtime.stop_all_modes().await;
 }

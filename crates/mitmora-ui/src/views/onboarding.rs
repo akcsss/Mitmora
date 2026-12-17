@@ -12,7 +12,7 @@ use crate::model::AppViewModel;
 use crate::theme::DesignTokens;
 use crate::views::system::{
     SystemAction, apply_action, badge, cert_badge, cert_button, cert_download_row, copy_row,
-    proxy_badge, proxy_switch,
+    proxy_switch,
 };
 use crate::views::widgets::{primary_button, split_row, subtle_button, two_col_row};
 use mitmora_runtime::CertTrustStatus;
@@ -103,35 +103,48 @@ fn guide_contents(
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            let cert_desc = t(if vm.system.needs_system_trust_warning() {
+                "system-cert-all-users-desc"
+            } else {
+                "onboarding-step-cert-desc"
+            });
             let first = step_card(
                 ui,
-                1,
-                &t("onboarding-step-cert"),
-                &t(if vm.system.needs_system_trust_warning() {
-                    "system-cert-all-users-desc"
-                } else {
-                    "onboarding-step-cert-desc"
-                }),
+                Step {
+                    number: 1,
+                    title: &t("onboarding-step-cert"),
+                    desc: &cert_desc,
+                    control_width: 220.0,
+                },
                 tokens,
-                |ui| cert_step(ui, vm, tokens),
+                |ui| cert_control(ui, vm, tokens),
+                |ui| cert_extra(ui, vm, tokens),
             );
             ui.add_space(tokens.spacing_md);
             let second = step_card(
                 ui,
-                2,
-                &t("onboarding-step-proxy"),
-                &t("onboarding-step-proxy-desc"),
+                Step {
+                    number: 2,
+                    title: &t("onboarding-step-proxy"),
+                    desc: &t("onboarding-step-proxy-desc"),
+                    control_width: 52.0,
+                },
                 tokens,
-                |ui| proxy_step(ui, vm, tokens),
+                |ui| proxy_switch(ui, vm, tokens),
+                |ui| proxy_extra(ui, vm, tokens),
             );
             ui.add_space(tokens.spacing_md);
             let third = step_card(
                 ui,
-                3,
-                &t("onboarding-step-lan"),
-                &t("onboarding-step-lan-desc"),
+                Step {
+                    number: 3,
+                    title: &t("onboarding-step-lan"),
+                    desc: &t("onboarding-step-lan-desc"),
+                    control_width: 0.0,
+                },
                 tokens,
-                |ui| lan_step(ui, vm, tokens),
+                |_| None,
+                |ui| lan_extra(ui, vm, tokens),
             );
             first.or(second).or(third)
         })
@@ -152,15 +165,24 @@ fn guide_contents(
     action
 }
 
-/// One numbered step: number badge on the left, title/description/body stacked on the right.
-fn step_card<R>(
-    ui: &mut Ui,
+/// Heading of one numbered step.
+struct Step<'a> {
     number: u8,
-    title: &str,
-    desc: &str,
+    title: &'a str,
+    desc: &'a str,
+    /// Width reserved on the right for the step's control (0 for none).
+    control_width: f32,
+}
+
+/// One numbered step: number badge, title and description, the step's control (button or
+/// switch with its state) right-aligned beside them, and any extra rows below.
+fn step_card(
+    ui: &mut Ui,
+    step: Step<'_>,
     tokens: &DesignTokens,
-    body: impl FnOnce(&mut Ui) -> R,
-) -> R {
+    control: impl FnOnce(&mut Ui) -> Option<SystemAction>,
+    extra: impl FnOnce(&mut Ui) -> Option<SystemAction>,
+) -> Option<SystemAction> {
     Frame::new()
         .fill(tokens.bg_canvas)
         .stroke(Stroke::new(1.0_f32, tokens.border))
@@ -169,25 +191,31 @@ fn step_card<R>(
         .show(ui, |ui| {
             let inner = ui.available_width();
             ui.set_width(inner);
-            let left = STEP_BADGE;
             split_row(
                 ui,
-                left,
+                STEP_BADGE,
                 12.0,
                 STEP_BADGE,
                 Layout::top_down(Align::Min),
-                |ui| step_number(ui, number, tokens),
+                |ui| step_number(ui, step.number, tokens),
                 |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.label(
-                        RichText::new(title)
-                            .strong()
-                            .size(tokens.font_body + 0.5)
-                            .color(tokens.text_primary),
-                    );
-                    ui.label(RichText::new(desc).size(12.5).color(tokens.text_muted));
-                    ui.add_space(6.0);
-                    body(ui)
+                    let heading = |ui: &mut Ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.label(
+                            RichText::new(step.title)
+                                .strong()
+                                .size(tokens.font_body + 0.5)
+                                .color(tokens.text_primary),
+                        );
+                        ui.label(RichText::new(step.desc).size(12.5).color(tokens.text_muted));
+                    };
+                    let action = if step.control_width > 0.0 {
+                        two_col_row(ui, step.control_width, heading, control)
+                    } else {
+                        heading(ui);
+                        None
+                    };
+                    action.or(extra(ui))
                 },
             )
             .1
@@ -212,39 +240,35 @@ fn step_number(ui: &mut Ui, number: u8, tokens: &DesignTokens) {
     );
 }
 
-fn cert_step(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<SystemAction> {
-    let state = cert_badge(vm, tokens);
-    let action = two_col_row(
-        ui,
-        200.0,
-        |ui| badge(ui, &state, tokens),
-        |ui| cert_button(ui, vm, tokens),
-    );
-    if vm.system.cert_trust != CertTrustStatus::Unsupported {
-        return action;
-    }
-    action.or(cert_download_row(ui, vm, "system-cert-download", tokens))
+/// Install button with the trust state beside it.
+fn cert_control(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<SystemAction> {
+    let action = cert_button(ui, vm, tokens);
+    badge(ui, &cert_badge(vm, tokens), tokens);
+    action
 }
 
-fn proxy_step(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<SystemAction> {
-    let state = proxy_badge(vm, tokens);
-    let action = two_col_row(
-        ui,
-        60.0,
-        |ui| badge(ui, &state, tokens),
-        |ui| proxy_switch(ui, vm, tokens),
-    );
+/// Where the OS trust store cannot be used, the download page installs the certificate.
+fn cert_extra(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<SystemAction> {
+    if vm.system.cert_trust != CertTrustStatus::Unsupported {
+        return None;
+    }
+    cert_download_row(ui, vm, "system-cert-download", tokens)
+}
+
+fn proxy_extra(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<SystemAction> {
     if !vm.system.proxy.supported {
+        ui.add_space(4.0);
         ui.label(
             RichText::new(vm.i18n.t("system-proxy-unsupported-note"))
                 .size(12.0)
                 .color(tokens.text_muted),
         );
     }
-    action
+    None
 }
 
-fn lan_step(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<SystemAction> {
+fn lan_extra(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<SystemAction> {
+    ui.add_space(6.0);
     let action = if let Some(proxy) = vm.lan_proxy_addresses().into_iter().next() {
         copy_row(ui, vm, &vm.i18n.t("onboarding-proxy-addr"), &proxy, tokens)
     } else {

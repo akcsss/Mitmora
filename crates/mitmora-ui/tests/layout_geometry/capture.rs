@@ -18,34 +18,335 @@ fn capture_app() -> (MitmoraApp, crate::common::SystemFixture) {
 }
 
 #[test]
-fn capture_page_cards_stack_top_down_without_settings_nav() {
-    for size in SIZES {
-        let (app, _fx) = capture_app();
-        let t = |key: &str| app.vm.i18n.t(key);
-        let labels = [
-            t("settings-capture-desc"),
-            t("capture-wg-title"),
-            t("capture-wg-bind"),
-            t("capture-wg-port"),
-            t("capture-local-title"),
-            t("capture-local-target"),
-        ];
-        let nav = t("settings-group-proxy");
-        let warning = t("capture-wg-all-warning");
-        let items = render_items(app, size);
+fn wireguard_buttons_start_and_stop_without_changing_the_bind_picker() {
+    use mitmora_ui::CaptureKind;
+    use std::net::UdpSocket;
 
-        assert_no_test_content(&items);
-        assert_inside_window(&items, size);
-        assert_stacked_column(&items, &labels);
-        assert!(find_all(&items, &nav).is_empty(), "no settings navigation");
-        for label in &labels {
+    for size in [(1322.0, 840.0), (760.0, 600.0)] {
+        let (mut app, fx) = capture_app();
+        let _guard = fx.tokio.enter();
+        let addr = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        app.vm.system.lan_addresses = vec![Ipv4Addr::LOCALHOST];
+        app.vm.capture.wg_port = addr.port().to_string();
+        let start = format!("{} {}", icons::PLAY, app.vm.i18n.t("capture-start"));
+        let stop = app.vm.i18n.t("capture-stop");
+        let show_qr = format!("{} {}", icons::QR_CODE, app.vm.i18n.t("capture-wg-show-qr"));
+        let scan = app.vm.i18n.t("capture-wg-scan");
+        let local = app.vm.i18n.t("capture-local-title");
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(size.0, size.1))
+            .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+        harness.run_steps(4);
+        let stopped_local_top = find(&collect_items(&harness), &local).rect.top();
+        for (label, running) in [(&start, true), (&stop, false)] {
+            // The WireGuard button is above the local process button.
+            let button = find_all(&collect_items(&harness), label)
+                .into_iter()
+                .map(|item| item.rect)
+                .min_by(|a, b| a.top().total_cmp(&b.top()))
+                .unwrap();
+            click_at(&mut harness, button.center());
+            harness.run_steps(3);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while harness.state().vm.capture.busy().is_some() {
+                assert!(std::time::Instant::now() < deadline);
+                harness.run_steps(1);
+            }
+            let vm = &harness.state().vm;
+            assert_eq!(
+                vm.capture_running(CaptureKind::WireGuard),
+                running,
+                "{size:?}"
+            );
+            assert_eq!(vm.capture.client_qr().is_some(), running);
+            assert_eq!(UdpSocket::bind(addr).is_err(), running);
+            if running {
+                assert!(item(&harness, &vm.i18n.t("capture-started")).is_none());
+                check_running_card_and_qr_dialog(&mut harness, size, stopped_local_top);
+            }
+        }
+        assert!(
+            item(&harness, &show_qr).is_none(),
+            "{size:?}: QR button after stop"
+        );
+        assert!(
+            item(&harness, &scan).is_none(),
+            "{size:?}: QR dialog after stop"
+        );
+    }
+
+    /// Running: the card stays compact (the QR code is not drawn inline, so the process card
+    /// does not move down), shows no duplicate "Running" badge, and the QR code opens in a
+    /// dialog that Esc and the Close button both dismiss.
+    fn check_running_card_and_qr_dialog(
+        harness: &mut Harness<'static, MitmoraApp>,
+        size: (f32, f32),
+        stopped_local_top: f32,
+    ) {
+        let t = |key: &str| harness.state().vm.i18n.t(key);
+        let (show_qr, scan, close, local, running_badge, copy, copy_config, secret) = (
+            format!("{} {}", icons::QR_CODE, t("capture-wg-show-qr")),
+            t("capture-wg-scan"),
+            t("toast-close"),
+            t("capture-local-title"),
+            t("mode-running"),
+            format!("{} {}", icons::COPY, t("copy-btn")),
+            format!("{} {}", icons::COPY, t("capture-wg-copy")),
+            format!("{} {}", icons::LOCK_SIMPLE, t("capture-wg-secret")),
+        );
+        let items = collect_items(harness);
+        let local_top = find(&items, &local).rect.top();
+        assert!(
+            (local_top - stopped_local_top).abs() < 16.0,
+            "{size:?}: process card moved from {stopped_local_top} to {local_top}"
+        );
+        let button = find(&items, &show_qr).rect;
+        assert!(button.bottom() < local_top, "{size:?}");
+        if size.0 - ACTIVITY_BAR_WIDTH - 56.0 >= 700.0 {
+            // Side by side, the QR button lines up with the LAN card's copy button.
+            let copy = find(&items, &copy).rect;
             assert!(
-                find(&items, label).rect.left() >= ACTIVITY_BAR_WIDTH,
-                "{label:?}"
+                (copy.center().y - button.center().y).abs() < 4.0,
+                "{size:?}: {copy:?} vs {button:?}"
             );
         }
-        // The fixture has a LAN address, so the default bind needs no VPN warning.
-        assert!(find_all(&items, &warning).is_empty());
+        assert!(
+            find_all(&items, &running_badge)
+                .iter()
+                .all(|item| item.rect.bottom() > size.1 - 30.0),
+            "{size:?}: duplicate running badge"
+        );
+        assert!(
+            find_all(&items, &scan).is_empty(),
+            "{size:?}: QR shown unasked"
+        );
+
+        for dismiss in [Dismiss::Escape, Dismiss::Close] {
+            let button = find(&collect_items(harness), &show_qr).rect;
+            click_at(harness, button.center());
+            harness.run_steps(3);
+            let items = collect_items(harness);
+            assert_inside_window(&items, size);
+            for label in [&scan, &copy_config, &secret, &close] {
+                let rect = find(&items, label).rect;
+                assert!(
+                    rect.top() >= 0.0 && rect.bottom() <= size.1,
+                    "{size:?}: {label}"
+                );
+            }
+            match dismiss {
+                Dismiss::Escape => {
+                    harness.key_press(egui::Key::Escape);
+                }
+                Dismiss::Close => {
+                    let rect = find(&items, &close).rect;
+                    click_at(harness, rect.center());
+                }
+            }
+            harness.run_steps(3);
+            assert!(
+                item(harness, &scan).is_none(),
+                "{size:?}: {dismiss:?} kept the dialog"
+            );
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Dismiss {
+    Escape,
+    Close,
+}
+
+#[test]
+fn lan_access_without_a_lan_address_never_offers_the_loopback_address() {
+    for size in SIZES {
+        let (mut app, _fx) = capture_app();
+        app.vm.system.lan_addresses.clear();
+        // Replace the fixture's loopback proxy with one opened to the LAN.
+        app.vm.modes.retain(|m| !m.spec.starts_with("regular"));
+        app.vm.modes.push(ModeStatus {
+            spec: "regular@0.0.0.0:8080".into(),
+            state: ModeState::Running,
+            listen_addr: Some(SocketAddr::from(([0, 0, 0, 0], 8080))),
+        });
+        let missing = app.vm.i18n.t("capture-lan-no-address");
+        let short = app.vm.i18n.t("capture-no-lan-address");
+        let copy = format!("{} {}", icons::COPY, app.vm.i18n.t("copy-btn"));
+        let items = render_items(app, size);
+        assert_inside_window(&items, size);
+        assert!(
+            !find_all(&items, &missing).is_empty(),
+            "{size:?}: {:?}",
+            items.iter().map(|i| &i.text).collect::<Vec<_>>()
+        );
+        assert!(!find_all(&items, &short).is_empty(), "{size:?}");
+        assert!(find_all(&items, &copy).is_empty(), "{size:?}");
+        // The status bar may name the local listener; the capture page must not.
+        for item in items.iter().filter(|i| i.rect.bottom() < size.1 - 30.0) {
+            assert!(
+                !item.text.contains("127.0.0.1"),
+                "{size:?}: {:?}",
+                item.text
+            );
+        }
+    }
+}
+
+#[test]
+fn process_list_keeps_its_height_while_the_page_scrolls() {
+    for size in [(960.0, 480.0), (760.0, 520.0)] {
+        let (mut harness, _fx) = picker_harness(size);
+        harness.state_mut().vm.capture.processes = simulated_processes(400);
+        harness.run_steps(3);
+        let refresh = format!(
+            "{} {}",
+            icons::ARROWS_CLOCKWISE,
+            harness.state().vm.i18n.t("capture-local-refresh")
+        );
+        // Wheel over the page gutter (outside every card), so only the page scrolls.
+        let gutter = egui::pos2(ACTIVITY_BAR_WIDTH + 8.0, size.1 * 0.5);
+        let probe = egui::Rect::from_center_size(gutter, egui::vec2(4.0, 4.0));
+        let mut previous = item(&harness, &refresh).unwrap().rect.top();
+        let mut moves = 0;
+        for _ in 0..60 {
+            wheel_over(&mut harness, probe, -60.0);
+            let top = item(&harness, &refresh).unwrap().rect.top();
+            if (top - previous).abs() < 0.5 {
+                break;
+            }
+            moves += 1;
+            previous = top;
+        }
+        assert!(moves > 0, "{size:?}: the page did not scroll");
+        // At the end of the page only the list (at its minimum height) and the card padding
+        // remain below the search row; a list that grew while scrolling would leave far more.
+        let below = size.1 - item(&harness, &refresh).unwrap().rect.bottom();
+        assert!(below < 260.0, "{size:?}: {below} px below the search row");
+        // One more turn of the wheel changes nothing: the page has a stable end.
+        wheel_over(&mut harness, probe, -200.0);
+        let top = item(&harness, &refresh).unwrap().rect.top();
+        assert!(
+            (top - previous).abs() < 0.5,
+            "{size:?}: {previous} -> {top}"
+        );
+    }
+}
+
+#[test]
+fn capture_controls_are_visible_above_the_process_list() {
+    for size in [
+        (1322.0, 840.0),
+        (960.0, 640.0),
+        (960.0, 480.0),
+        (900.0, 580.0),
+        (760.0, 600.0),
+    ] {
+        let (mut app, _fx) = capture_app();
+        app.vm.capture.local_available = true;
+        app.vm.capture.processes = simulated_processes(40);
+        let t = |key: &str| app.vm.i18n.t(key);
+        let local = t("capture-local-title");
+        let wg = t("capture-wg-title");
+        let lan = t("capture-allow-lan");
+        let start = format!("{} {}", icons::PLAY, t("capture-start"));
+        let stopped = t("mode-stopped");
+        let nav = t("settings-group-proxy");
+        let warning = t("capture-wg-all-warning");
+        let page_desc = t("settings-capture-desc");
+        let hint = t("capture-local-select-hint");
+        let items = render_items(app, size);
+        assert_no_test_content(&items);
+        assert_inside_window(&items, size);
+        let local_title = find(&items, &local).rect;
+        let wg_title = find(&items, &wg).rect;
+        let toggle = find(&items, &lan).rect;
+        let starts: Vec<egui::Rect> = find_all(&items, &start).iter().map(|i| i.rect).collect();
+        let beside = |title: egui::Rect| {
+            *starts
+                .iter()
+                .find(|b| {
+                    b.left() > title.right() && (b.center().y - title.center().y).abs() < 30.0
+                })
+                .unwrap_or_else(|| panic!("{size:?}: no start button beside {title:?}"))
+        };
+        let (local_start, wg_start) = (beside(local_title), beside(wg_title));
+        // Every switch and button is on the first screen, inside the page column.
+        for rect in [toggle, local_start, wg_start] {
+            assert!(
+                rect.left() >= ACTIVITY_BAR_WIDTH && rect.bottom() < size.1 - 30.0,
+                "{size:?}: {rect:?}"
+            );
+        }
+        // Network access first, then the local process card with its list.
+        assert!(toggle.bottom() < local_title.top(), "{size:?}");
+        assert!(wg_start.bottom() < local_title.top(), "{size:?}");
+        if size.0 - ACTIVITY_BAR_WIDTH - 56.0 >= 700.0 {
+            // Side by side: LAN on the left, WireGuard on the right, on the same level.
+            assert!(wg_title.left() > toggle.right(), "{size:?}: {wg_title:?}");
+            assert!((wg_title.top() - toggle.top()).abs() < 30.0, "{size:?}");
+        } else {
+            assert!(toggle.bottom() < wg_title.top(), "{size:?}");
+        }
+        let picker = find(&items, &hint).rect;
+        assert!(picker.top() > local_start.bottom(), "{size:?}");
+        // A stopped mode shows its Start button, not an extra "Stopped" badge.
+        assert!(
+            find_all(&items, &stopped)
+                .iter()
+                .all(|item| item.rect.left() < ACTIVITY_BAR_WIDTH),
+            "{size:?}: redundant stopped badge"
+        );
+        for gone in [&nav, &warning, &page_desc] {
+            assert!(find_all(&items, gone).is_empty(), "{size:?}: {gone:?}");
+        }
+    }
+}
+
+#[test]
+fn process_names_start_right_after_their_checkbox() {
+    let (mut harness, _fx) = picker_harness((1280.0, 800.0));
+    harness.state_mut().vm.capture.processes = simulated_processes(40);
+    harness.run_steps(3);
+    let items = collect_items(&harness);
+    let rows: Vec<egui::Rect> = [
+        "chrome.exe",
+        "Code.exe",
+        "msedgewebview2.exe",
+        "svchost.exe",
+    ]
+    .iter()
+    .map(|name| find(&items, name).rect)
+    .collect();
+    let count = harness
+        .state()
+        .vm
+        .i18n
+        .t_with("capture-local-process-count", &[("count", 5)]);
+    let counts: Vec<egui::Rect> = find_all(&items, &count).iter().map(|i| i.rect).collect();
+    let i18n = &harness.state().vm.i18n;
+    let search = find(&items, &i18n.t("capture-local-select-hint")).rect;
+    let refresh = format!(
+        "{} {}",
+        icons::ARROWS_CLOCKWISE,
+        i18n.t("capture-local-refresh")
+    );
+    let refresh = find(&items, &refresh).rect;
+    for row in &rows {
+        // One shared left edge, just right of the caret and checkbox.
+        assert!((row.left() - rows[0].left()).abs() < 0.5, "{row:?}");
+        assert!(row.left() - search.left() < 72.0, "{row:?} vs {search:?}");
+    }
+    // The process count is right-aligned at the end of the row, after the name.
+    for count in counts {
+        assert!(count.left() >= rows[0].right() - 0.5, "{count:?}");
+        assert!(
+            (refresh.right() - count.right()).abs() < 40.0,
+            "{count:?} vs {refresh:?}"
+        );
     }
 }
 

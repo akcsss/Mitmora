@@ -1,7 +1,7 @@
 //! Virtual-scrolled flow table with method/status pill badges and a polished empty-state
 //! onboarding card when no flows have been captured yet (FR-VIEW-001, FR-VIEW-002).
 
-use egui::{CornerRadius, Frame, Margin, RichText, Sense, Ui};
+use egui::{CornerRadius, RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icons;
 use mitmora_model::FlowId;
@@ -387,17 +387,20 @@ fn show_empty_state(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
     ui.add_space(top);
     centered_column(ui, 460.0, 24.0, |ui| {
         ui.vertical_centered(|ui| {
-            Frame::new()
-                .fill(tokens.soft_tint(tokens.accent))
-                .corner_radius(CornerRadius::same(tokens.radius_lg as u8 + 4))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(icons::BROADCAST)
-                            .color(tokens.accent)
-                            .size(26.0),
-                    );
-                });
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(tokens.radius_lg as u8 + 4),
+                tokens.soft_tint(tokens.accent),
+            );
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                icons::BROADCAST,
+                egui::FontId::proportional(26.0),
+                tokens.accent,
+            );
             ui.add_space(14.0);
             ui.label(
                 RichText::new(vm.i18n.t("empty-title"))
@@ -431,14 +434,6 @@ fn show_empty_state(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
         if let Some(action) = cert_action {
             system::apply_action(&ui.ctx().clone(), vm, action);
         }
-        ui.add_space(10.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(vm.i18n.t("empty-cert-hint"))
-                    .color(tokens.text_muted)
-                    .size(12.0),
-            );
-        });
     });
 }
 

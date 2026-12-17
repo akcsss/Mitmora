@@ -15,23 +15,31 @@ use crate::views::{capture, plugins, release_notes};
 
 /// Maximum width of the page column.
 const COLUMN_WIDTH: f32 = 760.0;
+/// Maximum width of the capture page, whose network cards sit side by side.
+const CAPTURE_COLUMN_WIDTH: f32 = 980.0;
 /// Width reserved for the update button.
 const UPDATE_BUTTON_WIDTH: f32 = 160.0;
 
 /// Renders the active workspace page (no-op for pages with their own layout).
 pub(crate) fn show_workspace_page(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
-    let (id, title, description) = match vm.active_page {
-        ActivePage::Capture => ("capture", "settings-capture", "settings-capture-desc"),
-        ActivePage::Plugins => ("plugins", "settings-plugins", "settings-plugins-desc"),
+    // Each card explains itself, so the page heading carries no repeated description.
+    let (id, title) = match vm.active_page {
+        ActivePage::Capture => ("capture", "settings-capture"),
+        ActivePage::Plugins => ("plugins", "settings-plugins"),
         ActivePage::Flows | ActivePage::Settings | ActivePage::PluginTool => return,
     };
     ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.add_space(28.0);
-            centered_column(ui, COLUMN_WIDTH, 28.0, |ui| {
-                page_header(ui, &vm.i18n.t(title), &vm.i18n.t(description), tokens);
+            ui.add_space(24.0);
+            let width = if vm.active_page == ActivePage::Capture {
+                CAPTURE_COLUMN_WIDTH
+            } else {
+                COLUMN_WIDTH
+            };
+            centered_column(ui, width, 28.0, |ui| {
+                page_header(ui, &vm.i18n.t(title), "", tokens);
                 match vm.active_page {
                     ActivePage::Capture => capture::show_capture_cards(ui, vm, tokens),
                     ActivePage::Plugins => plugins::show_plugin_cards(ui, vm, tokens),

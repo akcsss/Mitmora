@@ -19,7 +19,6 @@ fn settings_system_category_cards_stack_top_down_right_of_nav() {
         let t = |key: &str| app.vm.i18n.t(key);
         let nav_proxy = t("settings-group-proxy");
         let labels = [
-            t("settings-system-desc"),
             t("system-proxy-title"),
             t("system-proxy-toggle"),
             t("system-proxy-server"),
@@ -36,6 +35,13 @@ fn settings_system_category_cards_stack_top_down_right_of_nav() {
         ];
         let foreign = t("cert-onboarding");
         let install = format!("{} {}", icons::SHIELD_CHECK, t("system-cert-install"));
+        let repeated = [
+            "settings-system-desc",
+            "system-proxy-desc",
+            "system-cert-desc",
+            "system-env-desc",
+        ]
+        .map(t);
         let lan = app.vm.lan_proxy_addresses();
         let items = render_items(app, size);
 
@@ -48,7 +54,12 @@ fn settings_system_category_cards_stack_top_down_right_of_nav() {
         }
         assert!(find_all(&items, &foreign).is_empty());
         // The install action sits right of the trust status title, never over it.
-        assert_disjoint(find(&items, &install), find(&items, &labels[7]));
+        assert_disjoint(find(&items, &install), find(&items, &labels[6]));
+        // Card headings carry no subtitle that repeats their first row, and the category page
+        // no description that repeats its cards.
+        for text in &repeated {
+            assert!(find_all(&items, text).is_empty(), "{text:?}");
+        }
         // Default loopback listener is not reachable over LAN, so no unreachable LAN address is advertised.
         assert!(lan.is_empty());
         fx.runtime.disable_system_proxy().unwrap();
@@ -112,6 +123,23 @@ fn onboarding_guide_stacks_steps_inside_window_and_finish_closes_it() {
         harness.run_steps(2);
         assert!(!harness.state().vm.show_onboarding);
         assert!(!fx.runtime.needs_onboarding());
+    }
+}
+
+#[test]
+fn lan_endpoint_matches_in_toolbar_empty_state_and_status_bar() {
+    for size in SIZES {
+        let fx = system_fixture(SystemProxySnapshot::default(), false);
+        let mode = fx.tokio.block_on(fx.runtime.set_proxy_lan(true)).unwrap();
+        let app = MitmoraApp::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
+        let address = format!("192.168.1.20:{}", mode.listen_addr.unwrap().port());
+        let toolbar = format!("{}  {address}", icons::GLOBE_SIMPLE);
+        let status = format!("{} {address}", app.vm.i18n.t("status-proxy"));
+        let items = render_items(app, size);
+        assert_inside_window(&items, size);
+        for text in [toolbar, address, status] {
+            find(&items, &text);
+        }
     }
 }
 

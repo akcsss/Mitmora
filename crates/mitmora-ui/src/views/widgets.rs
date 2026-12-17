@@ -234,40 +234,55 @@ pub(crate) fn toggle_switch(
 }
 
 /// Renders a soft rounded pill badge (HTTP methods, status codes, tags).
+///
+/// Painted at its exact text size, so it never stretches to the height of the row it sits in.
 pub(crate) fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
-    Frame::new()
-        .fill(bg)
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(text).color(fg).strong().size(11.5))
-                    .wrap_mode(egui::TextWrapMode::Extend),
-            );
-        });
+    let font = egui::FontId::proportional(11.5);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, fg);
+    let padding = vec2(7.0, 2.0);
+    let size = galley.size() + padding * 2.0;
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(5), bg);
+        painter.galley(rect.min + padding, galley, fg);
+    }
 }
 
-/// Read-only monospace value chip (truncates instead of pushing siblings off-screen).
+/// Read-only monospace value chip, truncated to the available width with the full value on
+/// hover, painted at its exact size so it never stretches to the row height.
 pub(crate) fn value_chip(ui: &mut Ui, text: &str, muted: bool, tokens: &DesignTokens) {
-    Frame::new()
-        .fill(tokens.bg_elevated)
-        .corner_radius(CornerRadius::same(tokens.radius_sm as u8))
-        .inner_margin(Margin::symmetric(9, 4))
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(text)
-                        .color(if muted {
-                            tokens.text_muted
-                        } else {
-                            tokens.text_primary
-                        })
-                        .monospace()
-                        .size(12.0),
-                )
-                .truncate(),
-            );
-        });
+    let color = if muted {
+        tokens.text_muted
+    } else {
+        tokens.text_primary
+    };
+    let padding = vec2(9.0, 4.0);
+    let max_text = (ui.available_width() - padding.x * 2.0).max(24.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        egui::FontId::monospace(12.0),
+        color,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_text);
+    let galley = ui.painter().layout_job(job);
+    let truncated = galley.elided;
+    let size = galley.size() + padding * 2.0;
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    if truncated {
+        response.on_hover_text(text);
+    }
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(tokens.radius_sm as u8),
+            tokens.bg_elevated,
+        );
+        painter.galley(rect.min + padding, galley, color);
+    }
 }
 
 /// Full-width left-aligned navigation row for settings categories.

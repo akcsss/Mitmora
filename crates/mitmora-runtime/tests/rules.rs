@@ -56,6 +56,32 @@ async fn get(proxy: std::net::SocketAddr, url: &str) -> String {
 }
 
 #[tokio::test]
+async fn changed_http_port_serves_requests_with_live_rules() {
+    use mitmora_runtime::{ModeService, OptionService};
+    let origin = echo_server().await;
+    let runtime = Runtime::build(config(RuleOptions::default())).unwrap();
+    runtime.start_mode("regular").await.unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let proxy = runtime
+        .set_proxy_port(port)
+        .await
+        .unwrap()
+        .listen_addr
+        .unwrap();
+    runtime
+        .set_option("modify_headers", vec!["/~q/X-Rule/added".into()], false)
+        .unwrap();
+    let response = get(proxy, &format!("http://127.0.0.1:{origin}/port")).await;
+    assert!(response.to_lowercase().contains("x-rule: added"));
+    runtime.stop_all_modes().await;
+}
+
+#[tokio::test]
 async fn rules_rewrite_proxied_flows() {
     let port = echo_server().await;
     let mut rules = RuleOptions::default();

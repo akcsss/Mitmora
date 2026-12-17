@@ -6,12 +6,18 @@ use egui_phosphor::regular as icons;
 
 use crate::model::{AppViewModel, ProcessGroup, ProcessTarget};
 use crate::theme::DesignTokens;
-use crate::views::widgets::subtle_button;
+use crate::views::widgets::{CONTROL_HEIGHT, subtle_button};
 
-/// Height of the application list viewport.
-const LIST_HEIGHT: f32 = 260.0;
+/// Bounds of the application list viewport, which otherwise fills the unscrolled window height
+/// below it.
+const LIST_MIN_HEIGHT: f32 = 140.0;
+const LIST_MAX_HEIGHT: f32 = 640.0;
+/// Space kept below the list for the card's bottom padding.
+const LIST_BOTTOM_GAP: f32 = 34.0;
+/// Height of one application row.
+const ROW_HEIGHT: f32 = 26.0;
 /// Indent of a process row under its application.
-const PID_INDENT: f32 = 46.0;
+const PID_INDENT: f32 = 44.0;
 
 /// What the picker asked for this frame.
 enum PickerAction {
@@ -25,10 +31,15 @@ enum PickerAction {
 }
 
 /// Draws the picker; `enabled` is false while capture runs (the selection is then fixed).
+///
+/// `bottom` is where the list should end, in the page's scrolling coordinates; it moves with the
+/// page, so the list keeps one height while the page scrolls (deriving it from the visible clip
+/// rect instead made the list grow as the page scrolled and the scroll range run away).
 pub(crate) fn show_process_picker(
     ui: &mut Ui,
     vm: &mut AppViewModel,
     enabled: bool,
+    bottom: f32,
     tokens: &DesignTokens,
 ) {
     let listing = vm.capture.listing_processes();
@@ -47,10 +58,12 @@ pub(crate) fn show_process_picker(
             .corner_radius(tokens.radius_md as u8)
             .inner_margin(Margin::symmetric(6, 6))
             .show(ui, |ui| {
+                let height = (bottom - ui.cursor().top() - LIST_BOTTOM_GAP)
+                    .clamp(LIST_MIN_HEIGHT, LIST_MAX_HEIGHT);
                 ScrollArea::vertical()
                     .id_salt("capture_process_list")
-                    .max_height(LIST_HEIGHT)
-                    .min_scrolled_height(LIST_HEIGHT)
+                    .max_height(height)
+                    .min_scrolled_height(height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if let Some(next) = process_list(ui, vm, listing, tokens) {
@@ -125,25 +138,30 @@ fn search_row(
         vm.i18n.t("capture-local-search")
     );
     let mut action = None;
-    ui.horizontal(|ui| {
-        let width = (ui.available_width() - 96.0).max(120.0);
-        let edit = ui.add(
-            TextEdit::singleline(&mut vm.capture.picker.query)
-                .margin(Margin::symmetric(8, 5))
-                .hint_text(hint)
-                .desired_width(width),
-        );
-        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            action = Some(PickerAction::AddCustom);
-        }
-        let clicked = ui
-            .add_enabled_ui(!listing, |ui| subtle_button(ui, &refresh, false, tokens))
-            .inner
-            .clicked();
-        if clicked {
-            action = Some(PickerAction::Refresh);
-        }
-    });
+    // Right to left: the Refresh button keeps its natural width, the search field takes the rest.
+    let row = vec2(ui.available_width(), CONTROL_HEIGHT);
+    ui.allocate_ui_with_layout(
+        row,
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let clicked = ui
+                .add_enabled_ui(!listing, |ui| subtle_button(ui, &refresh, false, tokens))
+                .inner
+                .clicked();
+            if clicked {
+                action = Some(PickerAction::Refresh);
+            }
+            let edit = ui.add(
+                TextEdit::singleline(&mut vm.capture.picker.query)
+                    .margin(Margin::symmetric(8, 5))
+                    .hint_text(hint)
+                    .desired_width(ui.available_width()),
+            );
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                action = Some(PickerAction::AddCustom);
+            }
+        },
+    );
     action
 }
 
@@ -197,27 +215,48 @@ fn group_rows(
     let app_checked = picker.app_selected(&group.name);
     let mut action = None;
     ui.horizontal(|ui| {
+        ui.set_min_height(ROW_HEIGHT);
+        ui.spacing_mut().item_spacing.x = 4.0;
         let caret = if group.expanded {
             icons::CARET_DOWN
         } else {
             icons::CARET_RIGHT
         };
         let expand = ui.add(
-            egui::Button::new(caret)
+            egui::Button::new(RichText::new(caret).color(tokens.text_muted))
                 .frame(false)
-                .min_size(vec2(18.0, 18.0)),
+                .min_size(vec2(18.0, ROW_HEIGHT)),
         );
         let mut checked = app_checked;
         if ui.checkbox(&mut checked, "").changed() {
             action = Some(PickerAction::App(group.clone()));
         }
-        let name =
-            ui.selectable_label(false, RichText::new(&group.name).color(tokens.text_primary));
         let count = vm.i18n.t_with(
             "capture-local-process-count",
             &[("count", group.pids.len() as i64)],
         );
-        ui.label(RichText::new(count).color(tokens.text_muted).size(12.0));
+        let count_width = 72.0;
+        // Left-aligned name filling the row up to the process count (a click expands the
+        // application, like the caret).
+        let width = (ui.available_width() - count_width).max(60.0);
+        let row =
+            egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Min);
+        let name = ui
+            .allocate_ui_with_layout(vec2(width, ROW_HEIGHT), row, |ui| {
+                ui.add(
+                    egui::Button::selectable(
+                        false,
+                        RichText::new(&group.name).color(tokens.text_primary),
+                    )
+                    .truncate()
+                    .min_size(vec2(width, ROW_HEIGHT - 2.0)),
+                )
+            })
+            .inner
+            .on_hover_text(&group.name);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(count).color(tokens.text_muted).size(12.0));
+        });
         if expand.clicked() || name.clicked() {
             action = Some(PickerAction::Expand(group.name.clone()));
         }

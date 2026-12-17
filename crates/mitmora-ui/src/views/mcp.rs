@@ -4,7 +4,7 @@
 use egui::{CornerRadius, Frame, Margin, RichText, ScrollArea, TextEdit, Ui};
 use egui_phosphor::regular as icons;
 
-use crate::model::AppViewModel;
+use crate::model::{AppViewModel, SettingsCategory};
 use crate::theme::DesignTokens;
 use crate::views::widgets::{
     banner, card_header, primary_button, row_divider, section_card, status_dot, subtle_button,
@@ -45,8 +45,10 @@ pub(crate) fn show_mcp_cards(ui: &mut Ui, vm: &mut AppViewModel, tokens: &Design
 fn show_status_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
     let running = vm.mcp_status.running;
     section_card(ui, tokens, |ui| {
-        card_header(ui, &vm.i18n.t("mcp-title"), None, tokens);
-        ui.add_space(4.0);
+        // The MCP category page is already titled "MCP server"; only the combined view needs it.
+        if vm.settings_category != SettingsCategory::Mcp {
+            card_header(ui, &vm.i18n.t("mcp-title"), None, tokens);
+        }
         let clicked = two_col_row(
             ui,
             130.0,

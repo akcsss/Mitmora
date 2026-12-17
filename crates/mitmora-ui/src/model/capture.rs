@@ -10,7 +10,10 @@ use std::fmt;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
-use mitmora_runtime::{CaptureProcess, ModeService, ModeState, ModeStatus, Runtime, ServiceError};
+use mitmora_runtime::{
+    CaptureProcess, ModeService, ModeState, ModeStatus, OptionService, Runtime, ServiceError,
+    SystemService,
+};
 use qrcode::{Color, QrCode};
 use tokio::sync::oneshot;
 
@@ -18,6 +21,17 @@ use crate::model::process_picker::ProcessPicker;
 use crate::model::state::AppViewModel;
 use crate::model::system::SystemNotice;
 use crate::model::toast::ToastLevel;
+
+#[derive(Clone, Copy)]
+enum ListenerChange {
+    Lan(bool),
+    Port(u16),
+}
+
+struct ListenerTask {
+    change: ListenerChange,
+    rx: oneshot::Receiver<Result<ModeStatus, ServiceError>>,
+}
 
 /// Default WireGuard listen port (same as mitmproxy).
 pub const DEFAULT_WIREGUARD_PORT: u16 = 51820;
@@ -125,6 +139,7 @@ pub struct CaptureState {
     pub local_notice: Option<SystemNotice>,
     config: Option<ClientConfig>,
     task: Option<ModeTask>,
+    listener_task: Option<ListenerTask>,
     processes_listed: bool,
     process_task: Option<oneshot::Receiver<Vec<CaptureProcess>>>,
 }
@@ -156,6 +171,7 @@ impl CaptureState {
             local_notice: None,
             config: None,
             task: None,
+            listener_task: None,
             processes_listed: false,
             process_task: None,
         }
@@ -163,7 +179,12 @@ impl CaptureState {
 
     /// Whether a start/stop or process listing request is still running.
     pub fn pending(&self) -> bool {
-        self.task.is_some() || self.process_task.is_some()
+        self.task.is_some() || self.process_task.is_some() || self.lan_pending()
+    }
+
+    /// Whether the HTTP listener is changing address.
+    pub fn lan_pending(&self) -> bool {
+        self.listener_task.is_some()
     }
 
     /// The kind and direction (`true` = stopping) of the running start/stop request.
@@ -263,6 +284,37 @@ impl AppViewModel {
         }
     }
 
+    /// Changes the HTTP listener without stopping other capture modes.
+    pub fn set_proxy_lan(&mut self, enabled: bool) {
+        self.change_listener(ListenerChange::Lan(enabled));
+    }
+
+    /// Changes the live HTTP port without blocking the UI.
+    pub fn set_proxy_port(&mut self, port: u16) {
+        self.change_listener(ListenerChange::Port(port));
+    }
+
+    fn change_listener(&mut self, change: ListenerChange) {
+        if self.capture.lan_pending() {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.toasts
+                .push(ToastLevel::Error, self.i18n.t("system-chain-no-runtime"));
+            return;
+        };
+        let (tx, rx) = oneshot::channel();
+        let runtime = Arc::clone(self.runtime());
+        handle.spawn(async move {
+            let result = match change {
+                ListenerChange::Port(port) => runtime.set_proxy_port(port).await,
+                ListenerChange::Lan(enabled) => runtime.set_proxy_lan(enabled).await,
+            };
+            let _ = tx.send(result);
+        });
+        self.capture.listener_task = Some(ListenerTask { change, rx });
+    }
+
     fn spawn_mode_task(&mut self, kind: CaptureKind, stopping: bool, spec: String) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             self.report_capture(kind, true, self.i18n.t("system-chain-no-runtime"));
@@ -309,6 +361,35 @@ impl AppViewModel {
     /// running WireGuard mode. Returns `true` if state changed.
     pub fn poll_capture_tasks(&mut self) -> bool {
         let mut changed = self.poll_process_task();
+        if let Some(task) = self.capture.listener_task.as_mut() {
+            let change = task.change;
+            let result = match task.rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(oneshot::error::TryRecvError::Empty) => None,
+                Err(oneshot::error::TryRecvError::Closed) => Some(Err(ServiceError::new(
+                    "mode_task_cancelled",
+                    "HTTP proxy task ended without a result",
+                ))),
+            };
+            if let Some(result) = result {
+                self.capture.listener_task = None;
+                self.modes = self.runtime().modes();
+                self.refresh_system_state();
+                self.options = self.runtime().list_options();
+                if matches!(change, ListenerChange::Port(_)) && result.is_ok() {
+                    self.option_edits.remove("listen_port");
+                }
+                if let Err(err) = result {
+                    self.toasts.push(ToastLevel::Error, err.message);
+                } else if let Some(error) = self.runtime().settings_save_error() {
+                    self.toasts.push(
+                        ToastLevel::Error,
+                        format!("{} · {error}", self.i18n.t("settings-applied-unsaved")),
+                    );
+                }
+                changed = true;
+            }
+        }
         if let Some(task) = self.capture.task.as_mut() {
             let outcome = match task.rx.try_recv() {
                 Err(oneshot::error::TryRecvError::Empty) => None,
@@ -394,7 +475,14 @@ impl AppViewModel {
         } else {
             ToastLevel::Info
         };
-        self.toasts.push(level, message.clone());
+        // The live endpoint and Start/Stop control already confirm success here.
+        // Keep the QR dialog clear, but still report completion on other pages.
+        if error
+            || kind != CaptureKind::WireGuard
+            || self.active_page != crate::model::ActivePage::Capture
+        {
+            self.toasts.push(level, message.clone());
+        }
         *self.notice_slot(kind) = Some(SystemNotice {
             error,
             neutral: false,

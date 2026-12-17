@@ -119,6 +119,8 @@ fn plugin_row(
         30.0,
         Layout::right_to_left(Align::Min),
         |ui| {
+            // Text-only rows: keep them as tall as their text, not a full control height.
+            ui.spacing_mut().interact_size.y = 20.0;
             let chevron = if expanded {
                 icons::CARET_DOWN
             } else {

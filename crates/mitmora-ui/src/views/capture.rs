@@ -1,11 +1,11 @@
-//! Settings → Capture modes: WireGuard (bind address, port, start/stop, client QR) and
-//! Windows local process capture (process picker, start/stop) — FR-MODE-007/008/009.
+//! Capture page: HTTP proxy LAN access, WireGuard (bind address, port, start/stop, client QR)
+//! and Windows local process capture (process picker, start/stop) — FR-MODE-007/008/009.
 //!
 //! Drawing only records a [`CaptureAction`]; [`apply_action`] runs it once drawing is done.
-//! The client configuration (with its private key) is shown as a QR code and offered for
-//! copying, never rendered as text.
+//! The client configuration (with its private key) is never rendered as text: it is offered
+//! for copying and as a QR code that only appears in a dialog the user opens on purpose.
 
-use egui::{Color32, Margin, RichText, Sense, TextEdit, Ui, vec2};
+use egui::{Color32, CornerRadius, Frame, Id, Margin, RichText, Sense, Stroke, TextEdit, Ui, vec2};
 use egui_phosphor::regular as icons;
 use mitmora_runtime::{ModeState, ModeStatus};
 
@@ -13,14 +13,16 @@ use crate::model::{AppViewModel, CaptureKind, QrMatrix, WireGuardBind};
 use crate::theme::DesignTokens;
 use crate::views::dropdown::drop_down;
 use crate::views::process_picker::show_process_picker;
-use crate::views::system::badge;
+use crate::views::system::{SystemAction, badge, copy_row};
 use crate::views::widgets::{
-    banner, card_header, primary_button, row_divider, section_card, status_dot, subtle_button,
-    title_block, two_col_row,
+    banner, primary_button, row_divider, section_card, status_dot, subtle_button, toggle_switch,
+    two_col_row,
 };
 
-/// Side length of the drawn QR code, quiet zone included.
-const QR_SIDE: f32 = 196.0;
+/// Largest side length of the drawn QR code, quiet zone included.
+const QR_SIDE: f32 = 232.0;
+/// Smallest QR side that still scans reliably from a phone held to the screen.
+const QR_MIN_SIDE: f32 = 150.0;
 /// Quiet-zone width in modules required around a QR code for reliable scanning.
 const QR_QUIET_MODULES: usize = 4;
 // Scanners need dark-on-light modules regardless of the active theme, so the QR code is
@@ -37,6 +39,13 @@ pub(crate) enum CaptureAction {
     Bind(WireGuardBind),
     /// Copy the WireGuard client configuration.
     CopyConfig,
+    /// Open (`true`) or close the client QR code dialog.
+    ShowQr(bool),
+}
+
+/// Temp-memory flag: the client QR code dialog is open.
+fn qr_open_id() -> Id {
+    Id::new("capture_wg_qr_open")
 }
 
 /// Runs a recorded [`CaptureAction`].
@@ -50,17 +59,158 @@ pub(crate) fn apply_action(ctx: &egui::Context, vm: &mut AppViewModel, action: C
                 vm.notify(vm.i18n.t("mcp-copied"));
             }
         }
+        CaptureAction::ShowQr(open) => ctx.data_mut(|d| d.insert_temp(qr_open_id(), open)),
     }
 }
 
-/// Renders the WireGuard and local capture cards into the page column.
+/// Widths of the WireGuard listen address drop-down and port field.
+const BIND_WIDTH: f32 = 150.0;
+const PORT_WIDTH: f32 = 64.0;
+/// Content width from which the LAN and WireGuard cards sit side by side.
+const PAIR_MIN_WIDTH: f32 = 700.0;
+
+/// Renders the network access cards (HTTP proxy LAN access, WireGuard) above the full-width
+/// local process card, whose process list fills the remaining window height.
 pub(crate) fn show_capture_cards(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
-    let wireguard = section_card(ui, tokens, |ui| wireguard_card(ui, vm, tokens));
+    let list_bottom = unscrolled_viewport_bottom(ui);
+    let wg = if ui.available_width() >= PAIR_MIN_WIDTH {
+        paired_cards(
+            ui,
+            vm,
+            tokens,
+            |ui, vm| lan_card(ui, vm, tokens),
+            |ui, vm| wireguard_card(ui, vm, tokens),
+        )
+    } else {
+        section_card(ui, tokens, |ui| lan_card(ui, vm, tokens));
+        ui.add_space(tokens.spacing_md);
+        section_card(ui, tokens, |ui| wireguard_card(ui, vm, tokens))
+    };
     ui.add_space(tokens.spacing_md);
-    let local = section_card(ui, tokens, |ui| local_card(ui, vm, tokens));
-    ui.add_space(tokens.spacing_md);
-    if let Some(action) = wireguard.or(local) {
-        apply_action(&ui.ctx().clone(), vm, action);
+    let local = section_card(ui, tokens, |ui| local_card(ui, vm, tokens, list_bottom));
+    let dialog = qr_dialog(ui.ctx(), vm, tokens);
+    if let Some(action) = wg.or(local).or(dialog) {
+        apply_action(ui.ctx(), vm, action);
+    }
+}
+
+/// Where the bottom of the page viewport is, in the page's own (scrolling) coordinates, as if
+/// the page were not scrolled. The process list sizes itself to end there, so its height stays
+/// the same while the page scrolls instead of growing with every scrolled point.
+fn unscrolled_viewport_bottom(ui: &mut Ui) -> f32 {
+    let top = ui.max_rect().top();
+    let viewport = ui.clip_rect();
+    // Scrolling only moves the page up, so the largest gap ever seen between the viewport top
+    // and the page top is the unscrolled one (the page is unscrolled on its first frame).
+    let id = ui.id().with("capture_page_top_gap");
+    let gap = ui
+        .data(|d| d.get_temp::<f32>(id))
+        .unwrap_or(f32::MIN)
+        .max(top - viewport.top());
+    ui.data_mut(|d| d.insert_temp(id, gap));
+    top - gap + viewport.height()
+}
+
+/// Two cards side by side, stretched to the same height (the taller one's last frame height,
+/// unless they differ so much that stretching would only add empty space).
+fn paired_cards<R>(
+    ui: &mut Ui,
+    vm: &mut AppViewModel,
+    tokens: &DesignTokens,
+    left: impl FnOnce(&mut Ui, &mut AppViewModel),
+    right: impl FnOnce(&mut Ui, &mut AppViewModel) -> R,
+) -> R {
+    let id = ui.id().with("capture_pair_height");
+    let target: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let ((left_h, right_h), out) = ui.columns(2, |columns| {
+        let [a, b] = columns else {
+            unreachable!("two columns requested")
+        };
+        let left_h = section_card(a, tokens, |ui| {
+            left(ui, vm);
+            stretch_to(ui, target)
+        });
+        let (out, right_h) = section_card(b, tokens, |ui| {
+            let out = right(ui, vm);
+            (out, stretch_to(ui, target))
+        });
+        ((left_h, right_h), out)
+    });
+    let next = if (left_h - right_h).abs() <= 96.0 {
+        left_h.max(right_h)
+    } else {
+        0.0
+    };
+    if (next - target).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, next));
+        ui.ctx().request_repaint();
+    }
+    out
+}
+
+/// Returns the natural content height of `ui`, then grows it to `target`.
+fn stretch_to(ui: &mut Ui, target: f32) -> f32 {
+    let content = ui.min_rect();
+    if target > content.height() {
+        let bottom = content.top() + target;
+        ui.expand_to_include_rect(egui::Rect::from_x_y_ranges(
+            content.x_range(),
+            bottom..=bottom,
+        ));
+    }
+    content.height()
+}
+
+/// "Allow LAN connections" switch with the address phones should use as their Wi-Fi proxy.
+fn lan_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
+    let listener = vm.running_proxy_addr();
+    let mut enabled = listener.is_some_and(|addr| !addr.ip().is_loopback());
+    let address = vm.primary_proxy_addr();
+    // Open to the LAN but no LAN address known: the fallback loopback address is useless to a
+    // phone, so ask for a network connection instead of offering it.
+    let unreachable = enabled
+        && address
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|addr| addr.ip().is_loopback());
+    let title = vm.i18n.t("capture-allow-lan");
+    let desc = vm.i18n.t(match (enabled, unreachable) {
+        (true, true) => "capture-lan-no-address",
+        (true, false) => "capture-lan-on-desc",
+        (false, _) => "capture-lan-off-desc",
+    });
+    let changed = two_col_row(
+        ui,
+        52.0,
+        |ui| card_title(ui, &title, &desc, tokens),
+        |ui| {
+            if vm.capture.lan_pending() {
+                ui.spinner();
+            }
+            ui.add_enabled_ui(listener.is_some() && !vm.capture.lan_pending(), |ui| {
+                toggle_switch(ui, &mut enabled, &title, tokens).changed()
+            })
+            .inner
+        },
+    );
+    row_divider(ui, tokens);
+    let label = vm.i18n.t("empty-proxy-addr");
+    let copy = if unreachable {
+        field_value(ui, &label, tokens, |ui| {
+            let text = RichText::new(vm.i18n.t("capture-no-lan-address"))
+                .color(tokens.warning_fg)
+                .size(13.0);
+            ui.add(egui::Label::new(text).truncate());
+        });
+        None
+    } else {
+        copy_row(ui, vm, &label, &address, tokens)
+    };
+    if changed {
+        vm.set_proxy_lan(enabled);
+    }
+    if let Some(SystemAction::Copy(text)) = copy {
+        ui.ctx().copy_text(text);
+        vm.notify(vm.i18n.t("mcp-copied"));
     }
 }
 
@@ -69,32 +219,57 @@ fn wireguard_card(
     vm: &mut AppViewModel,
     tokens: &DesignTokens,
 ) -> Option<CaptureAction> {
-    let mut action = None;
-    card_header(
+    let mut action = header_row(
         ui,
+        vm,
+        CaptureKind::WireGuard,
         &vm.i18n.t("capture-wg-title"),
-        Some(&vm.i18n.t("capture-wg-desc")),
+        &vm.i18n.t("capture-wg-desc"),
         tokens,
     );
-    ui.add_space(4.0);
-    let editable = !vm.capture_running(CaptureKind::WireGuard) && vm.capture.busy().is_none();
+    row_divider(ui, tokens);
+    let running = vm.capture_running(CaptureKind::WireGuard);
     let bind = vm.wireguard_bind();
-    ui.add_enabled_ui(editable, |ui| {
-        action = bind_row(ui, vm, bind, tokens);
-        row_divider(ui, tokens);
-        two_col_row(
-            ui,
-            120.0,
-            |ui| title_block(ui, &vm.i18n.t("capture-wg-port"), None, "", tokens),
-            |ui| {
-                ui.add(
-                    TextEdit::singleline(&mut vm.capture.wg_port)
-                        .margin(Margin::symmetric(8, 5))
-                        .desired_width(90.0),
-                );
-            },
-        );
-    });
+    // While running, the bound endpoint replaces the (then fixed) address and port fields.
+    match vm.capture_mode(CaptureKind::WireGuard).filter(|_| running) {
+        Some(mode) => action = endpoint_row(ui, vm, mode, tokens).or(action),
+        None => {
+            let editable = vm.capture.busy().is_none();
+            ui.add_enabled_ui(editable, |ui| {
+                // Address and port share one line when they fit, else take one line each.
+                let port_label = vm.i18n.t("capture-wg-port");
+                let text_width = |text: &str| {
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    ui.painter()
+                        .layout_no_wrap(text.to_owned(), font, tokens.text_muted)
+                        .size()
+                        .x
+                };
+                let needed = text_width(&vm.i18n.t("capture-wg-bind"))
+                    + text_width(&port_label)
+                    + BIND_WIDTH
+                    + PORT_WIDTH
+                    + 60.0;
+                let one_line = ui.available_width() >= needed;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if let Some(bind_action) = bind_picker(ui, vm, bind, tokens) {
+                        action = Some(bind_action);
+                    }
+                    if one_line {
+                        ui.add_space(tokens.spacing_sm);
+                        port_field(ui, &port_label, &mut vm.capture.wg_port, tokens);
+                    }
+                });
+                if !one_line {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        port_field(ui, &port_label, &mut vm.capture.wg_port, tokens);
+                    });
+                }
+            });
+        }
+    }
     if bind == Some(WireGuardBind::AllInterfaces) {
         ui.add_space(tokens.spacing_sm);
         banner(ui, tokens.warning_bg, tokens, |ui| {
@@ -102,17 +277,22 @@ fn wireguard_card(
             ui.label(RichText::new(text).color(tokens.warning_fg).size(12.5));
         });
     }
-    row_divider(ui, tokens);
-    action = status_row(ui, vm, CaptureKind::WireGuard, tokens).or(action);
-    if vm.capture_running(CaptureKind::WireGuard) {
-        row_divider(ui, tokens);
-        action = client_config_row(ui, vm, tokens).or(action);
-    }
     notice(ui, vm, CaptureKind::WireGuard, tokens);
     action
 }
 
-fn bind_row(
+/// "Port [field]" for the WireGuard listen port.
+fn port_field(ui: &mut Ui, label: &str, port: &mut String, tokens: &DesignTokens) {
+    ui.label(RichText::new(label).color(tokens.text_muted));
+    ui.add(
+        TextEdit::singleline(port)
+            .margin(Margin::symmetric(8, 5))
+            .desired_width(PORT_WIDTH),
+    );
+}
+
+/// "Listen address [drop-down]" for the WireGuard bind, laid out inline.
+fn bind_picker(
     ui: &mut Ui,
     vm: &AppViewModel,
     bind: Option<WireGuardBind>,
@@ -124,58 +304,50 @@ fn bind_row(
         WireGuardBind::AllInterfaces => all.clone(),
     };
     let mut chosen = bind;
-    two_col_row(
-        ui,
-        200.0,
-        |ui| title_block(ui, &vm.i18n.t("capture-wg-bind"), None, "", tokens),
-        |ui| {
-            let selected = bind.map_or_else(|| vm.i18n.t("capture-wg-no-bind"), label);
-            drop_down(ui, "capture_wg_bind", selected, 170.0, |ui| {
-                let choices = vm
-                    .system
-                    .lan_addresses
-                    .iter()
-                    .map(|ip| WireGuardBind::Lan(*ip));
-                for choice in choices.chain([WireGuardBind::AllInterfaces]) {
-                    if ui
-                        .selectable_value(&mut chosen, Some(choice), label(choice))
-                        .clicked()
-                    {
-                        ui.close();
-                    }
-                }
-            });
-        },
-    );
+    ui.label(RichText::new(vm.i18n.t("capture-wg-bind")).color(tokens.text_muted));
+    let selected = bind.map_or_else(|| vm.i18n.t("capture-wg-no-bind"), label);
+    drop_down(ui, "capture_wg_bind", selected, BIND_WIDTH, |ui| {
+        let choices = vm
+            .system
+            .lan_addresses
+            .iter()
+            .map(|ip| WireGuardBind::Lan(*ip));
+        for choice in choices.chain([WireGuardBind::AllInterfaces]) {
+            if ui
+                .selectable_value(&mut chosen, Some(choice), label(choice))
+                .clicked()
+            {
+                ui.close();
+            }
+        }
+    });
     chosen
         .filter(|choice| Some(*choice) != bind)
         .map(CaptureAction::Bind)
 }
 
-/// "● address · [state] [Start/Stop]" row shared by both cards.
-fn status_row(
+/// Card heading (title and a one-line note) with the mode's Start/Stop button on the right.
+/// A state badge appears only while the mode is starting, stopping or failed: the Start button
+/// already says "stopped", and the Stop button with the live address says "running".
+fn header_row(
     ui: &mut Ui,
     vm: &AppViewModel,
     kind: CaptureKind,
+    title: &str,
+    desc: &str,
     tokens: &DesignTokens,
 ) -> Option<CaptureAction> {
     let mode = vm.capture_mode(kind);
     let busy = vm.capture.busy();
-    let (state, color) = state_badge(vm, mode, busy.filter(|(k, _)| *k == kind), tokens);
+    let own_busy = busy.filter(|(k, _)| *k == kind);
+    let state = state_badge(vm, mode, own_busy, tokens);
     let running = mode.is_some_and(|m| m.state == ModeState::Running);
-    let address = mode.filter(|_| running).map(|m| endpoint_text(vm, m));
+    let stopped = own_busy.is_none() && mode.is_none_or(|m| m.state == ModeState::Stopped);
+    let settled = stopped || own_busy.is_none() && running;
     let clicked = two_col_row(
         ui,
-        220.0,
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                status_dot(ui, color);
-                let text = address.unwrap_or_else(|| vm.i18n.t("mode-stopped"));
-                let text = RichText::new(text).monospace().color(tokens.text_primary);
-                ui.add(egui::Label::new(text).selectable(true));
-            });
-        },
+        if settled { 80.0 } else { 180.0 },
+        |ui| card_title(ui, title, desc, tokens),
         |ui| {
             let clicked = ui
                 .add_enabled_ui(busy.is_none(), |ui| {
@@ -188,11 +360,27 @@ fn status_row(
                 })
                 .inner
                 .clicked();
-            badge(ui, &(state, color), tokens);
+            if !settled {
+                badge(ui, &state, tokens);
+            }
             clicked
         },
     );
     clicked.then_some(CaptureAction::Toggle(kind))
+}
+
+/// Card title (slightly larger than a row title) with a muted note below.
+fn card_title(ui: &mut Ui, title: &str, desc: &str, tokens: &DesignTokens) {
+    ui.label(
+        RichText::new(title)
+            .size(tokens.font_body + 1.0)
+            .strong()
+            .color(tokens.text_primary),
+    );
+    if !desc.is_empty() {
+        ui.add_space(2.0);
+        ui.label(RichText::new(desc).size(12.5).color(tokens.text_muted));
+    }
 }
 
 fn state_badge(
@@ -226,42 +414,126 @@ fn endpoint_text(vm: &AppViewModel, mode: &ModeStatus) -> String {
     }
 }
 
-fn client_config_row(
+/// Muted field label with a value below it, the layout of the LAN card's address row.
+fn field_value(ui: &mut Ui, label: &str, tokens: &DesignTokens, value: impl FnOnce(&mut Ui)) {
+    ui.label(RichText::new(label).color(tokens.text_muted).size(12.0));
+    ui.add_space(2.0);
+    value(ui);
+}
+
+/// The live WireGuard endpoint (green dot: running) with the button that opens the client QR
+/// code, lined up with the proxy address row of the LAN card beside it.
+fn endpoint_row(
     ui: &mut Ui,
+    vm: &AppViewModel,
+    mode: &ModeStatus,
+    tokens: &DesignTokens,
+) -> Option<CaptureAction> {
+    let show = format!("{} {}", icons::QR_CODE, vm.i18n.t("capture-wg-show-qr"));
+    let has_config = vm.capture.client_qr().is_some();
+    two_col_row(
+        ui,
+        130.0,
+        |ui| {
+            field_value(ui, &vm.i18n.t("capture-wg-endpoint"), tokens, |ui| {
+                // As tall as the text alone (not a full control row), like the LAN address.
+                let font = egui::FontId::monospace(13.0);
+                let size = vec2(ui.available_width(), ui.fonts_mut(|f| f.row_height(&font)));
+                let row = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(size, row, |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    status_dot(ui, tokens.status_2xx);
+                    let text = RichText::new(endpoint_text(vm, mode))
+                        .monospace()
+                        .size(13.0)
+                        .color(tokens.text_primary);
+                    ui.add(egui::Label::new(text).truncate().selectable(true));
+                });
+            });
+        },
+        |ui| {
+            let button = ui
+                .add_enabled_ui(has_config, |ui| primary_button(ui, &show, tokens))
+                .inner
+                .on_disabled_hover_text(vm.i18n.t("capture-wg-no-config"));
+            button.clicked().then_some(CaptureAction::ShowQr(true))
+        },
+    )
+}
+
+/// The client QR code dialog, open only on request while WireGuard runs. It carries the
+/// private-key warning and a copy button; Esc, a click outside or Close dismisses it.
+fn qr_dialog(
+    ctx: &egui::Context,
     vm: &AppViewModel,
     tokens: &DesignTokens,
 ) -> Option<CaptureAction> {
-    let Some(qr) = vm.capture.client_qr() else {
-        ui.label(RichText::new(vm.i18n.t("capture-wg-no-config")).color(tokens.text_muted));
+    let open = ctx.data(|d| d.get_temp::<bool>(qr_open_id()).unwrap_or(false));
+    if !open {
         return None;
+    }
+    let qr = vm
+        .capture
+        .client_qr()
+        .filter(|_| vm.capture_running(CaptureKind::WireGuard));
+    let Some(qr) = qr else {
+        // WireGuard stopped (or lost its config): the next start opens no stale dialog.
+        return Some(CaptureAction::ShowQr(false));
     };
-    ui.add_space(tokens.spacing_sm);
+    let screen = ctx.content_rect();
+    let side = QR_SIDE
+        .min(screen.width() - 96.0)
+        .min(screen.height() - 220.0)
+        .max(QR_MIN_SIDE);
+    let padding = tokens.spacing_lg as i8;
+    let frame = Frame::new()
+        .fill(tokens.bg_surface)
+        .stroke(Stroke::new(1.0_f32, tokens.border))
+        .corner_radius(CornerRadius::same(tokens.radius_lg as u8 + 2))
+        .inner_margin(Margin::same(padding));
     let mut action = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = tokens.spacing_lg;
-        paint_qr(ui, qr);
-        ui.vertical(|ui| {
-            ui.add_space(tokens.spacing_md);
-            title_block(
-                ui,
-                &vm.i18n.t("capture-wg-scan"),
-                None,
-                &vm.i18n.t("capture-wg-secret"),
-                tokens,
+    let response = egui::Modal::new(Id::new("capture_wg_qr_dialog"))
+        .frame(frame)
+        .backdrop_color(tokens.shadow(110))
+        .show(ctx, |ui| {
+            ui.set_width(side);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(
+                RichText::new(vm.i18n.t("capture-wg-scan"))
+                    .size(tokens.font_body + 2.0)
+                    .strong()
+                    .color(tokens.text_primary),
             );
             ui.add_space(tokens.spacing_md);
-            let label = format!("{} {}", icons::COPY, vm.i18n.t("capture-wg-copy"));
-            if subtle_button(ui, &label, false, tokens).clicked() {
-                action = Some(CaptureAction::CopyConfig);
-            }
+            paint_qr(ui, qr, side);
+            ui.add_space(tokens.spacing_md);
+            let secret = format!("{} {}", icons::LOCK_SIMPLE, vm.i18n.t("capture-wg-secret"));
+            ui.add(
+                egui::Label::new(RichText::new(secret).color(tokens.warning_fg).size(12.5)).wrap(),
+            );
+            ui.add_space(tokens.spacing_md);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let copy = format!("{} {}", icons::COPY, vm.i18n.t("capture-wg-copy"));
+                if subtle_button(ui, &copy, false, tokens).clicked() {
+                    action = Some(CaptureAction::CopyConfig);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if subtle_button(ui, &vm.i18n.t("toast-close"), false, tokens).clicked() {
+                        action = Some(CaptureAction::ShowQr(false));
+                    }
+                });
+            });
         });
-    });
+    if action.is_none() && response.should_close() {
+        action = Some(CaptureAction::ShowQr(false));
+    }
     action
 }
 
-/// Paints `qr` as a fixed-size square with a white quiet zone.
-fn paint_qr(ui: &mut Ui, qr: &QrMatrix) {
-    let (rect, _) = ui.allocate_exact_size(vec2(QR_SIDE, QR_SIDE), Sense::hover());
+/// Paints `qr` as a `side`-point square with a white quiet zone.
+fn paint_qr(ui: &mut Ui, qr: &QrMatrix, side: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
     if !ui.is_rect_visible(rect) || qr.width == 0 {
         return;
     }
@@ -281,38 +553,37 @@ fn paint_qr(ui: &mut Ui, qr: &QrMatrix) {
     }
 }
 
-fn local_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) -> Option<CaptureAction> {
-    card_header(
-        ui,
-        &vm.i18n.t("capture-local-title"),
-        Some(&vm.i18n.t("capture-local-desc")),
-        tokens,
-    );
-    ui.add_space(4.0);
+/// The local process card; its process list ends at `list_bottom` (see
+/// [`unscrolled_viewport_bottom`]).
+fn local_card(
+    ui: &mut Ui,
+    vm: &mut AppViewModel,
+    tokens: &DesignTokens,
+    list_bottom: f32,
+) -> Option<CaptureAction> {
+    let title = vm.i18n.t("capture-local-title");
     if !vm.capture.local_available {
         let state = (vm.i18n.t("capture-local-unavailable"), tokens.text_muted);
         two_col_row(
             ui,
             160.0,
-            |ui| title_block(ui, &vm.i18n.t("capture-local-target"), None, "", tokens),
+            |ui| card_title(ui, &title, &vm.i18n.t("capture-local-desc"), tokens),
             |ui| badge(ui, &state, tokens),
         );
         return None;
     }
     let editable = !vm.capture_running(CaptureKind::Local) && vm.capture.busy().is_none();
-    title_block(
+    let action = header_row(
         ui,
-        &vm.i18n.t("capture-local-target"),
-        None,
+        vm,
+        CaptureKind::Local,
+        &title,
         &vm.i18n.t("capture-local-elevation"),
         tokens,
     );
-    ui.add_space(tokens.spacing_sm);
-    show_process_picker(ui, vm, editable, tokens);
-    ui.add_space(tokens.spacing_sm);
-    row_divider(ui, tokens);
-    let action = status_row(ui, vm, CaptureKind::Local, tokens);
     notice(ui, vm, CaptureKind::Local, tokens);
+    row_divider(ui, tokens);
+    show_process_picker(ui, vm, editable, list_bottom, tokens);
     action
 }
 

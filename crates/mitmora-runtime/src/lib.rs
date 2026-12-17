@@ -283,9 +283,6 @@ pub struct Runtime {
     options_state: Mutex<Options>,
     modes: Mutex<ModeTracker>,
     mode_changes: tokio::sync::Mutex<()>,
-    /// Set while the primary proxy mode is being replaced on the same address, so the system
-    /// proxy is not released in between.
-    swapping_primary_mode: std::sync::atomic::AtomicBool,
     /// Bus events dropped before plugin listeners received them.
     lost_plugin_events: std::sync::atomic::AtomicU64,
     ca_pem: String,
@@ -450,7 +447,6 @@ impl Runtime {
             options_state,
             modes: Mutex::new(initial_modes),
             mode_changes: tokio::sync::Mutex::new(()),
-            swapping_primary_mode: std::sync::atomic::AtomicBool::new(false),
             lost_plugin_events: std::sync::atomic::AtomicU64::new(0),
             ca_pem,
             ca_der,
@@ -485,60 +481,6 @@ impl Runtime {
                 .filter(|_| proxy && mode.state == ModeState::Running)?;
             Some((mode, addr))
         })
-    }
-
-    /// Forwards the proxy clients already use to `upstream_url` (e.g. an existing Clash/VPN
-    /// proxy detected before Mitmora enabled the system proxy, FR-MODE-004).
-    ///
-    /// The running regular (or upstream) mode is replaced by an upstream mode on the same
-    /// address, so the system proxy keeps pointing at Mitmora; if the new mode cannot start,
-    /// the previous one is restored.
-    pub async fn start_chained_upstream(
-        &self,
-        upstream_url: &str,
-    ) -> Result<ModeStatus, ServiceError> {
-        let Some((current, addr)) = self.primary_proxy_mode() else {
-            return ModeService::start_mode(self, &format!("upstream:{upstream_url}")).await;
-        };
-        let listen = format!("@{}:{}", addr.ip(), addr.port());
-        let spec = format!("upstream:{upstream_url}{listen}");
-        ModeSpec::parse(&spec).map_err(|err| ServiceError::new("invalid_mode", err.to_string()))?;
-        struct SwapGuard<'a>(&'a std::sync::atomic::AtomicBool);
-        impl Drop for SwapGuard<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        self.swapping_primary_mode
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let _swap_guard = SwapGuard(&self.swapping_primary_mode);
-        let result = self.swap_primary_mode(&current, &spec, &listen).await;
-        drop(_swap_guard);
-        self.release_system_proxy_without_listener();
-        result
-    }
-
-    async fn swap_primary_mode(
-        &self,
-        current: &ModeStatus,
-        spec: &str,
-        listen: &str,
-    ) -> Result<ModeStatus, ServiceError> {
-        ModeService::stop_mode(self, &current.spec).await?;
-        let error = match ModeService::start_mode(self, spec).await {
-            Ok(status) => return Ok(status),
-            Err(error) => error,
-        };
-        // Restore the previous mode on the very address the system proxy points at.
-        let previous = current
-            .spec
-            .rsplit_once('@')
-            .map_or(&*current.spec, |(head, _)| head);
-        let previous = format!("{previous}{listen}");
-        if let Err(restore) = ModeService::start_mode(self, &previous).await {
-            tracing::warn!(%restore, spec = %previous, "cannot restore the proxy mode");
-        }
-        Err(error)
     }
 
     /// A lease that ends when the plugin, its dependency or its host generation stops.

@@ -78,17 +78,6 @@ pub(crate) fn matches_search(vm: &AppViewModel, query: &str) -> bool {
             .any(|key| vm.i18n.t(key).to_lowercase().contains(query))
 }
 
-/// Localized badge text and color for the system proxy state.
-pub(crate) fn proxy_badge(vm: &AppViewModel, tokens: &DesignTokens) -> (String, Color32) {
-    let proxy = &vm.system.proxy;
-    let (key, color) = match (proxy.supported, vm.system.proxy_active()) {
-        (false, _) => ("system-unsupported", tokens.text_muted),
-        (true, true) => ("system-proxy-enabled", tokens.status_2xx),
-        (true, false) => ("system-proxy-disabled", tokens.text_muted),
-    };
-    (vm.i18n.t(key), color)
-}
-
 /// Localized badge text and color for the CA trust state.
 pub(crate) fn cert_badge(vm: &AppViewModel, tokens: &DesignTokens) -> (String, Color32) {
     let (key, color) = match vm.system.cert_trust {
@@ -218,28 +207,19 @@ pub(crate) fn show_system_cards(
 fn proxy_card(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<SystemAction> {
     let t = |key: &str| vm.i18n.t(key);
     let mut action = None;
-    card_header(
-        ui,
-        &t("system-proxy-title"),
-        Some(&t("system-proxy-desc")),
-        tokens,
-    );
-    ui.add_space(4.0);
+    card_header(ui, &t("system-proxy-title"), None, tokens);
     let proxy = &vm.system.proxy;
     let desc = if proxy.supported {
         t("system-proxy-toggle-desc")
     } else {
         t("system-proxy-unsupported-note")
     };
-    let state = proxy_badge(vm, tokens);
+    // The switch itself shows the state; no separate on/off badge.
     two_col_row(
         ui,
-        170.0,
+        52.0,
         |ui| title_block(ui, &t("system-proxy-toggle"), None, &desc, tokens),
-        |ui| {
-            action = proxy_switch(ui, vm, tokens);
-            badge(ui, &state, tokens);
-        },
+        |ui| action = proxy_switch(ui, vm, tokens),
     );
     if let Some(server) = &proxy.server {
         row_divider(ui, tokens);
@@ -314,19 +294,12 @@ pub(crate) fn cert_trust_row(
 
 fn cert_card(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<SystemAction> {
     let t = |key: &str| vm.i18n.t(key);
-    card_header(
-        ui,
-        &t("system-cert-title"),
-        Some(&t("system-cert-desc")),
-        tokens,
-    );
-    ui.add_space(4.0);
+    card_header(ui, &t("system-cert-title"), None, tokens);
     let mut action = cert_trust_row(ui, vm, tokens);
-    row_divider(ui, tokens);
     if let Some(dir) = &vm.system.ca_dir {
+        row_divider(ui, tokens);
         let dir = dir.display().to_string();
         action = action.or(copy_row(ui, vm, &t("system-ca-dir"), &dir, tokens));
-        ui.add_space(tokens.spacing_sm);
     }
     action.or(cert_download_row(ui, vm, "system-cert-download", tokens))
 }
@@ -356,13 +329,7 @@ pub(crate) fn cert_download_row(
 fn environment_card(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Option<SystemAction> {
     let t = |key: &str| vm.i18n.t(key);
     let mut action = None;
-    card_header(
-        ui,
-        &t("system-env-title"),
-        Some(&t("system-env-desc")),
-        tokens,
-    );
-    ui.add_space(4.0);
+    card_header(ui, &t("system-env-title"), None, tokens);
     let lan = vm.lan_proxy_addresses();
     if lan.is_empty() {
         title_block(
@@ -373,9 +340,11 @@ fn environment_card(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> Op
             tokens,
         );
     }
-    for addr in &lan {
+    for (index, addr) in lan.iter().enumerate() {
+        if index > 0 {
+            ui.add_space(tokens.spacing_sm);
+        }
         action = action.or(copy_row(ui, vm, &t("system-lan-title"), addr, tokens));
-        ui.add_space(tokens.spacing_sm);
     }
     row_divider(ui, tokens);
     if let Some(dir) = &vm.system.data_dir {

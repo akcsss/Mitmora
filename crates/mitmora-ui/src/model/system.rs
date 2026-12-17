@@ -4,7 +4,7 @@
 //! Everything here goes through the `mitmora-runtime` [`SystemService`] trait, so tests run
 //! against in-memory fakes and never touch the developer's real proxy or certificate store.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -287,7 +287,7 @@ impl AppViewModel {
     /// Returns addresses only when the active proxy listener is actually reachable from the LAN
     /// (bound to a wildcard `0.0.0.0`/`::` address or a specific non-loopback interface).
     pub fn lan_proxy_addresses(&self) -> Vec<String> {
-        let Ok(listen) = self.primary_proxy_addr().parse::<SocketAddr>() else {
+        let Some(listen) = self.running_proxy_addr() else {
             return Vec::new();
         };
         let ip = listen.ip();

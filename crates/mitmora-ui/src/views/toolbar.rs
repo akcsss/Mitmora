@@ -215,16 +215,11 @@ fn show_more_menu(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
 fn show_proxy_address(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
     let addr = vm.primary_proxy_addr();
     let resp = ui.add(
-        egui::Button::new(
-            RichText::new(format!("{}  {addr}", icons::GLOBE_SIMPLE))
-                .color(tokens.text_muted)
-                .monospace()
-                .size(12.0),
-        )
-        .fill(tokens.bg_elevated)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(tokens.radius_sm as u8))
-        .min_size(vec2(0.0, CONTROL_HEIGHT)),
+        egui::Button::new(icon_and_mono(icons::GLOBE_SIMPLE, &addr, tokens.text_muted))
+            .fill(tokens.bg_elevated)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(tokens.radius_sm as u8))
+            .min_size(vec2(0.0, CONTROL_HEIGHT)),
     );
     if resp
         .on_hover_text(vm.i18n.t("toolbar-copy-proxy"))
@@ -311,4 +306,20 @@ fn show_quick_filters(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens)
                 }
             }
         });
+}
+
+/// "icon  text" with the icon in the proportional font (the monospace font has no icon glyphs)
+/// and the text in monospace, as one label.
+fn icon_and_mono(icon: &str, text: &str, color: egui::Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let format = |font| egui::TextFormat::simple(font, color);
+    job.append(
+        &format!("{icon}  "),
+        0.0,
+        format(egui::FontId::proportional(12.5)),
+    );
+    let mut mono = format(egui::FontId::monospace(12.0));
+    mono.valign = egui::Align::Center;
+    job.append(text, 0.0, mono);
+    job
 }

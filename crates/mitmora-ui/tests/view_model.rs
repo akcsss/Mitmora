@@ -477,6 +477,58 @@ impl DesktopHost for FakeHost {
 }
 
 #[test]
+fn changing_port_updates_managed_system_proxy_and_restores_previous_proxy() {
+    let prior = common::prior_upstream();
+    let fx = common::system_fixture(prior.clone(), false);
+    let mut vm = AppViewModel::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
+    assert!(vm.toggle_system_proxy());
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    fx.tokio.block_on(async {
+        vm.set_proxy_port(addr.port());
+        while vm.capture.lan_pending() {
+            tokio::task::yield_now().await;
+            vm.poll_capture_tasks();
+        }
+    });
+    assert_eq!(vm.running_proxy_addr(), Some(addr));
+    assert_eq!(vm.system.proxy.server, Some(addr.to_string()));
+    assert!(vm.system.proxy_active());
+    vm.set_system_proxy_enabled(false);
+    assert_eq!(vm.system.proxy.server, prior.server);
+}
+
+#[test]
+fn lan_switch_shows_the_client_endpoint_and_keeps_the_os_proxy_local() {
+    let fx = common::system_fixture(SystemProxySnapshot::default(), false);
+    let mut vm = AppViewModel::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
+    let local = vm.primary_proxy_addr();
+    let port = vm.running_proxy_addr().unwrap().port();
+    assert!(vm.toggle_system_proxy());
+    for enabled in [true, false] {
+        fx.tokio.block_on(async {
+            vm.set_proxy_lan(enabled);
+            while vm.capture.lan_pending() {
+                tokio::task::yield_now().await;
+                vm.poll_capture_tasks();
+            }
+        });
+        assert!(vm.system.proxy_active());
+        assert_eq!(vm.system.proxy.server.as_deref(), Some(local.as_str()));
+        if enabled {
+            let lan = format!("192.168.1.20:{port}");
+            assert_eq!(vm.primary_proxy_addr(), lan);
+            assert_eq!(vm.lan_proxy_addresses(), [lan]);
+        } else {
+            assert_eq!(vm.primary_proxy_addr(), local);
+            assert!(vm.lan_proxy_addresses().is_empty());
+        }
+    }
+}
+
+#[test]
 fn system_proxy_toggle_detects_upstream_and_restores_prior_settings() {
     let fx = common::system_fixture(common::prior_upstream(), false);
     let mut vm = AppViewModel::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
@@ -1138,4 +1190,61 @@ fn settle_plugin_tasks(vm: &mut AppViewModel) {
         vm.poll_plugin_tasks();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+#[test]
+fn changing_a_specific_bind_retargets_the_os_proxy_and_preserves_restore_state() {
+    use mitmora_runtime::ModeService;
+    let prior = common::prior_upstream();
+    let fx = common::system_fixture(prior.clone(), false);
+    fx.tokio.block_on(async {
+        fx.runtime.stop_all_modes().await;
+        let original = fx
+            .runtime
+            .start_mode("regular@127.0.0.2:0")
+            .await
+            .unwrap()
+            .listen_addr
+            .unwrap();
+        assert_eq!(
+            fx.runtime.enable_system_proxy().unwrap().server,
+            Some(original.to_string())
+        );
+        let changed = fx
+            .runtime
+            .set_proxy_lan(false)
+            .await
+            .unwrap()
+            .listen_addr
+            .unwrap();
+        assert_eq!(changed.ip().to_string(), "127.0.0.1");
+        assert_eq!(
+            fx.runtime.system_proxy_status().server,
+            Some(changed.to_string())
+        );
+        fx.runtime.disable_system_proxy().unwrap();
+        assert_eq!(fx.runtime.system_proxy_status().server, prior.server);
+    });
+}
+
+#[test]
+fn external_proxy_change_prevents_port_switch_without_losing_the_old_listener() {
+    let fx = common::system_fixture(SystemProxySnapshot::default(), false);
+    let mut vm = AppViewModel::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
+    let old = vm.running_proxy_addr().unwrap();
+    assert!(vm.toggle_system_proxy());
+    *fx.proxy.0.lock().unwrap() = common::prior_upstream();
+    let next = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    assert!(
+        fx.tokio
+            .block_on(fx.runtime.set_proxy_port(next.port()))
+            .is_err()
+    );
+    vm.set_active_page(ActivePage::Settings);
+    assert_eq!(vm.running_proxy_addr(), Some(old));
+    assert_eq!(vm.system.proxy.server, common::prior_upstream().server);
+    std::net::TcpListener::bind(next).unwrap();
 }
