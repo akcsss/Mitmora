@@ -2,6 +2,22 @@
 
 All notable changes to Mitmora are documented in this file.
 
+## [1.1.4] - 2026-12-17
+
+### Proxy & Capture
+
+- **LAN access for the HTTP proxy**: add an "Allow LAN connections" switch to the Capture page (off by default). Turning it on rebinds the HTTP proxy from `127.0.0.1` to `0.0.0.0` on the same port without touching SOCKS5, WireGuard or other modes; the setting is persisted.
+- **Editable proxy port**: the HTTP proxy port can now be changed from Settings. The new port is bound before the old listener is retired; if binding fails the previous listener is restored. A manually stopped proxy stays stopped after a port change.
+- **System proxy follows the listener**: when Mitmora owns the system proxy, it is re-pointed to the new address after a port or LAN change and is not overwritten if another program changed it meanwhile.
+- **Real addresses everywhere**: the toolbar copy button, empty flow list, status bar, Capture page, Settings and onboarding all show the actual LAN IP and running port; when no LAN address exists, phones are no longer pointed at a loopback address.
+- **WireGuard start fix**: fix the WireGuard "Start" button doing nothing because the address picker cleared the pending start command.
+
+### Desktop UI
+
+- **Editable settings**: body size limit, streaming threshold, host allow/ignore lists, intercept expression and rewrite rules can be edited with validation; invalid input is rejected and the previous value kept, and drafts survive switching between settings.
+- **Compact layouts**: the Capture page shows LAN proxy and WireGuard side by side with local process capture full width below, the WireGuard QR code opens on demand, and repeated titles and hints are trimmed across Home, Settings, Plugins, MCP and onboarding while keeping permission and risk notices.
+- **Release notes rendering**: render structured Markdown in release notes, including tables, callouts and clickable links.
+
 ## [1.1.3] - 2026-12-16
 
 ### Desktop UI, Rendering & Memory
