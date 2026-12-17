@@ -186,3 +186,7 @@ Process capture is Windows-only.
 ## Acknowledgments and license
 
 Mitmora is available under the [MIT License](LICENSE). Thanks to [mitmproxy](https://github.com/mitmproxy/mitmproxy) for the design foundations and [mitmproxy_rs](https://github.com/mitmproxy/mitmproxy_rs) for low-level components. See the [third-party notices](THIRD_PARTY_NOTICES.md) for attribution.
+
+## Community
+
+Supported by the [LINUX DO](https://linux.do/) community.

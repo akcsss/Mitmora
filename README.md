@@ -178,3 +178,7 @@ X11 和 macOS 可开启「关闭时最小化到托盘」，托盘不可用时关
 ## 致谢与许可
 
 Mitmora 采用 [MIT 许可](LICENSE)。感谢 [mitmproxy](https://github.com/mitmproxy/mitmproxy) 提供设计参考，以及 [mitmproxy_rs](https://github.com/mitmproxy/mitmproxy_rs) 提供底层组件。相关代码的版权声明见[第三方许可](THIRD_PARTY_NOTICES.md)。
+
+## 社区支持
+
+感谢 [LINUX DO](https://linux.do/) 社区的支持与反馈。
