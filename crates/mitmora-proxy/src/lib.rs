@@ -36,7 +36,7 @@ pub use error::Error;
 pub use hooks::{Addon, AddonChain, ClientHelloData, TlsFailedData};
 pub use mode::{Mode, ModeError, ModeSpec, Scheme, ServerSpec, Transport};
 pub use options::{Options, parse_size};
-pub use server::{Proxy, RunningProxy, RunningServer};
+pub use server::{ProcessLookup, Proxy, RunningProxy, RunningServer};
 pub use tls::TlsSettings;
 
 /// Address of proxy-local virtual hosts such as the certificate page (RFC 2544 benchmarking

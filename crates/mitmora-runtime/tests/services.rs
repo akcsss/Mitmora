@@ -706,3 +706,85 @@ async fn failed_lan_bind_restores_only_the_previous_listener() {
     tokio::net::TcpStream::connect(addr).await.unwrap();
     runtime.stop_all_modes().await;
 }
+
+#[cfg(not(windows))]
+#[test]
+fn unsupported_process_lookup_is_neither_advertised_nor_writable() {
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    assert!(runtime.get_option("client_process").is_err());
+    assert!(
+        runtime
+            .set_option("client_process", vec!["true".into()], false)
+            .is_err()
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn proxy_clients_on_this_machine_are_attributed_to_their_process() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = upstream.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = upstream.accept().await {
+            let mut head = [0; 1024];
+            let _ = stream.read(&mut head).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        }
+    });
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let proxy = runtime
+        .start_mode("regular@127.0.0.1:0")
+        .await
+        .unwrap()
+        .listen_addr
+        .unwrap();
+    // Off by default: nothing is looked up until the setting is turned on.
+    assert!(request_process(&runtime, proxy, target).await.is_none());
+    runtime
+        .set_option("client_process", vec!["true".into()], false)
+        .unwrap();
+    let process = request_process(&runtime, proxy, target)
+        .await
+        .expect("attributed");
+    assert_eq!(process.pid, Some(std::process::id()));
+    let exe = std::env::current_exe().unwrap();
+    let name = exe.file_name().unwrap().to_string_lossy();
+    assert!(
+        process.file_name().unwrap().eq_ignore_ascii_case(&name),
+        "{process:?}"
+    );
+    runtime.stop_all_modes().await;
+}
+
+/// Sends one request through the proxy and returns the newest flow's client process.
+#[cfg(windows)]
+async fn request_process(
+    runtime: &Runtime,
+    proxy: SocketAddr,
+    target: SocketAddr,
+) -> Option<mitmora_model::ProcessInfo> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut client = tokio::net::TcpStream::connect(proxy).await.unwrap();
+    let request =
+        format!("GET http://{target}/ HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n");
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).await.unwrap();
+    assert!(response.ends_with(b"ok"));
+    let flows = runtime.list(Some("~http"), 0, 10).unwrap();
+    let newest = flows
+        .iter()
+        .filter_map(|flow| match flow.as_ref() {
+            Flow::Http(flow) => Some(flow),
+            _ => None,
+        })
+        .max_by(|a, b| a.timestamp_created.total_cmp(&b.timestamp_created))
+        .unwrap();
+    newest.client_conn.process.clone()
+}

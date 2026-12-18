@@ -414,6 +414,18 @@ impl Runtime {
         let initial_modes = ModeTracker::with_configured(&options.mode);
         let options_state = Mutex::new(options.clone());
         let proxy = Proxy::new(options, AddonChain::new(addons), tls)?;
+        // Only Windows can tell which process opened a connection; the `client_process` option
+        // switches the lookup on.
+        #[cfg(windows)]
+        let proxy =
+            proxy.with_process_lookup(mitmora_proxy::ProcessLookup::new(|client, server| {
+                mitmora_platform::tcp_client_process(client, server).map(|owner| {
+                    mitmora_model::ProcessInfo {
+                        pid: Some(owner.pid),
+                        name: owner.path,
+                    }
+                })
+            }));
         let control = proxy.flow_control().clone();
         let interception = Interception::new(intercept, control, Arc::clone(&store));
         let replayer = Replayer::new(proxy.clone(), Arc::clone(&store));

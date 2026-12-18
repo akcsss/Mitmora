@@ -284,7 +284,7 @@ async fn requests_redirected_inside_a_tunnel_reach_the_new_destination() {
 }
 
 #[tokio::test]
-async fn turning_ssl_insecure_off_verifies_new_connections_of_the_running_proxy() {
+async fn reconfiguring_during_process_lookup_only_affects_subsequent_connections() {
     let server_ca = authority("unknown server CA");
     let upstream = Upstream::start_tls(Arc::new(|_| ok("hello")), &server_ca).await;
     let target = format!("127.0.0.1:{}", upstream.port);
@@ -294,6 +294,7 @@ async fn turning_ssl_insecure_off_verifies_new_connections_of_the_running_proxy(
         listen_host: "127.0.0.1".into(),
         listen_port: Some(0),
         ssl_insecure: true,
+        client_process: true,
         ..Options::default()
     };
     let engine = mitmora_proxy::Proxy::new(
@@ -305,15 +306,21 @@ async fn turning_ssl_insecure_off_verifies_new_connections_of_the_running_proxy(
         },
     )
     .unwrap();
+    // Switch settings after the first client is accepted but before its TLS handshake.
+    let control = engine.clone();
+    let engine = engine.with_process_lookup(mitmora_proxy::ProcessLookup::new(move |_, _| {
+        control
+            .reconfigure(Options {
+                ssl_insecure: false,
+                client_process: false,
+                ..options.clone()
+            })
+            .unwrap();
+        None
+    }));
     let running = engine.start().await.unwrap();
 
     assert_eq!(status_via(&running, &target, &client_roots).await, 200);
-    engine
-        .reconfigure(Options {
-            ssl_insecure: false,
-            ..options
-        })
-        .unwrap();
     assert!(!engine.current_options().ssl_insecure);
     assert_eq!(
         status_via(&running, &target, &client_roots).await,

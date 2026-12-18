@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use mitmora_model::ClientConn;
+use mitmora_model::{ClientConn, ProcessInfo};
 use mitmora_proto::http2::ALPN_H2;
 use mitmora_tls::{CertStore, UpstreamTls};
 use rustls::{ClientConfig, RootCertStore};
@@ -153,6 +153,27 @@ impl UpstreamConfigs {
     }
 }
 
+/// Finds the local process behind a client connection from this machine, given the client's
+/// address and the proxy listener's address it connected to (see [`Proxy::with_process_lookup`]).
+/// Used only while the `client_process` option is on.
+#[derive(Clone)]
+pub struct ProcessLookup(Arc<dyn Fn(SocketAddr, SocketAddr) -> Option<ProcessInfo> + Send + Sync>);
+
+impl ProcessLookup {
+    /// Wraps `lookup`, which may block briefly (it runs on the blocking thread pool).
+    pub fn new(
+        lookup: impl Fn(SocketAddr, SocketAddr) -> Option<ProcessInfo> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(lookup))
+    }
+}
+
+impl std::fmt::Debug for ProcessLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProcessLookup")
+    }
+}
+
 /// The proxy engine: options plus addons. Cheap to clone; clones share the live configuration.
 #[derive(Debug, Clone)]
 pub struct Proxy {
@@ -164,6 +185,7 @@ pub struct Proxy {
     addons: AddonChain,
     trusted_roots: Arc<RootCertStore>,
     listeners: Arc<ListenerRegistry>,
+    process_lookup: Option<ProcessLookup>,
 }
 
 impl Context {
@@ -213,7 +235,17 @@ impl Proxy {
             addons,
             trusted_roots: Arc::new(tls.trusted_roots),
             listeners,
+            process_lookup: None,
         })
+    }
+
+    /// Attributes clients that connect from this machine to their process while the
+    /// `client_process` option is on, once per accepted connection (requests on it share the
+    /// result). Clients on other hosts are never looked up.
+    #[must_use]
+    pub fn with_process_lookup(mut self, lookup: ProcessLookup) -> Self {
+        self.process_lookup = Some(lookup);
+        self
     }
 
     /// The configuration new connections use.
@@ -347,13 +379,19 @@ impl Proxy {
     ) where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        self.serve_stream(
-            spec,
-            stream,
-            ClientConn::new(peername, sockname, now()),
-            None,
-        )
-        .await;
+        let context = self.context();
+        let mut client = ClientConn::new(peername, sockname, now());
+        let local = peername.ip().to_canonical().is_loopback()
+            || peername.ip().to_canonical() == sockname.ip().to_canonical();
+        if local
+            && context.options.client_process
+            && let Some(ProcessLookup(lookup)) = &self.process_lookup
+        {
+            let lookup = Arc::clone(lookup);
+            let found = tokio::task::spawn_blocking(move || lookup(peername, sockname)).await;
+            client.process = found.ok().flatten();
+        }
+        context.serve_stream(spec, stream, client, None).await;
     }
 
     /// Serves a transparently captured TCP connection to its original destination.
@@ -369,12 +407,15 @@ impl Proxy {
     {
         let mut client = ClientConn::new(peername, destination, now());
         client.process = process;
-        self.serve_stream(spec, stream, client, Some(destination))
+        self.context()
+            .serve_stream(spec, stream, client, Some(destination))
             .await;
     }
+}
 
+impl Context {
     async fn serve_stream<S>(
-        &self,
+        self: Arc<Self>,
         spec: Arc<ModeSpec>,
         stream: S,
         client: ClientConn,
@@ -382,10 +423,9 @@ impl Proxy {
     ) where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let context = self.context();
-        let addons = context.addons.clone();
+        let addons = self.addons.clone();
         addons.client_connected(&client).await;
-        let mut client = Session::new(context, spec, Box::new(stream), client)
+        let mut client = Session::new(self, spec, Box::new(stream), client)
             .run(destination)
             .await;
         client.timestamp_end = Some(now());

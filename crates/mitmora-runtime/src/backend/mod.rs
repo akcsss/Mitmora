@@ -669,6 +669,15 @@ fn option_metas(
             OptionValue::Bool(defaults.rawtcp),
             "Record non-HTTP TCP streams as TCP flows.",
         ),
+        #[cfg(windows)]
+        item(
+            "client_process",
+            OptionGroup::Protocol,
+            OptionKind::Bool,
+            OptionValue::Bool(opts.client_process),
+            OptionValue::Bool(defaults.client_process),
+            "Attribute proxy clients on this machine to their process (Windows).",
+        ),
         item(
             "validate_inbound_headers",
             OptionGroup::Protocol,

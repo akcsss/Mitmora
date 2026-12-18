@@ -57,6 +57,9 @@ pub struct Options {
     /// Offer HTTP/2 to clients and servers; when disabled, intercepted TLS connections speak
     /// HTTP/1.1 only.
     pub http2: bool,
+    /// Attribute clients on this machine to the process that opened the connection, where the
+    /// proxy was given a [`crate::ProcessLookup`] (one OS lookup per accepted connection).
+    pub client_process: bool,
 }
 
 impl Default for Options {
@@ -72,6 +75,7 @@ impl Default for Options {
             ignore_hosts: Vec::new(),
             allow_hosts: Vec::new(),
             show_ignored_hosts: false,
+            client_process: false,
             tcp_hosts: Vec::new(),
             rawtcp: true,
             upstream_auth: None,
@@ -137,6 +141,8 @@ impl Options {
             "rawtcp" => self.rawtcp = boolean()?,
             "show_ignored_hosts" => self.show_ignored_hosts = boolean()?,
             "http2" => self.http2 = boolean()?,
+            #[cfg(windows)]
+            "client_process" => self.client_process = boolean()?,
             "body_size_limit" => self.body_size_limit = optional_size(name, value)?,
             "stream_large_bodies" => self.stream_large_bodies = optional_size(name, value)?,
             _ => return Err(Error::UnknownOption(name.to_owned())),

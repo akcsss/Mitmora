@@ -18,6 +18,7 @@ pub mod elevation;
 pub mod error;
 pub mod fonts;
 pub mod net_info;
+pub mod process_owner;
 #[cfg(windows)]
 mod secret;
 pub mod single_instance;
@@ -34,6 +35,7 @@ pub use elevation::{Elevation, UnsupportedElevation, default_elevation};
 pub use error::PlatformError;
 pub use fonts::{FontDiscovery, SystemFonts};
 pub use net_info::{NetInfo, SystemNetInfo};
+pub use process_owner::{ConnectionProcess, tcp_client_process};
 #[cfg(windows)]
 pub use secret::restrict_new_secret;
 pub use single_instance::{SingleInstanceGuard, SingleInstanceOutcome};
