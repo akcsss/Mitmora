@@ -1197,13 +1197,18 @@ fn settle_plugin_tasks(vm: &mut AppViewModel) {
 #[test]
 fn changing_a_specific_bind_retargets_the_os_proxy_and_preserves_restore_state() {
     use mitmora_runtime::ModeService;
+    // A specific address other than 127.0.0.1: IPv6 loopback, as macOS has no 127.0.0.2.
+    if std::net::TcpListener::bind("[::1]:0").is_err() {
+        eprintln!("skipped: no IPv6 loopback");
+        return;
+    }
     let prior = common::prior_upstream();
     let fx = common::system_fixture(prior.clone(), false);
     fx.tokio.block_on(async {
         fx.runtime.stop_all_modes().await;
         let original = fx
             .runtime
-            .start_mode("regular@127.0.0.2:0")
+            .start_mode("regular@::1:0")
             .await
             .unwrap()
             .listen_addr
