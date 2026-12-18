@@ -150,7 +150,8 @@ impl Session {
         let Ok(server_name) = ServerName::try_from(host.clone()) else {
             return Next::Close;
         };
-        let server = ServerConn::new(Some((host.clone(), port)));
+        let address = crate::VIRTUAL_HOST_IP.to_string();
+        let server = ServerConn::new(Some((address.clone(), port)));
         let mut data = ClientHelloData {
             client: self.client_info.clone(),
             ignore_connection: self.ignores(&server, Some(&host), None),
@@ -158,8 +159,9 @@ impl Session {
             client_hello: hello,
         };
         self.context.addons.tls_clienthello(&mut data).await;
-        // Passing through needs a real server, which the virtual host does not have.
-        if data.ignore_connection || self.forces_tcp(&host, Some(&host)) {
+        // Passing through needs a real server, which the virtual host does not have. The hook
+        // may override `ignore_hosts` as anywhere else, but not `tcp_hosts`.
+        if data.ignore_connection || self.forces_tcp(&address, Some(&host)) {
             return Next::Close;
         }
         let hello = data.client_hello;

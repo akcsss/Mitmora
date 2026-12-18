@@ -33,6 +33,17 @@ enum CaptureRoute {
     Reverse { upstream: SocketAddr, dns: bool },
 }
 
+impl CaptureRoute {
+    fn datagram_target(self, destination: SocketAddr) -> Option<(SocketAddr, bool)> {
+        match self {
+            Self::Reverse { upstream, dns } => Some((upstream, dns || upstream.port() == 53)),
+            // The virtual host serves local pages over TCP only.
+            _ if destination.ip() == mitmora_proxy::VIRTUAL_HOST_IP => None,
+            _ => Some((destination, destination.port() == 53)),
+        }
+    }
+}
+
 pub(crate) struct RunningCapture {
     pub(crate) spec: String,
     pub(crate) listen_addr: Option<SocketAddr>,
@@ -129,14 +140,7 @@ impl Runtime {
             _ => return Err(start_error("not a capture mode")),
         };
         let (stop, stop_rx) = watch::channel(());
-        let recorder = DatagramRecorder {
-            store: Arc::clone(&self.store),
-            recording: self.recording.clone(),
-            local_pages: LocalPages {
-                hosts: Arc::clone(&self.virtual_hosts),
-                plugins: Arc::clone(&self.plugins),
-            },
-        };
+        let recorder = DatagramRecorder::new(self);
         let spec_text = spec.to_string();
         let task = tokio::spawn(run_capture(
             source,
@@ -277,15 +281,25 @@ async fn connect_udp(endpoint: SocketAddr) -> std::io::Result<UdpSocket> {
 }
 
 impl DatagramRecorder {
+    fn new(runtime: &Runtime) -> Self {
+        Self {
+            store: Arc::clone(&runtime.store),
+            recording: runtime.recording.clone(),
+            local_pages: LocalPages {
+                hosts: Arc::clone(&runtime.virtual_hosts),
+                plugins: Arc::clone(&runtime.plugins),
+            },
+        }
+    }
+
     async fn serve(
         &self,
         mut connection: CapturedConnection,
         route: CaptureRoute,
         cancel: watch::Receiver<()>,
     ) {
-        let (destination, dns) = match route {
-            CaptureRoute::Reverse { upstream, dns } => (upstream, dns || upstream.port() == 53),
-            _ => (connection.destination, connection.destination.port() == 53),
+        let Some((destination, dns)) = route.datagram_target(connection.destination) else {
+            return;
         };
         let mut client = ClientConn::new(connection.peer, connection.destination, now());
         client.process = process_info(connection.process.take());
@@ -415,4 +429,96 @@ fn now() -> f64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
+}
+
+#[cfg(test)]
+mod tests {
+    use hickory_proto::op::{Message, Query};
+    use hickory_proto::rr::{Name, RecordType};
+    use tokio::time::timeout;
+
+    use super::*;
+    use crate::{ONBOARDING_PLUGIN_ID, PluginService, RuntimeConfig};
+
+    #[test]
+    fn transparent_udp_never_dials_the_virtual_host() {
+        let target = SocketAddr::new(mitmora_proxy::VIRTUAL_HOST_IP, 443);
+        for route in [CaptureRoute::WireGuard, CaptureRoute::Local] {
+            assert_eq!(route.datagram_target(target), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn local_dns_works_offline() {
+        check_dns_relay(None).await;
+    }
+
+    #[tokio::test]
+    async fn disabling_onboarding_forwards_the_next_query_on_the_same_socket() {
+        let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        check_dns_relay(Some(upstream)).await;
+    }
+
+    async fn check_dns_relay(upstream: Option<UdpSocket>) {
+        let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+        let recorder = DatagramRecorder::new(&runtime);
+        let endpoint = upstream.as_ref().map(|socket| socket.local_addr().unwrap());
+        let (mut source, addr) = CaptureServer::udp(([127, 0, 0, 1], 0).into())
+            .await
+            .unwrap();
+        let client = connect_udp(addr).await.unwrap();
+        let mut query = Message::query();
+        query.add_query(Query::query(
+            Name::from_ascii("c.mitmora.com.").unwrap(),
+            RecordType::A,
+        ));
+        let packet = query.to_vec().unwrap();
+        client.send(&packet).await.unwrap();
+
+        timeout(Duration::from_secs(5), async {
+            let mut connection = source.accept().await.unwrap();
+            let mut flow = TransportFlow::new(
+                ClientConn::new(connection.peer, connection.destination, now()),
+                ServerConn::new(Some((WIREGUARD_DNS.to_string(), 53))),
+                now(),
+            );
+            let (stop, cancel) = watch::channel(());
+            let relay = recorder.relay(
+                &mut connection,
+                &mut flow,
+                endpoint,
+                true,
+                Some(&recorder.local_pages),
+                cancel,
+            );
+            let exchange = async {
+                let mut buf = [0; 512];
+                let len = client.recv(&mut buf).await.unwrap();
+                let answer = Message::from_vec(&buf[..len]).unwrap();
+                assert_eq!(answer.answers[0].data.to_string(), "198.18.0.1");
+
+                if let Some(server) = &upstream {
+                    let id = ONBOARDING_PLUGIN_ID.parse().unwrap();
+                    runtime.set_plugin_enabled(&id, false).unwrap();
+                    client.send(&packet).await.unwrap();
+                    let (len, peer) = server.recv_from(&mut buf).await.unwrap();
+                    assert_eq!(&buf[..len], packet);
+                    let mut reply = answer;
+                    reply.answers.clear();
+                    let reply = reply.to_vec().unwrap();
+                    server.send_to(&reply, peer).await.unwrap();
+                    let len = client.recv(&mut buf).await.unwrap();
+                    assert_eq!(&buf[..len], reply);
+                }
+                stop.send(()).unwrap();
+            };
+            let (result, ()) = tokio::join!(relay, exchange);
+            result.unwrap();
+            assert_eq!(flow.server_conn.peername, endpoint);
+            assert_eq!(flow.messages.len(), if upstream.is_some() { 4 } else { 2 });
+        })
+        .await
+        .unwrap();
+        source.shutdown().await.unwrap();
+    }
 }

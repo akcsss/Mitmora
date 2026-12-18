@@ -172,8 +172,9 @@ pub(crate) struct Session {
     tunnel: Option<Destination>,
     /// Whether this connection has already completed at least one request head.
     served_any: bool,
-    /// The client reached [`crate::VIRTUAL_HOST_IP`]: only addons may answer, nothing is dialed.
-    virtual_host: bool,
+    /// Set when the client reached [`crate::VIRTUAL_HOST_IP`] (on this port): only addons may
+    /// answer, nothing is dialed.
+    virtual_target: Option<std::net::SocketAddr>,
 }
 
 impl Session {
@@ -193,7 +194,7 @@ impl Session {
             upstream: None,
             tunnel: None,
             served_any: false,
-            virtual_host: false,
+            virtual_target: None,
         }
     }
 
@@ -263,8 +264,13 @@ impl Session {
         let server = ServerConn::new(Some((request.host.clone(), request.port)));
         let mut flow = HttpFlow::new(self.client_info.clone(), server, request, started);
         flow.request.timestamp_start = Some(started);
+        if self.refuses_virtual_request(&flow.request) {
+            // Checked for every request, as a kept-alive connection may switch hosts. Like a
+            // refused connection, it is closed without recording what the rules exclude.
+            return Next::Close;
+        }
         if flow.request.is_method("CONNECT") {
-            if self.virtual_host {
+            if self.virtual_target.is_some() {
                 self.fail(&mut flow, virtual_host_only()).await;
                 return Next::Close;
             }

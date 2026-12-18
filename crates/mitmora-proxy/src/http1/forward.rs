@@ -104,7 +104,7 @@ impl Session {
     /// Makes sure an upstream connection to the request's destination exists; returns whether
     /// it was reused.
     async fn connect_upstream(&mut self, flow: &mut HttpFlow) -> Result<bool, Failure> {
-        if self.virtual_host {
+        if self.virtual_target.is_some() {
             return Err(super::virtual_host_only());
         }
         let destination = Destination::for_request(&flow.request, self.tunnel.as_ref())?;

@@ -116,7 +116,7 @@ async fn transparent_http_uses_the_captured_destination_without_connect() {
     serving.await.unwrap();
 }
 
-/// Answers every request for `virtual.test` itself, like the certificate page addon.
+/// Answers every request for a `*.test` host itself, like the certificate page addon.
 struct VirtualPage;
 
 #[async_trait::async_trait]
@@ -126,7 +126,7 @@ impl mitmora_proxy::Addon for VirtualPage {
     }
 
     async fn request(&self, flow: &mut mitmora_model::HttpFlow) {
-        if flow.request.pretty_host() == "virtual.test" {
+        if flow.request.pretty_host().ends_with(".test") {
             flow.response = Some(mitmora_model::Response::new(
                 200,
                 mitmora_model::Headers::new(),
@@ -267,17 +267,96 @@ async fn tls_to_the_virtual_host_is_intercepted_by_sni_without_dialing() {
 
 #[tokio::test]
 async fn virtual_host_tls_is_refused_where_it_would_be_passed_through() {
-    let ignored = Options {
-        ignore_hosts: vec![r"^virtual\.test".into()],
+    let hosts = |ignore: &[&str], allow: &[&str], tcp: &[&str]| Options {
+        ignore_hosts: ignore.iter().map(|&host| host.to_owned()).collect(),
+        allow_hosts: allow.iter().map(|&host| host.to_owned()).collect(),
+        tcp_hosts: tcp.iter().map(|&host| host.to_owned()).collect(),
         ..Options::default()
     };
-    assert!(
-        virtual_tls(ignored, Vec::new()).await.is_err(),
-        "ignore_hosts"
-    );
+    for (label, options) in [
+        ("ignore by SNI", hosts(&[r"^virtual\.test"], &[], &[])),
+        ("ignore by address", hosts(&[r"^198\.18\.0\.1"], &[], &[])),
+        ("not allowed", hosts(&[], &[r"^other\.test"], &[])),
+        ("tcp_hosts", hosts(&[], &[], &[r"^virtual\.test"])),
+    ] {
+        assert!(virtual_tls(options, Vec::new()).await.is_err(), "{label}");
+    }
+    let allowed = hosts(&[], &[r"^virtual\.test"], &[]);
+    let page = virtual_tls(allowed, Vec::new()).await.unwrap();
+    assert!(page.ends_with("page"), "allowed by SNI: {page}");
     let hooked: Vec<Arc<dyn mitmora_proxy::Addon>> = vec![Arc::new(IgnoreTls)];
     assert!(
         virtual_tls(Options::default(), hooked).await.is_err(),
         "tls_clienthello"
     );
+}
+
+#[tokio::test]
+async fn every_plain_request_on_the_virtual_host_is_checked_against_the_host_rules() {
+    let options = Options {
+        ignore_hosts: vec![r"^secret\.test".into()],
+        tcp_hosts: vec![r"^raw\.test".into()],
+        ..Options::default()
+    };
+    // Switching to an ignored host on a kept-alive connection closes it unanswered.
+    let (proxy, _) = virtual_proxy(options.clone(), Vec::new());
+    let (mut client, serving) = capture_virtual(proxy, 80);
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: virtual.test\r\n\r\n")
+        .await
+        .unwrap();
+    let response = exchange(
+        &mut client,
+        "GET / HTTP/1.1\r\nHost: secret.test\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.ends_with("page"),
+        "only the first request is answered: {response}"
+    );
+    serving.await.unwrap();
+
+    let (proxy, _) = virtual_proxy(options, Vec::new());
+    let (mut client, serving) = capture_virtual(proxy, 80);
+    let response = exchange(
+        &mut client,
+        "GET / HTTP/1.1\r\nHost: raw.test:80\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(response.is_empty(), "tcp_hosts: {response}");
+    serving.await.unwrap();
+}
+
+/// Clears whatever the host rules decided for every TLS connection.
+struct InterceptAll;
+
+#[async_trait::async_trait]
+impl mitmora_proxy::Addon for InterceptAll {
+    fn name(&self) -> &str {
+        "intercept-all"
+    }
+
+    async fn tls_clienthello(&self, data: &mut mitmora_proxy::ClientHelloData) {
+        data.ignore_connection = false;
+    }
+}
+
+#[tokio::test]
+async fn the_tls_hook_can_override_ignore_hosts_but_not_tcp_hosts_on_the_virtual_host() {
+    let hook = || -> Vec<Arc<dyn mitmora_proxy::Addon>> { vec![Arc::new(InterceptAll)] };
+    let ignored = Options {
+        ignore_hosts: vec![r"^virtual\.test".into()],
+        ..Options::default()
+    };
+    let page = virtual_tls(ignored, hook()).await.unwrap();
+    assert!(
+        page.starts_with("HTTP/1.1 200") && page.ends_with("page"),
+        "hook overrides ignore_hosts: {page}"
+    );
+    let raw = Options {
+        tcp_hosts: vec![r"^virtual\.test".into()],
+        ..Options::default()
+    };
+    assert!(virtual_tls(raw, hook()).await.is_err(), "tcp_hosts stays");
 }

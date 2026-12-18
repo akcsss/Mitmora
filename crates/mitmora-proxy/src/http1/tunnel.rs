@@ -65,18 +65,11 @@ impl Session {
     pub(super) async fn serve_transparent(&mut self, target: std::net::SocketAddr) -> Next {
         if target.ip() == crate::VIRTUAL_HOST_IP {
             // Nothing listens there and nothing is dialed: only addons answer, by the `Host`
-            // header (plain HTTP) or SNI (TLS). Ignored hosts are refused, not decrypted.
-            self.virtual_host = true;
-            let server = ServerConn::new(Some((target.ip().to_string(), target.port())));
+            // header (plain HTTP, checked per request) or SNI (TLS). Hosts the rules would pass
+            // through are refused, not decrypted.
+            self.virtual_target = Some(target);
             return match self.sniff(None).await {
-                Sniffed::Http => {
-                    let host = self.read_host_header().await;
-                    if self.ignores(&server, None, host.as_deref()) {
-                        Next::Close
-                    } else {
-                        Next::KeepAlive
-                    }
-                }
+                Sniffed::Http => Next::KeepAlive,
                 Sniffed::Tls => match self.read_client_hello().await {
                     Hello::Parsed(hello) => self.intercept_virtual_tls(target.port(), hello).await,
                     Hello::Unparsable | Hello::Closed => Next::Close,
@@ -261,6 +254,24 @@ impl Session {
             .ignores(destinations.iter().flatten().map(String::as_str))
     }
 
+    /// Whether `ignore_hosts`/`allow_hosts` or `tcp_hosts` would pass a plain HTTP request on
+    /// the virtual host through, judged by the address and its `Host` header; there is no
+    /// server to pass it to, so it is refused. Checked per request, since a kept-alive
+    /// connection may switch hosts. TLS connections are judged once, by their SNI and the
+    /// `tls_clienthello` hook, like any other intercepted connection.
+    pub(super) fn refuses_virtual_request(&self, request: &mitmora_model::Request) -> bool {
+        let Some(target) = self.virtual_target.filter(|_| self.tunnel.is_none()) else {
+            return false;
+        };
+        let host = request
+            .host_header()
+            .map(|value| String::from_utf8_lossy(value));
+        let ip = target.ip().to_string();
+        let server = ServerConn::new(Some((ip.clone(), target.port())));
+        self.ignores(&server, None, host.as_deref())
+            || self.forces_tcp(&ip, host.as_deref().map(strip_port))
+    }
+
     /// Whether `tcp_hosts` lists the server host or the client's SNI.
     pub(super) fn forces_tcp(&self, host: &str, sni: Option<&str>) -> bool {
         self.context
@@ -295,6 +306,16 @@ fn sniff_client(data: &[u8]) -> Option<Sniffed> {
 fn has_port(host: &str) -> bool {
     host.rsplit_once(':')
         .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `host` without a trailing `:port`, IPv6 brackets kept.
+fn strip_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if !name.ends_with(':') && port.bytes().all(|b| b.is_ascii_digit()) => {
+            name
+        }
+        _ => host,
+    }
 }
 
 #[cfg(test)]
