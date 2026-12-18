@@ -674,9 +674,16 @@ async fn editing_the_port_does_not_start_a_manually_stopped_proxy() {
 
 #[tokio::test]
 async fn failed_lan_bind_restores_only_the_previous_listener() {
+    // The proxy listens on IPv6 loopback, so turning LAN access off (127.0.0.1, same port) can
+    // be made to fail by taking that address first. macOS has no 127.0.0.2, and a wildcard
+    // listener shares its port with specific addresses on Windows, so neither serves here.
+    if std::net::TcpListener::bind("[::1]:0").is_err() {
+        eprintln!("skipped: no IPv6 loopback");
+        return;
+    }
     let runtime = Runtime::build(RuntimeConfig {
         options: mitmora_runtime::Options {
-            listen_host: "127.0.0.2".into(),
+            listen_host: "::1".into(),
             listen_port: Some(0),
             ..Default::default()
         },

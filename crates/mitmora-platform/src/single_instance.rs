@@ -244,13 +244,25 @@ mod tests {
 
     use super::*;
 
+    /// Retries `attempt` for up to a second. Tests in this binary spawn child processes, and a
+    /// child forked while a lock file is open briefly shares that lock until it execs (where
+    /// the close-on-exec descriptor goes away), so a just-released lock can look held.
+    fn eventually(mut attempt: impl FnMut() -> bool) -> bool {
+        (0..50).any(|_| {
+            attempt() || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                false
+            }
+        })
+    }
+
     #[test]
     fn existing_lock_file_only_blocks_while_held() {
         let path = std::env::temp_dir().join(format!("mitmora-test-{}.lock", std::process::id()));
         let first = acquire_file_lock(&path).unwrap().unwrap();
         assert!(acquire_file_lock(&path).unwrap().is_none());
         drop(first);
-        assert!(acquire_file_lock(&path).unwrap().is_some());
+        assert!(eventually(|| acquire_file_lock(&path).unwrap().is_some()));
         std::fs::remove_file(path).unwrap();
     }
 
@@ -277,7 +289,9 @@ mod tests {
         assert!(!primary.take_activation_signal());
 
         drop(primary);
-        let after_drop = SingleInstanceGuard::acquire(&unique).unwrap();
-        assert!(matches!(after_drop, SingleInstanceOutcome::Primary(_)));
+        assert!(eventually(|| matches!(
+            SingleInstanceGuard::acquire(&unique).unwrap(),
+            SingleInstanceOutcome::Primary(_)
+        )));
     }
 }
