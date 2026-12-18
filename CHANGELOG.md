@@ -2,6 +2,16 @@
 
 All notable changes to Mitmora are documented in this file.
 
+## [1.1.6] - 2026-12-18
+
+### Capture
+
+- **Identify local processes on Windows**. Enable `client_process` to see which app opened a local HTTP or SOCKS5 proxy connection in the Process column and filter by name or PID with `~proc`. The setting defaults to off. When enabled, Mitmora checks the OS TCP table once per new local connection.
+
+### Desktop UI
+
+- **Windows tray CPU usage**. Fixed an intermittent busy loop after hiding the window. Background capture continues while the UI waits for events.
+
 ## [1.1.5] - 2026-12-18
 
 ### Certificate Page & Capture
