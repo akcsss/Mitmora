@@ -64,10 +64,19 @@ impl Session {
     /// Runs the normal tunnel protocol detection for a captured connection without CONNECT.
     pub(super) async fn serve_transparent(&mut self, target: std::net::SocketAddr) -> Next {
         if target.ip() == crate::VIRTUAL_HOST_IP {
-            // Nothing listens there: route plain HTTP by its `Host` header and TLS by its SNI,
-            // dialing lazily, so addons answer before any server is contacted.
+            // Nothing listens there and nothing is dialed: only addons answer, by the `Host`
+            // header (plain HTTP) or SNI (TLS). Ignored hosts are refused, not decrypted.
+            self.virtual_host = true;
+            let server = ServerConn::new(Some((target.ip().to_string(), target.port())));
             return match self.sniff(None).await {
-                Sniffed::Http => Next::KeepAlive,
+                Sniffed::Http => {
+                    let host = self.read_host_header().await;
+                    if self.ignores(&server, None, host.as_deref()) {
+                        Next::Close
+                    } else {
+                        Next::KeepAlive
+                    }
+                }
                 Sniffed::Tls => match self.read_client_hello().await {
                     Hello::Parsed(hello) => self.intercept_virtual_tls(target.port(), hello).await,
                     Hello::Unparsable | Hello::Closed => Next::Close,

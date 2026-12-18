@@ -13,7 +13,8 @@ use boringtun::noise::{Tunn, TunnResult};
 use boringtun::x25519::{PublicKey, StaticSecret};
 use mitmora_model::Flow;
 use mitmora_runtime::{
-    DnsAnswer, FlowService, ModeService, Runtime, RuntimeConfig, decode_dns, dns_message_summary,
+    DnsAnswer, FlowService, ModeService, PluginService, Runtime, RuntimeConfig, decode_dns,
+    dns_message_summary,
 };
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
@@ -131,6 +132,53 @@ async fn wireguard_resolver_answers_the_certificate_page_locally() {
                 data,
                 expected.into_iter().collect::<Vec<_>>(),
                 "{name} {kind}"
+            );
+        }
+        // Answered without any DNS server: no upstream socket was ever opened.
+        let flows = runtime.list(Some("~dns"), 0, 5).unwrap();
+        let [flow] = &flows[..] else {
+            panic!("expected one DNS flow, got {}", flows.len());
+        };
+        let Flow::Dns(flow) = flow.as_ref() else {
+            panic!("expected a DNS flow");
+        };
+        assert_eq!(flow.messages.len(), 6, "each query and answer is recorded");
+        assert!(flow.server_conn.peername.is_none());
+
+        // With the certificate page plugin off the names are left to the real resolver.
+        let onboarding = mitmora_runtime::ONBOARDING_PLUGIN_ID.parse().unwrap();
+        PluginService::set_plugin_enabled(&runtime, &onboarding, false).unwrap();
+        let mut query = Message::query();
+        query.metadata.id = 9;
+        query.add_query(Query::query(
+            Name::from_ascii("mitmora.local.").unwrap(),
+            RecordType::A,
+        ));
+        let packet = udp_packet(([10, 0, 0, 53], 53).into(), &query.to_vec().unwrap());
+        let TunnResult::WriteToNetwork(encrypted) = tunnel.encapsulate(&packet, &mut scratch)
+        else {
+            panic!("WireGuard session lost");
+        };
+        client.send(encrypted).await.unwrap();
+        let reply = timeout(Duration::from_secs(2), async {
+            loop {
+                let len = client.recv(&mut wire).await.unwrap();
+                if let TunnResult::WriteToTunnelV4(packet, _) =
+                    tunnel.decapsulate(None, &wire[..len], &mut scratch)
+                {
+                    let header = usize::from(packet[0] & 0x0f) * 4;
+                    break Message::from_vec(&packet[header + 8..]).unwrap();
+                }
+            }
+        })
+        .await;
+        // The system resolver may answer NXDOMAIN or not at all; never the virtual host.
+        if let Ok(reply) = reply {
+            assert!(
+                reply
+                    .answers
+                    .iter()
+                    .all(|r| r.data.to_string() != "198.18.0.1")
             );
         }
         runtime.stop_all_modes().await;

@@ -139,7 +139,9 @@ impl Session {
     }
 
     /// Intercepts TLS sent to [`crate::VIRTUAL_HOST_IP`]: the client's SNI names the server,
-    /// whose certificate is minted without contacting it, and requests then connect lazily.
+    /// whose certificate is minted without contacting it. `ignore_hosts`/`allow_hosts`,
+    /// `tcp_hosts` and the `tls_clienthello` hook still apply; a connection they would pass
+    /// through is refused instead, since there is no server to pass it to.
     pub(super) async fn intercept_virtual_tls(&mut self, port: u16, hello: ClientHello) -> Next {
         self.client_info.tls = Some(offered(&hello));
         let Some(host) = hello.server_name.clone() else {
@@ -148,6 +150,19 @@ impl Session {
         let Ok(server_name) = ServerName::try_from(host.clone()) else {
             return Next::Close;
         };
+        let server = ServerConn::new(Some((host.clone(), port)));
+        let mut data = ClientHelloData {
+            client: self.client_info.clone(),
+            ignore_connection: self.ignores(&server, Some(&host), None),
+            server,
+            client_hello: hello,
+        };
+        self.context.addons.tls_clienthello(&mut data).await;
+        // Passing through needs a real server, which the virtual host does not have.
+        if data.ignore_connection || self.forces_tcp(&host, Some(&host)) {
+            return Next::Close;
+        }
+        let hello = data.client_hello;
         if !self
             .accept_client_tls(&host, port, None, &hello, false)
             .await

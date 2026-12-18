@@ -2,10 +2,12 @@
 //!
 //! Serves a bilingual download page on `/` and the CA certificate at `/cert/pem` and
 //! `/cert/cer`. The default host is a real public name, so clients that resolve names
-//! themselves (WireGuard, local process capture) can reach it; the proxy answers before any
-//! upstream is contacted. Over HTTPS the page is served under a certificate from Mitmora's own
-//! CA, so a device that does not trust it yet gets a browser warning first. `mitmora.local`
-//! (earlier releases) and `mitm.it` (mitmproxy) are accepted as aliases.
+//! themselves (WireGuard, local process capture) reach it as well as Wi-Fi proxy clients.
+//! The request is answered inside the proxy: over WireGuard the name resolves to the proxy's
+//! virtual host address and nothing is dialed, while transparent local capture may first
+//! connect to the public address the client resolved. Over HTTPS the page is served under a
+//! certificate from Mitmora's own CA, so a device that does not trust it yet gets a browser
+//! warning first. `mitmora.local` (earlier releases) and `mitm.it` (mitmproxy) are aliases.
 
 use async_trait::async_trait;
 use bytes::Bytes;

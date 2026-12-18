@@ -14,7 +14,7 @@ use common::{Upstream, authority, ok};
 use mitmora_proxy::{AddonChain, ModeSpec, Options, Proxy, TlsSettings};
 use mitmora_tls::CertStore;
 use rustls::RootCertStore;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 fn proxy(modes: &[&str]) -> Proxy {
@@ -116,36 +116,6 @@ async fn transparent_http_uses_the_captured_destination_without_connect() {
     serving.await.unwrap();
 }
 
-#[tokio::test]
-async fn the_virtual_host_address_is_routed_by_host_header_without_dialing_it() {
-    let upstream = Upstream::start(Arc::new(|_| ok("virtual"))).await;
-    let proxy = proxy(&["wireguard"]);
-    let spec = Arc::new(ModeSpec::parse("wireguard").unwrap());
-    let target = (mitmora_proxy::VIRTUAL_HOST_IP, 80).into();
-    let (mut client, captured) = tokio::io::duplex(4096);
-    let serving = tokio::spawn(async move {
-        proxy
-            .serve_captured(spec, captured, ([10, 0, 0, 1], 1234).into(), target, None)
-            .await;
-    });
-    let request = format!(
-        "GET /page HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-        upstream.port
-    );
-    client.write_all(request.as_bytes()).await.unwrap();
-    let mut response = String::new();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        client.read_to_string(&mut response),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(response.ends_with("virtual"), "{response}");
-    assert!(upstream.request_heads()[0].starts_with("GET /page HTTP/1.1"));
-    serving.await.unwrap();
-}
-
 /// Answers every request for `virtual.test` itself, like the certificate page addon.
 struct VirtualPage;
 
@@ -166,8 +136,25 @@ impl mitmora_proxy::Addon for VirtualPage {
     }
 }
 
-#[tokio::test]
-async fn tls_to_the_virtual_host_address_is_intercepted_by_sni_without_dialing() {
+/// Marks every TLS connection as one to pass through.
+struct IgnoreTls;
+
+#[async_trait::async_trait]
+impl mitmora_proxy::Addon for IgnoreTls {
+    fn name(&self) -> &str {
+        "ignore-tls"
+    }
+
+    async fn tls_clienthello(&self, data: &mut mitmora_proxy::ClientHelloData) {
+        data.ignore_connection = true;
+    }
+}
+
+/// A WireGuard-mode proxy with [`VirtualPage`] (plus `extra`) and the roots trusting its CA.
+fn virtual_proxy(
+    options: Options,
+    extra: Vec<Arc<dyn mitmora_proxy::Addon>>,
+) -> (Proxy, RootCertStore) {
     let ca = authority("proxy CA");
     let client_roots = common::roots(&ca);
     let tls = TlsSettings {
@@ -176,37 +163,121 @@ async fn tls_to_the_virtual_host_address_is_intercepted_by_sni_without_dialing()
     };
     let options = Options {
         mode: vec!["wireguard".into()],
-        ..Options::default()
+        ..options
     };
-    let proxy = Proxy::new(options, AddonChain::new(vec![Arc::new(VirtualPage)]), tls).unwrap();
+    let mut addons: Vec<Arc<dyn mitmora_proxy::Addon>> = vec![Arc::new(VirtualPage)];
+    addons.extend(extra);
+    let proxy = Proxy::new(options, AddonChain::new(addons), tls).unwrap();
+    (proxy, client_roots)
+}
+
+/// A client stream captured towards the virtual host address on `port`.
+fn capture_virtual(
+    proxy: Proxy,
+    port: u16,
+) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<()>) {
     let spec = Arc::new(ModeSpec::parse("wireguard").unwrap());
-    let target = (mitmora_proxy::VIRTUAL_HOST_IP, 443).into();
+    let target = (mitmora_proxy::VIRTUAL_HOST_IP, port).into();
     let (client, captured) = tokio::io::duplex(16 * 1024);
     let serving = tokio::spawn(async move {
         proxy
             .serve_captured(spec, captured, ([10, 0, 0, 1], 1234).into(), target, None)
             .await;
     });
-    let config = mitmora_tls::UpstreamTls::verified(client_roots)
+    (client, serving)
+}
+
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, request: &str) -> String {
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    let read = stream.read_to_end(&mut response);
+    // A TLS peer may close without close_notify; what arrived is what counts.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), read)
+        .await
+        .unwrap();
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+#[tokio::test]
+async fn the_virtual_host_serves_addon_pages_and_never_dials_anything_else() {
+    let upstream = Upstream::start(Arc::new(|_| ok("forwarded"))).await;
+    let requests = [
+        // Answered by the addon.
+        ("virtual.test".to_owned(), "GET", "200", "page"),
+        // Not answered: refused instead of forwarded, whatever the Host says.
+        (format!("127.0.0.1:{}", upstream.port), "GET", "502", ""),
+        (mitmora_proxy::VIRTUAL_HOST_IP.to_string(), "GET", "502", ""),
+        (format!("127.0.0.1:{}", upstream.port), "CONNECT", "502", ""),
+    ];
+    for (host, method, status, body) in requests {
+        let (proxy, _) = virtual_proxy(Options::default(), Vec::new());
+        let (mut client, serving) = capture_virtual(proxy, 80);
+        let target = if method == "CONNECT" {
+            host.clone()
+        } else {
+            "/".into()
+        };
+        let request =
+            format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        let response = exchange(&mut client, &request).await;
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status}")),
+            "{host} {method}: {response}"
+        );
+        assert!(response.ends_with(body), "{host}: {response}");
+        serving.await.unwrap();
+    }
+    assert!(
+        upstream.request_heads().is_empty(),
+        "the virtual host dialed out"
+    );
+}
+
+async fn virtual_tls(
+    options: Options,
+    extra: Vec<Arc<dyn mitmora_proxy::Addon>>,
+) -> std::io::Result<String> {
+    let (proxy, roots) = virtual_proxy(options, extra);
+    let (client, serving) = capture_virtual(proxy, 443);
+    let config = mitmora_tls::UpstreamTls::verified(roots)
         .unwrap()
         .client_config(vec![b"http/1.1".to_vec()]);
     let name = rustls::pki_types::ServerName::try_from("virtual.test").unwrap();
-    let mut stream = tokio_rustls::TlsConnector::from(config)
+    let connected = tokio_rustls::TlsConnector::from(config)
         .connect(name, client)
-        .await
-        .unwrap();
-    stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: virtual.test\r\nConnection: close\r\n\r\n")
-        .await
-        .unwrap();
-    let mut response = Vec::new();
-    let read = stream.read_to_end(&mut response);
-    tokio::time::timeout(std::time::Duration::from_secs(5), read)
-        .await
-        .unwrap()
-        .ok();
-    let response = String::from_utf8_lossy(&response);
+        .await;
+    let result = match connected {
+        Ok(mut stream) => Ok(exchange(
+            &mut stream,
+            "GET / HTTP/1.1\r\nHost: virtual.test\r\nConnection: close\r\n\r\n",
+        )
+        .await),
+        Err(error) => Err(error),
+    };
+    serving.await.unwrap();
+    result
+}
+
+#[tokio::test]
+async fn tls_to_the_virtual_host_is_intercepted_by_sni_without_dialing() {
+    let response = virtual_tls(Options::default(), Vec::new()).await.unwrap();
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.ends_with("page"), "{response}");
-    serving.await.unwrap();
+}
+
+#[tokio::test]
+async fn virtual_host_tls_is_refused_where_it_would_be_passed_through() {
+    let ignored = Options {
+        ignore_hosts: vec![r"^virtual\.test".into()],
+        ..Options::default()
+    };
+    assert!(
+        virtual_tls(ignored, Vec::new()).await.is_err(),
+        "ignore_hosts"
+    );
+    let hooked: Vec<Arc<dyn mitmora_proxy::Addon>> = vec![Arc::new(IgnoreTls)];
+    assert!(
+        virtual_tls(Options::default(), hooked).await.is_err(),
+        "tls_clienthello"
+    );
 }

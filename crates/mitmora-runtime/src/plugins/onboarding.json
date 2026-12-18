@@ -2,7 +2,7 @@
   "id": "mitmora.onboarding",
   "name": "Certificate Onboarding",
   "version": "1.0.0",
-  "description": "Serves the CA certificate download page at mitmora.local.",
+  "description": "Serves the CA certificate download page at c.mitmora.com.",
   "compatibility": { "apiVersion": "^1.0.0" },
   "extensions": {
     "mitmora.flowHook": [

@@ -132,7 +132,10 @@ impl Runtime {
         let recorder = DatagramRecorder {
             store: Arc::clone(&self.store),
             recording: self.recording.clone(),
-            virtual_hosts: Arc::clone(&self.virtual_hosts),
+            local_pages: LocalPages {
+                hosts: Arc::clone(&self.virtual_hosts),
+                plugins: Arc::clone(&self.plugins),
+            },
         };
         let spec_text = spec.to_string();
         let task = tokio::spawn(run_capture(
@@ -238,7 +241,39 @@ fn process_info(process: Option<mitmora_capture::CapturedProcess>) -> Option<Pro
 struct DatagramRecorder {
     store: Arc<FlowStore>,
     recording: Option<Arc<FlowRecording>>,
-    virtual_hosts: Arc<[String]>,
+    local_pages: LocalPages,
+}
+
+/// Names the WireGuard resolver answers itself while the certificate page plugin is on.
+#[derive(Clone)]
+struct LocalPages {
+    hosts: Arc<[String]>,
+    plugins: Arc<crate::plugins::PluginManager>,
+}
+
+impl LocalPages {
+    fn answer(&self, packet: &[u8]) -> Option<Vec<u8>> {
+        let answer = virtual_host_answer(packet, &self.hosts)?;
+        // Only a query for one of the names gets here, so the plugin lookup stays off the
+        // path of ordinary DNS traffic.
+        let active = self
+            .plugins
+            .host()
+            .loaded()
+            .any(|plugin| plugin.descriptor().id().as_str() == crate::ONBOARDING_PLUGIN_ID);
+        active.then_some(answer)
+    }
+}
+
+async fn connect_udp(endpoint: SocketAddr) -> std::io::Result<UdpSocket> {
+    let bind = if endpoint.is_ipv4() {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+    };
+    let socket = UdpSocket::bind(SocketAddr::new(bind, 0)).await?;
+    socket.connect(endpoint).await?;
+    Ok(socket)
 }
 
 impl DatagramRecorder {
@@ -258,22 +293,16 @@ impl DatagramRecorder {
         let mut flow = TransportFlow::new(client, upstream, now());
         let resolver = matches!(route, CaptureRoute::WireGuard)
             && destination == SocketAddr::new(WIREGUARD_DNS.into(), 53);
-        let endpoint = if resolver {
-            system_dns_endpoint()
+        // The WireGuard client's virtual resolver answers local pages itself and forwards the
+        // rest to the system's DNS server, which may be missing (offline).
+        let (endpoint, local) = if resolver {
+            (system_dns_endpoint(), Some(&self.local_pages))
         } else {
-            Some(destination)
+            (Some(destination), None)
         };
-        let local = resolver.then_some(&*self.virtual_hosts);
-        let result = match endpoint {
-            Some(endpoint) => {
-                self.relay(&mut connection, &mut flow, endpoint, dns, local, cancel)
-                    .await
-            }
-            None => Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "no system DNS server available",
-            )),
-        };
+        let result = self
+            .relay(&mut connection, &mut flow, endpoint, dns, local, cancel)
+            .await;
         flow.live = false;
         flow.client_conn.timestamp_end = Some(now());
         flow.server_conn.timestamp_end = flow.client_conn.timestamp_end;
@@ -286,52 +315,71 @@ impl DatagramRecorder {
         self.record(&flow, dns);
     }
 
+    /// Relays datagrams until idle or cancelled. The upstream socket is opened with the first
+    /// datagram that `local` does not answer, so local answers need no network at all.
     async fn relay(
         &self,
         connection: &mut CapturedConnection,
         flow: &mut TransportFlow,
-        destination: SocketAddr,
+        endpoint: Option<SocketAddr>,
         dns: bool,
-        local: Option<&[String]>,
+        local: Option<&LocalPages>,
         mut cancel: watch::Receiver<()>,
     ) -> std::io::Result<()> {
-        let bind = if destination.is_ipv4() {
-            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-        } else {
-            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
-        };
-        let socket = UdpSocket::bind(SocketAddr::new(bind, 0)).await?;
-        socket.connect(destination).await?;
-        flow.server_conn.peername = Some(destination);
-        flow.server_conn.sockname = socket.local_addr().ok();
-
+        enum Event {
+            Client(Option<Vec<u8>>),
+            Server(std::io::Result<usize>),
+            Stop,
+        }
+        let mut socket: Option<UdpSocket> = None;
         let mut bytes = vec![0; 65535];
         loop {
             let idle = tokio::time::sleep(UDP_IDLE_TIMEOUT);
-            let (from_client, payload) = tokio::select! {
-                _ = cancel.changed() => break,
-                () = idle => break,
-                packet = connection.stream.recv_packet() => {
-                    let Some(packet) = packet else { break };
-                    match local.and_then(|hosts| virtual_host_answer(&packet, hosts)) {
-                        Some(answer) => {
-                            self.keep(flow, true, packet, dns);
-                            connection.stream.send_packet(answer.clone())?;
-                            (false, answer)
-                        }
-                        None => {
-                            socket.send(&packet).await?;
-                            (true, packet)
-                        }
-                    }
-                }
-                n = socket.recv(&mut bytes) => {
-                    let packet = &bytes[..n?];
-                    connection.stream.send_packet(packet.to_vec())?;
-                    (false, packet.to_vec())
+            let from_server = async {
+                match &socket {
+                    Some(socket) => socket.recv(&mut bytes).await,
+                    None => std::future::pending().await,
                 }
             };
-            self.keep(flow, from_client, payload, dns);
+            let event = tokio::select! {
+                _ = cancel.changed() => Event::Stop,
+                () = idle => Event::Stop,
+                packet = connection.stream.recv_packet() => Event::Client(packet),
+                read = from_server => Event::Server(read),
+            };
+            match event {
+                Event::Stop | Event::Client(None) => break,
+                Event::Client(Some(packet)) => {
+                    if let Some(answer) = local.and_then(|pages| pages.answer(&packet)) {
+                        self.keep(flow, true, packet, dns);
+                        connection.stream.send_packet(answer.clone())?;
+                        self.keep(flow, false, answer, dns);
+                        continue;
+                    }
+                    let upstream = match socket.as_ref() {
+                        Some(socket) => socket,
+                        None => {
+                            let endpoint = endpoint.ok_or_else(|| {
+                                std::io::Error::new(
+                                    std::io::ErrorKind::NotFound,
+                                    "no system DNS server available",
+                                )
+                            })?;
+                            let opened = connect_udp(endpoint).await?;
+                            flow.server_conn.peername = Some(endpoint);
+                            flow.server_conn.sockname = opened.local_addr().ok();
+                            socket.insert(opened)
+                        }
+                    };
+                    upstream.send(&packet).await?;
+                    self.keep(flow, true, packet, dns);
+                }
+                Event::Server(read) => {
+                    let packet = bytes[..read?].to_vec();
+                    connection.stream.send_packet(packet.clone())?;
+                    self.keep(flow, false, packet, dns);
+                }
+            }
         }
         Ok(())
     }

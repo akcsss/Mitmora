@@ -172,6 +172,8 @@ pub(crate) struct Session {
     tunnel: Option<Destination>,
     /// Whether this connection has already completed at least one request head.
     served_any: bool,
+    /// The client reached [`crate::VIRTUAL_HOST_IP`]: only addons may answer, nothing is dialed.
+    virtual_host: bool,
 }
 
 impl Session {
@@ -191,6 +193,7 @@ impl Session {
             upstream: None,
             tunnel: None,
             served_any: false,
+            virtual_host: false,
         }
     }
 
@@ -261,6 +264,10 @@ impl Session {
         let mut flow = HttpFlow::new(self.client_info.clone(), server, request, started);
         flow.request.timestamp_start = Some(started);
         if flow.request.is_method("CONNECT") {
+            if self.virtual_host {
+                self.fail(&mut flow, virtual_host_only()).await;
+                return Next::Close;
+            }
             return self.handle_connect(flow).await;
         }
         // How the client frames the body is fixed by the head it sent, before any addon can
@@ -481,4 +488,12 @@ impl Session {
             tracing::debug!(%error, "cannot send error response");
         }
     }
+}
+
+/// Refusal for requests to [`crate::VIRTUAL_HOST_IP`] that no addon answered.
+pub(super) fn virtual_host_only() -> Failure {
+    Failure::respond(
+        502,
+        "Mitmora's virtual host only serves pages answered by the proxy itself.",
+    )
 }
