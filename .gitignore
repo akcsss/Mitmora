@@ -20,3 +20,8 @@ lcov.info
 /fuzz/artifacts/
 /fuzz/corpus/
 *.pending-snap
+
+# Local development tools and audit reports
+/.agents/
+/skills-lock.json
+/audit/
