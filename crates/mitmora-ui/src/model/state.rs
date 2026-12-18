@@ -743,6 +743,7 @@ impl AppViewModel {
                 FlowColumnId::Method => ra.method.cmp(&rb.method),
                 FlowColumnId::Url => (&ra.host, &ra.path).cmp(&(&rb.host, &rb.path)),
                 FlowColumnId::Status => ra.status.cmp(&rb.status),
+                FlowColumnId::Process => ra.process.cmp(&rb.process).then(ra.pid.cmp(&rb.pid)),
                 FlowColumnId::ContentType => ra.content_type.cmp(&rb.content_type),
                 FlowColumnId::Size => ra.size.cmp(&rb.size),
                 FlowColumnId::Duration => ra.duration_ms.cmp(&rb.duration_ms),

@@ -154,6 +154,8 @@ fn performance_scrolls_100k_flows() {
             is_http: true,
             message_count: None,
             search_haystack: format!("bench.local/row/{i}"),
+            process: String::new(),
+            pid: None,
         })
         .collect();
     app.vm.load_rows_for_benchmark(rows);

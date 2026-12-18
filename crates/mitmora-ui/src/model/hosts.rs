@@ -244,6 +244,8 @@ mod tests {
             is_http: true,
             message_count: None,
             search_haystack: String::new(),
+            process: String::new(),
+            pid: None,
         }
     }
 

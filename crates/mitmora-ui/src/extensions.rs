@@ -62,6 +62,8 @@ pub enum FlowColumnId {
     Method,
     /// HTTP status code or state.
     Status,
+    /// Client process (local process capture).
+    Process,
     /// Host and path.
     Url,
     /// Content MIME type.
@@ -80,6 +82,7 @@ impl FlowColumnId {
         Self::Index,
         Self::Method,
         Self::Status,
+        Self::Process,
         Self::Url,
         Self::ContentType,
         Self::Size,
@@ -96,6 +99,7 @@ impl FlowColumnId {
             Self::Index => "col-index",
             Self::Method => "col-method",
             Self::Status => "col-status",
+            Self::Process => "col-process",
             Self::Url => "col-url",
             Self::ContentType => "col-type",
             Self::Size => "col-size",
@@ -110,6 +114,7 @@ impl FlowColumnId {
             Self::Index => 36.0,
             Self::Method => 62.0,
             Self::Status => 50.0,
+            Self::Process => 110.0,
             Self::Url => 320.0,
             Self::ContentType => 96.0,
             Self::Size => 64.0,

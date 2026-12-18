@@ -684,3 +684,47 @@ fn clicking_the_certificate_page_link_opens_it_in_the_browser() {
         .collect();
     assert_eq!(opened, [url]);
 }
+
+#[test]
+fn local_capture_warns_about_the_system_proxy_and_turns_it_off_in_one_click() {
+    for size in [(1280.0, 800.0), (960.0, 480.0)] {
+        let (mut app, _fx) = capture_app();
+        app.vm.capture.local_available = true;
+        app.vm.capture.processes = simulated_processes(40);
+        app.vm.set_system_proxy_enabled(true);
+        assert!(app.vm.system.proxy_active());
+        // The "system proxy on" toast was for turning it on outside this page.
+        app.vm.toasts = Default::default();
+        let hint = format!(
+            "{} {}",
+            icons::INFO,
+            app.vm.i18n.t("capture-local-proxy-on")
+        );
+        let off = app.vm.i18n.t("capture-local-proxy-off");
+        let local = app.vm.i18n.t("capture-local-title");
+        let select = app.vm.i18n.t("capture-local-select-hint");
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(size.0, size.1))
+            .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+        harness.run_steps(3);
+        let items = collect_items(&harness);
+        assert_inside_window(&items, size);
+        let (title, warning, button) = (
+            find(&items, &local).rect,
+            find(&items, &hint).rect,
+            find(&items, &off).rect,
+        );
+        // Inside the local process card, between its header and the process picker.
+        assert!(warning.top() > title.bottom(), "{size:?}");
+        assert!(
+            warning.bottom() < find(&items, &select).rect.top(),
+            "{size:?}"
+        );
+        assert!(button.bottom() < size.1 - 30.0, "{size:?}: {button:?}");
+
+        click_at(&mut harness, button.center());
+        harness.run_steps(3);
+        assert!(!harness.state().vm.system.proxy_active(), "{size:?}");
+        assert!(item(&harness, &hint).is_none(), "{size:?}: hint stayed");
+    }
+}

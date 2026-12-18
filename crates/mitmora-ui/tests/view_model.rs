@@ -279,6 +279,8 @@ fn performance_filters_and_sorts_100k_flows() {
                 is_http: true,
                 message_count: None,
                 search_haystack,
+                process: String::new(),
+                pid: None,
             }
         })
         .collect();
@@ -1247,4 +1249,40 @@ fn external_proxy_change_prevents_port_switch_without_losing_the_old_listener() 
     assert_eq!(vm.running_proxy_addr(), Some(old));
     assert_eq!(vm.system.proxy.server, common::prior_upstream().server);
     std::net::TcpListener::bind(next).unwrap();
+}
+
+#[test]
+fn captured_processes_show_in_their_own_column_and_filter_by_proc() {
+    let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
+    let mut vm = AppViewModel::new(Arc::clone(&runtime), Arc::new(NoopMcpController));
+    let proxied = make_http_flow("a.mitmora.com", "/", 200, "text/plain", "a");
+    runtime.store().upsert(proxied.clone());
+    runtime.publish(BusEvent::FlowAdded(Arc::new(proxied)));
+    assert!(vm.poll_events());
+    assert!(vm.rows[0].process.is_empty());
+    assert!(!vm.visible_columns.contains(&FlowColumnId::Process));
+
+    let Flow::Http(mut captured) = make_http_flow("b.mitmora.com", "/", 200, "text/plain", "b")
+    else {
+        unreachable!()
+    };
+    captured.client_conn.process = Some(mitmora_model::ProcessInfo {
+        pid: Some(4242),
+        name: Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe".into()),
+    });
+    let captured = Flow::Http(captured);
+    runtime.store().upsert(captured.clone());
+    runtime.publish(BusEvent::FlowAdded(Arc::new(captured)));
+    assert!(vm.poll_events());
+    let row = vm.rows.iter().find(|row| row.pid.is_some()).unwrap();
+    assert_eq!((row.process.as_str(), row.pid), ("chrome.exe", Some(4242)));
+    // Off by default: the user turns the column on from the header menu.
+    assert!(!vm.visible_columns.contains(&FlowColumnId::Process));
+
+    vm.set_filter_text("~proc chrome".into());
+    assert_eq!(vm.visible.len(), 1);
+    assert_eq!(vm.rows[vm.visible[0]].process, "chrome.exe");
+    vm.set_filter_text("!~proc chrome".into());
+    assert_eq!(vm.visible.len(), 1);
+    assert!(vm.rows[vm.visible[0]].process.is_empty());
 }

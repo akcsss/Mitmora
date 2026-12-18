@@ -7,13 +7,15 @@ All notable changes to Mitmora are documented in this file.
 ### Certificate Page & Capture
 
 - **Certificate page at `c.mitmora.com`**: the onboarding page moves from `mitmora.local` to `http://c.mitmora.com/`, a real public name, so it opens over manual Wi-Fi proxy, WireGuard and local process capture alike. `mitmora.local` and `mitm.it` remain aliases; visiting the name without Mitmora shows a one-line notice that traffic is not passing through it.
-- **WireGuard resolves the page locally**: the WireGuard resolver answers the certificate page names with the reserved virtual host address `198.18.0.1` (empty answers for other record types), so the page works without public DNS. `.local` names never reached the tunnel's DNS on phones, which is why `http://mitmora.local/` could not be opened over WireGuard.
-- **Virtual host address**: captured connections to `198.18.0.1` are never dialed. Plain HTTP is routed by its `Host` header and TLS by its SNI with a certificate minted by Mitmora's CA, so `https://c.mitmora.com/` also works (after a browser warning until the certificate is trusted).
+- **WireGuard resolves the page locally**: while the certificate page plugin is on, the WireGuard resolver answers the certificate page names (class `IN`) with the reserved virtual host address `198.18.0.1` (empty answers for other record types) without contacting any DNS server, so the page also opens offline. `.local` names never reached the tunnel's DNS on phones, which is why `http://mitmora.local/` could not be opened over WireGuard.
+- **Virtual host address**: captured connections to `198.18.0.1` are never dialed and only serve pages answered inside the proxy. Plain HTTP is matched by its `Host` header and TLS by its SNI with a certificate minted by Mitmora's CA, so `https://c.mitmora.com/` also works (after a browser warning until the certificate is trusted); requests no addon answers get `502`, and `ignore_hosts`, `allow_hosts`, `tcp_hosts` and the `tls_clienthello` hook still apply (a connection they would pass through is refused).
 
 ### Desktop UI
 
 - **Certificate hint on the Capture page**: a hint below the LAN proxy and WireGuard cards shows where other devices install the certificate, with a clickable link and a copy button; the WireGuard QR dialog repeats the address.
 - **Device-neutral wording**: Capture page texts speak of other devices instead of only phones.
+- **Process column and `~proc` filter**: an optional flow list column (off by default, first to drop when narrow) shows the client process file name of flows from local process capture (the PID when no name is known), with its PID on hover and sorting by process; `~proc <regex>` filters by the same file name or the PID. The name is extracted once per flow update rather than on every frame.
+- **System proxy notice in local capture**: while the OS system proxy points at Mitmora, the local process card explains that other apps' traffic also appears and offers a one-click "Turn off system proxy".
 
 ## [1.1.4] - 2026-12-17
 

@@ -203,9 +203,31 @@ fn tcp_flows_match_the_filters_that_apply_to_them() {
 }
 
 #[test]
+fn process_filter_matches_the_captured_process_name_or_pid() {
+    let mut flow = flow();
+    let check =
+        |flow: &HttpFlow, expression: &str| Filter::parse(expression).unwrap().matches(flow);
+    assert!(!check(&flow, "~proc ."), "no process known");
+    flow.client_conn.process = Some(mitmora_model::ProcessInfo {
+        pid: Some(4242),
+        name: Some(r"C:\Program Files\Google\Chrome\chrome.exe".into()),
+    });
+    assert!(check(&flow, "~proc chrome"));
+    assert!(check(&flow, "~proc CHROME.EXE$"));
+    assert!(
+        check(&flow, r"~proc ^chrome\.exe$"),
+        "anchored on the file name"
+    );
+    assert!(!check(&flow, "~proc google"), "directories never match");
+    assert!(check(&flow, "~proc ^4242$"));
+    assert!(!check(&flow, "~proc firefox"));
+    assert!(check(&flow, "!~proc firefox & ~proc chrome"));
+}
+
+#[test]
 fn the_filter_table_is_complete() {
     let codes: Vec<&str> = FILTERS.iter().map(|filter| filter.code).collect();
-    assert_eq!(codes.len(), 32);
+    assert_eq!(codes.len(), 33);
     for code in ["q", "s", "b", "websocket", "replays", "marker"] {
         assert!(codes.contains(&code), "{code}");
     }

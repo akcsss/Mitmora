@@ -106,6 +106,10 @@ pub struct FlowRow {
     pub message_count: Option<usize>,
     /// Pre-lowercased haystack (`host + path`) for instant substring search.
     pub search_haystack: String,
+    /// Executable name of the client process (local process capture), else empty.
+    pub process: String,
+    /// Client process id (local process capture).
+    pub pid: Option<u32>,
 }
 
 impl FlowRow {
@@ -171,6 +175,8 @@ impl FlowRow {
                     is_http: true,
                     message_count,
                     search_haystack,
+                    process: process_name(http.client_conn.process.as_ref()),
+                    pid: http.client_conn.process.as_ref().and_then(|p| p.pid),
                 }
             }
             Flow::Tcp(tcp) | Flow::Udp(tcp) | Flow::Dns(tcp) => {
@@ -198,6 +204,8 @@ impl FlowRow {
                     is_http: false,
                     message_count: Some(tcp.messages.len()),
                     search_haystack,
+                    process: process_name(tcp.client_conn.process.as_ref()),
+                    pid: tcp.client_conn.process.as_ref().and_then(|p| p.pid),
                 }
             }
             _ => Self {
@@ -218,6 +226,8 @@ impl FlowRow {
                 is_http: false,
                 message_count: None,
                 search_haystack: String::new(),
+                process: String::new(),
+                pid: None,
             },
         }
     }
@@ -241,6 +251,13 @@ impl FlowRow {
             QuickFilter::Errors => self.has_error || self.status.is_some_and(|code| code >= 400),
         }
     }
+}
+
+fn process_name(process: Option<&mitmora_model::ProcessInfo>) -> String {
+    process
+        .and_then(mitmora_model::ProcessInfo::file_name)
+        .map(str::to_owned)
+        .unwrap_or_default()
 }
 
 /// Formats byte sizes concisely (`512 B`, `12.4 KB`, `1.8 MB`).

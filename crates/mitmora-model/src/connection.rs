@@ -83,6 +83,16 @@ pub struct ProcessInfo {
     pub name: Option<String>,
 }
 
+impl ProcessInfo {
+    /// The executable's file name (`chrome.exe`), without the directory of a reported path.
+    pub fn file_name(&self) -> Option<&str> {
+        let name = self.name.as_deref()?;
+        name.rsplit(['\\', '/'])
+            .next()
+            .filter(|name| !name.is_empty())
+    }
+}
+
 /// The connection between the proxy and an upstream server.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerConn {

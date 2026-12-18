@@ -562,16 +562,21 @@ fn qr_dialog(
             ui.add_space(tokens.spacing_md);
             paint_qr(ui, qr, side);
             ui.add_space(tokens.spacing_md);
-            let cert = vm.i18n.t_text(
-                "capture-wg-cert",
-                &[("url", vm.system.onboarding_url.as_str())],
-            );
-            ui.add(
-                egui::Label::new(RichText::new(cert).color(tokens.text_primary).size(12.5))
-                    .wrap()
-                    .selectable(true),
-            );
-            ui.add_space(tokens.spacing_sm);
+            if vm
+                .runtime()
+                .is_plugin_active(mitmora_runtime::ONBOARDING_PLUGIN_ID)
+            {
+                let cert = vm.i18n.t_text(
+                    "capture-wg-cert",
+                    &[("url", vm.system.onboarding_url.as_str())],
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(cert).color(tokens.text_primary).size(12.5))
+                        .wrap()
+                        .selectable(true),
+                );
+                ui.add_space(tokens.spacing_sm);
+            }
             let secret = format!("{} {}", icons::LOCK_SIMPLE, vm.i18n.t("capture-wg-secret"));
             ui.add(
                 egui::Label::new(RichText::new(secret).color(tokens.warning_fg).size(12.5)).wrap(),
@@ -647,9 +652,36 @@ fn local_card(
         tokens,
     );
     notice(ui, vm, CaptureKind::Local, tokens);
+    system_proxy_hint(ui, vm, tokens);
     row_divider(ui, tokens);
     show_process_picker(ui, vm, editable, list_bottom, tokens);
     action
+}
+
+/// While the OS system proxy points at Mitmora, every app that honours it shows up beside the
+/// selected processes; say so and offer to turn it off right here.
+fn system_proxy_hint(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
+    if !vm.system.proxy_active() {
+        return;
+    }
+    ui.add_space(tokens.spacing_sm);
+    let off = banner(ui, tokens.warning_bg, tokens, |ui| {
+        two_col_row(
+            ui,
+            120.0,
+            |ui| {
+                let text = format!("{} {}", icons::INFO, vm.i18n.t("capture-local-proxy-on"));
+                ui.add(
+                    egui::Label::new(RichText::new(text).color(tokens.warning_fg).size(12.5))
+                        .wrap(),
+                );
+            },
+            |ui| subtle_button(ui, &vm.i18n.t("capture-local-proxy-off"), false, tokens).clicked(),
+        )
+    });
+    if off {
+        vm.set_system_proxy_enabled(false);
+    }
 }
 
 fn notice(ui: &mut Ui, vm: &AppViewModel, kind: CaptureKind, tokens: &DesignTokens) {

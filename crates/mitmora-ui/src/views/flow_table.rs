@@ -23,7 +23,8 @@ const URL_MIN_WIDTH: f32 = 180.0;
 const PLUGIN_COLUMN_WIDTH: f32 = 134.0;
 
 /// Columns hidden first (left to right) when the table is too narrow to show them all.
-const DROP_PRIORITY: [FlowColumnId; 7] = [
+const DROP_PRIORITY: [FlowColumnId; 8] = [
+    FlowColumnId::Process,
     FlowColumnId::ContentType,
     FlowColumnId::Time,
     FlowColumnId::Duration,
@@ -256,6 +257,7 @@ pub(crate) fn show_flow_table(ui: &mut Ui, vm: &mut AppViewModel, tokens: &Desig
                             };
                             pill_badge(ui, &label, fg, tokens.soft_tint(fg));
                         }
+                        FlowColumnId::Process => process_cell(ui, row, tokens),
                         FlowColumnId::ContentType => {
                             ui.label(
                                 RichText::new(&row.content_type)
@@ -337,6 +339,22 @@ pub(crate) fn show_flow_table(ui: &mut Ui, vm: &mut AppViewModel, tokens: &Desig
 }
 
 /// The row number, led by the "held" icon or the user's marker.
+/// The client process name, with its PID on hover (the tooltip is only built then); the PID
+/// alone when the capture reported no name.
+fn process_cell(ui: &mut Ui, row: &FlowRow, tokens: &DesignTokens) {
+    let text = match (row.process.is_empty(), row.pid) {
+        (false, _) => RichText::new(&row.process),
+        (true, Some(pid)) => RichText::new(format!("PID {pid}")),
+        (true, None) => return,
+    };
+    let label = ui.add(egui::Label::new(text.color(tokens.text_muted).size(12.0)).truncate());
+    if let (false, Some(pid)) = (row.process.is_empty(), row.pid) {
+        label.on_hover_ui(|ui| {
+            ui.label(format!("{} · PID {pid}", row.process));
+        });
+    }
+}
+
 fn index_cell(ui: &mut Ui, row: &FlowRow, tokens: &DesignTokens) {
     ui.spacing_mut().item_spacing.x = 4.0;
     if row.intercepted {

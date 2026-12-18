@@ -111,6 +111,16 @@ impl<'a> Subject<'a> {
         format!("{}:{}", peer.ip(), peer.port())
     }
 
+    /// The client process, known for flows from local process capture.
+    pub(crate) fn process(&self) -> Option<&'a mitmora_model::ProcessInfo> {
+        match self.flow {
+            FlowRef::Http(flow) => flow.client_conn.process.as_ref(),
+            FlowRef::Tcp(flow) | FlowRef::Udp(flow) | FlowRef::Dns(flow) => {
+                flow.client_conn.process.as_ref()
+            }
+        }
+    }
+
     /// The server address as `host:port`, if known.
     pub(crate) fn destination(&self) -> Option<String> {
         let address = match self.flow {

@@ -81,6 +81,11 @@ pub const FILTERS: &[FilterInfo] = &[
         "Match marked flows with specified marker",
     ),
     info("meta", ValueKind::Regex, "Flow metadata"),
+    info(
+        "proc",
+        ValueKind::Regex,
+        "Match client process file name or PID (local capture)",
+    ),
     info("q", ValueKind::None, "Match request with no response"),
     info("replay", ValueKind::None, "Match replayed flows"),
     info("replayq", ValueKind::None, "Match replayed client request"),
@@ -144,6 +149,7 @@ pub(crate) enum Predicate {
     Url(Regex),
     Source(Regex),
     Destination(Regex),
+    Process(Regex),
     Meta(Regex),
     Marker(Regex),
     Comment(Regex),
@@ -192,6 +198,7 @@ impl Predicate {
             "u" => Self::Url(text(value, Plain)?),
             "src" => Self::Source(text(value, Plain)?),
             "dst" => Self::Destination(text(value, Plain)?),
+            "proc" => Self::Process(text(value, Plain)?),
             "meta" => Self::Meta(text(value, Lines)?),
             "marker" => Self::Marker(text(value, Plain)?),
             "comment" => Self::Comment(text(value, Lines)?),
@@ -213,6 +220,12 @@ impl Predicate {
             Self::Meta(re) => re.is_match(""),
             Self::Source(re) => re.is_match(&subject.source()),
             Self::Destination(re) => subject.destination().is_some_and(|dst| re.is_match(&dst)),
+            // The file name as the process column shows it, so `^chrome\.exe$` works and
+            // directory names never match; the PID is formatted only if the name did not.
+            Self::Process(re) => subject.process().is_some_and(|process| {
+                process.file_name().is_some_and(|name| re.is_match(name))
+                    || process.pid.is_some_and(|pid| re.is_match(&pid.to_string()))
+            }),
             Self::Tcp => matches!(subject.flow_kind(), crate::FlowRef::Tcp(_)),
             Self::Udp => matches!(subject.flow_kind(), crate::FlowRef::Udp(_)),
             Self::Dns => matches!(subject.flow_kind(), crate::FlowRef::Dns(_)),

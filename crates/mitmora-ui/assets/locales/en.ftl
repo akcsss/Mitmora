@@ -72,6 +72,7 @@ flow-table-columns = Table columns
 col-method = Method
 col-url = URL
 col-status = Status
+col-process = Process
 col-type = Type
 col-size = Size
 col-duration = Time
@@ -514,6 +515,8 @@ capture-local-process-count = { $count ->
 }
 capture-local-unavailable = Windows only
 capture-local-elevation = Asks for administrator rights separately on start
+capture-local-proxy-on = The system proxy is on, so traffic from other apps also appears in the list
+capture-local-proxy-off = Turn off system proxy
 udp-flow-title = UDP datagrams
 dns-flow-title = DNS messages
 capture-wg-no-bind = Select a listen address
