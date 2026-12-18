@@ -647,6 +647,59 @@ fn onboarding_opens_on_first_run_and_completes_once() {
 }
 
 #[test]
+fn proxy_captures_while_the_tray_window_is_not_rendering() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let fx = common::system_fixture(SystemProxySnapshot::default(), false);
+    let host = Arc::new(FakeHost::default());
+    let mut app = MitmoraApp::new_with_host(
+        Arc::clone(&fx.runtime),
+        Arc::new(NoopMcpController),
+        host.clone(),
+    );
+    let ctx = egui::Context::default();
+    host.queued
+        .lock()
+        .unwrap()
+        .push(HostCommand::TrayAvailable(true));
+    assert!(host_frame(&mut app, &ctx, true).contains(&egui::ViewportCommand::Visible(false)));
+    let proxy = app.vm.running_proxy_addr().unwrap();
+
+    // No UI frames between hiding the window and receiving the response.
+    fx.tokio.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = origin.local_addr().unwrap();
+            let mut client = TcpStream::connect(proxy).await.unwrap();
+            let request = format!(
+                "GET http://{addr}/tray HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+            );
+            client.write_all(request.as_bytes()).await.unwrap();
+            let (mut server, _) = origin.accept().await.unwrap();
+            let mut headers = [0; 1024];
+            let _ = server.read(&mut headers).await.unwrap();
+            server
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).await.unwrap();
+            assert!(response.starts_with(b"HTTP/1.1 204"));
+        })
+        .await
+        .unwrap();
+    });
+
+    host.queued.lock().unwrap().push(HostCommand::ShowWindow);
+    assert!(host_frame(&mut app, &ctx, false).contains(&egui::ViewportCommand::Visible(true)));
+    app.vm.poll_events();
+    assert_eq!(app.vm.rows.len(), 1);
+    assert_eq!(app.vm.rows[0].status, Some(204));
+}
+
+#[test]
 fn host_commands_toggle_proxy_show_window_and_quit_past_the_tray() {
     let fx = common::system_fixture(SystemProxySnapshot::default(), false);
     let host = Arc::new(FakeHost::default());
@@ -691,17 +744,13 @@ fn host_commands_toggle_proxy_show_window_and_quit_past_the_tray() {
     let commands = host_frame(&mut app, &ctx, false);
     assert!(commands.contains(&egui::ViewportCommand::Visible(true)));
     assert!(app.vm.close_to_tray);
-    assert!(!host_frame(&mut app, &ctx, true).contains(&egui::ViewportCommand::CancelClose));
+    assert!(!app.is_quitting());
     host.queued
         .lock()
         .unwrap()
         .push(HostCommand::TrayAvailable(true));
 
-    // ...unless close-to-tray is off or the tray asked to quit.
-    app.vm.close_to_tray = false;
-    let commands = host_frame(&mut app, &ctx, true);
-    assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
-    app.vm.close_to_tray = true;
+    // An explicit quit must bypass close-to-tray.
     host.queued.lock().unwrap().push(HostCommand::Quit);
     let commands = host_frame(&mut app, &ctx, true);
     assert!(app.is_quitting());
@@ -955,6 +1004,19 @@ fn closing_without_a_tray_quits_instead_of_hiding_the_window() {
     let commands = host_frame(&mut app, &ctx, true);
     assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
     assert!(!commands.contains(&egui::ViewportCommand::Visible(false)));
+    assert!(app.is_quitting());
+}
+
+#[test]
+fn closing_with_tray_disabled_accepts_the_exit_request() {
+    let fx = common::system_fixture(SystemProxySnapshot::default(), false);
+    let mut app = MitmoraApp::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
+    let ctx = egui::Context::default();
+    app.handle_host_command(&ctx, HostCommand::TrayAvailable(true));
+    app.vm.close_to_tray = false;
+    let commands = host_frame(&mut app, &ctx, true);
+    assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+    assert!(app.is_quitting());
 }
 
 #[test]

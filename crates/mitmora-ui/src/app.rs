@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use egui::{
@@ -25,6 +26,9 @@ pub enum Error {
     /// `eframe` failed to initialize or run the native window.
     #[error("native UI error: {0}")]
     Eframe(String),
+    /// The renderer stopped without an application shutdown request.
+    #[error("native event loop stopped unexpectedly")]
+    UnexpectedExit,
 }
 
 /// How often the UI checks a polling [`DesktopHost`] for commands while otherwise idle.
@@ -44,8 +48,8 @@ pub struct MitmoraApp {
     /// Publicly accessible view-model for testing and inspection.
     pub vm: AppViewModel,
     host: Arc<dyn DesktopHost>,
-    /// Set by [`HostCommand::Quit`]; lets the next close request really close the window.
-    force_quit: bool,
+    /// Shared with the native event loop so it can distinguish shutdown from renderer failure.
+    quitting: Arc<AtomicBool>,
     can_hide_window: bool,
     hidden_to_tray: bool,
     diagnostics: Option<diagnostics::RenderProbe>,
@@ -78,7 +82,7 @@ impl MitmoraApp {
         Self {
             vm,
             host,
-            force_quit: false,
+            quitting: Arc::default(),
             can_hide_window: true,
             hidden_to_tray: false,
             diagnostics: None,
@@ -91,9 +95,9 @@ impl MitmoraApp {
         }
     }
 
-    /// Whether a [`HostCommand::Quit`] was received and the window is closing for real.
+    /// Whether the application accepted a request to exit.
     pub fn is_quitting(&self) -> bool {
-        self.force_quit
+        self.quitting.load(Ordering::Relaxed)
     }
 
     /// Applies one host command to the window and view-model.
@@ -101,7 +105,7 @@ impl MitmoraApp {
         match command {
             HostCommand::TrayAvailable(available) => {
                 self.vm.tray_available = available && self.can_hide_window;
-                if !available && self.hidden_to_tray && !self.force_quit {
+                if !available && self.hidden_to_tray && !self.is_quitting() {
                     self.show_window(ctx);
                 }
             }
@@ -113,7 +117,7 @@ impl MitmoraApp {
                 self.vm.toggle_system_proxy();
             }
             HostCommand::Quit => {
-                self.force_quit = true;
+                self.quitting.store(true, Ordering::Relaxed);
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         }
@@ -141,10 +145,14 @@ impl MitmoraApp {
         }
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         // Without a working tray a hidden window could not be brought back or quit.
-        if close_requested && !self.force_quit && self.vm.close_to_tray && self.vm.tray_available {
-            self.hidden_to_tray = true;
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        if close_requested && !self.is_quitting() {
+            if self.vm.close_to_tray && self.vm.tray_available {
+                self.hidden_to_tray = true;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            } else {
+                self.quitting.store(true, Ordering::Relaxed);
+            }
         }
         self.sync_host_proxy();
     }
@@ -488,26 +496,26 @@ pub fn run_desktop_with_host(
         ..eframe::NativeOptions::default()
     };
     let cjk_fonts = runtime.cjk_font_paths();
-    #[cfg(not(windows))]
-    use eframe::run_native;
+    let create = move |cc: &eframe::CreationContext<'_>| {
+        tracing::debug!(target: "mitmora_render", renderer = if cc.gl.is_some() { "OpenGL" } else { "DX12" }, "renderer ready");
+        MitmoraApp::install_fonts(&cc.egui_ctx, &cjk_fonts);
+        MitmoraApp::spawn_repaint_bridge(&runtime, cc.egui_ctx.clone());
+        desktop::attach_waker(cc, host.as_ref());
+        let mut app = MitmoraApp::new_with_host(runtime, mcp, host);
+        if std::env::var_os("MITMORA_RENDER_LOG").is_some() {
+            app.diagnostics = Some(diagnostics::RenderProbe::default());
+        }
+        app.can_hide_window = desktop::can_hide_window(cc);
+        on_ready(app.vm.system.proxy.supported);
+        app
+    };
     #[cfg(windows)]
-    use renderer::run_native;
-    run_native(
-        "Mitmora",
-        options,
-        Box::new(move |cc| {
-            tracing::debug!(target: "mitmora_render", renderer = if cc.gl.is_some() { "OpenGL" } else { "DX12" }, "renderer ready");
-            MitmoraApp::install_fonts(&cc.egui_ctx, &cjk_fonts);
-            MitmoraApp::spawn_repaint_bridge(&runtime, cc.egui_ctx.clone());
-            desktop::attach_waker(cc, host.as_ref());
-            let mut app = MitmoraApp::new_with_host(runtime, mcp, host);
-            if std::env::var_os("MITMORA_RENDER_LOG").is_some() {
-                app.diagnostics = Some(diagnostics::RenderProbe::default());
-            }
-            app.can_hide_window = desktop::can_hide_window(cc);
-            on_ready(app.vm.system.proxy.supported);
-            Ok(Box::new(app))
-        }),
-    )
-    .map_err(|err| Error::Eframe(err.to_string()))
+    {
+        renderer::run_native("Mitmora", options, create)
+    }
+    #[cfg(not(windows))]
+    {
+        eframe::run_native("Mitmora", options, Box::new(|cc| Ok(Box::new(create(cc)))))
+            .map_err(|err| Error::Eframe(err.to_string()))
+    }
 }

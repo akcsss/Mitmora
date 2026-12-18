@@ -3535,6 +3535,7 @@ dependencies = [
  "tracing",
  "unic-langid",
  "wgpu",
+ "winit",
 ]
 
 [[package]]
