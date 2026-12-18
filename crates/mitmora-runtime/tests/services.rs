@@ -183,7 +183,7 @@ async fn option_mode_system_and_plugin_services_work_together() {
 
     // System & plugin services.
     assert!(runtime.ca_certificate_pem().contains("BEGIN CERTIFICATE"));
-    assert_eq!(runtime.onboarding_url(), "http://mitmora.local/");
+    assert_eq!(runtime.onboarding_url(), "http://c.mitmora.com/");
     let plugin_ids: Vec<String> = runtime
         .plugins()
         .into_iter()

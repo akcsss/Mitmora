@@ -130,7 +130,12 @@ fn wireguard_buttons_start_and_stop_without_changing_the_bind_picker() {
             harness.run_steps(3);
             let items = collect_items(harness);
             assert_inside_window(&items, size);
-            for label in [&scan, &copy_config, &secret, &close] {
+            let cert = harness
+                .state()
+                .vm
+                .i18n
+                .t_text("capture-wg-cert", &[("url", "http://c.mitmora.com/")]);
+            for label in [&scan, &cert, &copy_config, &secret, &close] {
                 let rect = find(&items, label).rect;
                 assert!(
                     rect.top() >= 0.0 && rect.bottom() <= size.1,
@@ -184,7 +189,14 @@ fn lan_access_without_a_lan_address_never_offers_the_loopback_address() {
             items.iter().map(|i| &i.text).collect::<Vec<_>>()
         );
         assert!(!find_all(&items, &short).is_empty(), "{size:?}");
-        assert!(find_all(&items, &copy).is_empty(), "{size:?}");
+        // The only copy button left is the certificate page hint below the cards.
+        let short_rect = find(&items, &short).rect;
+        assert!(
+            find_all(&items, &copy)
+                .iter()
+                .all(|c| c.rect.top() > short_rect.bottom()),
+            "{size:?}"
+        );
         // The status bar may name the local listener; the capture page must not.
         for item in items.iter().filter(|i| i.rect.bottom() < size.1 - 30.0) {
             assert!(
@@ -258,6 +270,7 @@ fn capture_controls_are_visible_above_the_process_list() {
         let warning = t("capture-wg-all-warning");
         let page_desc = t("settings-capture-desc");
         let hint = t("capture-local-select-hint");
+        let cert_url = app.vm.system.onboarding_url.clone();
         let items = render_items(app, size);
         assert_no_test_content(&items);
         assert_inside_window(&items, size);
@@ -293,6 +306,13 @@ fn capture_controls_are_visible_above_the_process_list() {
         }
         let picker = find(&items, &hint).rect;
         assert!(picker.top() > local_start.bottom(), "{size:?}");
+        // Phones captured over Wi-Fi proxy or WireGuard learn where the certificate page is.
+        let cert = find(&items, &cert_url).rect;
+        assert!(
+            cert.top() > toggle.bottom().max(wg_start.bottom())
+                && cert.bottom() < local_title.top(),
+            "{size:?}: {cert:?}"
+        );
         // A stopped mode shows its Start button, not an extra "Stopped" badge.
         assert!(
             find_all(&items, &stopped)
@@ -547,12 +567,14 @@ fn process_picker_scrolls_to_and_checks_the_last_application() {
 
         // Like a user, keep turning the wheel over the list: the page scrolls until the list
         // is on screen, then the list itself scrolls to its end.
-        let first = item(&harness, names[0])
-            .expect("first application row")
-            .rect;
-        // Where the list is, or the bottom of the window if the list starts below it.
-        let at = egui::pos2(first.center().x, first.center().y.min(size.1 - 60.0));
-        let list = egui::Rect::from_center_size(at, egui::vec2(10.0, 10.0));
+        // Aim just below the search row (the list's first row), or at the bottom of the window
+        // while the list is still below it, as the page scrolls. The column under Refresh is
+        // clear of the search field, whose single-line editor would take the wheel for itself.
+        let refresh = format!(
+            "{} {}",
+            icons::ARROWS_CLOCKWISE,
+            harness.state().vm.i18n.t("capture-local-refresh")
+        );
         let mut previous = None;
         for _ in 0..80 {
             let top = item(&harness, last).map(|row| row.rect.top());
@@ -560,6 +582,12 @@ fn process_picker_scrolls_to_and_checks_the_last_application() {
                 break;
             }
             previous = top;
+            let search = item(&harness, &refresh).expect("refresh button").rect;
+            let at = egui::pos2(
+                search.center().x,
+                (search.bottom() + 30.0).min(size.1 - 60.0),
+            );
+            let list = egui::Rect::from_center_size(at, egui::vec2(10.0, 10.0));
             wheel_over(&mut harness, list, -400.0);
         }
         let row = item(&harness, last).unwrap_or_else(|| panic!("{size:?}: {last} not laid out"));
@@ -631,4 +659,28 @@ fn wireguard_bind_reopened_after_addresses_grow_lists_every_address() {
             Some(WireGuardBind::AllInterfaces)
         );
     }
+}
+
+#[test]
+fn clicking_the_certificate_page_link_opens_it_in_the_browser() {
+    let (app, _fx) = capture_app();
+    let url = app.vm.system.onboarding_url.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+    harness.run_steps(3);
+    let link = find(&collect_items(&harness), &url).rect;
+    click_at(&mut harness, link.center());
+    harness.step();
+    let opened: Vec<String> = harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, [url]);
 }

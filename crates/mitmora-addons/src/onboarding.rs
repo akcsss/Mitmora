@@ -1,8 +1,11 @@
-//! Certificate onboarding page at `http://mitmora.local/` (FR-TLS-010).
+//! Certificate onboarding page at `http://c.mitmora.com/` (FR-TLS-010).
 //!
 //! Serves a bilingual download page on `/` and the CA certificate at `/cert/pem` and
-//! `/cert/cer`. Also answers legacy `mitm.it` requests silently for users migrating from
-//! mitmproxy.
+//! `/cert/cer`. The default host is a real public name, so clients that resolve names
+//! themselves (WireGuard, local process capture) can reach it; the proxy answers before any
+//! upstream is contacted. Over HTTPS the page is served under a certificate from Mitmora's own
+//! CA, so a device that does not trust it yet gets a browser warning first. `mitmora.local`
+//! (earlier releases) and `mitm.it` (mitmproxy) are accepted as aliases.
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -10,10 +13,10 @@ use mitmora_model::{Headers, HttpFlow, Response};
 use mitmora_proxy::Addon;
 
 /// Default domain intercepted by the Mitmora onboarding addon.
-pub const DEFAULT_ONBOARDING_HOST: &str = "mitmora.local";
+pub const DEFAULT_ONBOARDING_HOST: &str = "c.mitmora.com";
 
-/// Legacy mitmproxy onboarding domain accepted silently as a compatibility alias.
-const LEGACY_ONBOARDING_HOST: &str = "mitm.it";
+/// Former and mitmproxy onboarding domains, accepted alongside the default host.
+const ONBOARDING_ALIASES: [&str; 2] = ["mitmora.local", "mitm.it"];
 
 /// Answers requests to [`Onboarding::host`] with the CA certificate download page.
 #[derive(Debug, Clone)]
@@ -23,7 +26,7 @@ pub struct Onboarding {
 }
 
 impl Onboarding {
-    /// Creates an onboarding addon serving `cert_pem` on `host` (usually `mitm.it`).
+    /// Creates an onboarding addon serving `cert_pem` on `host` (usually [`DEFAULT_ONBOARDING_HOST`]).
     pub fn new(host: impl Into<String>, cert_pem: impl Into<Bytes>) -> Self {
         Self {
             host: host.into(),
@@ -36,11 +39,22 @@ impl Onboarding {
         &self.host
     }
 
+    /// Every hostname answered: the configured host, plus the aliases when it is the default.
+    pub fn hosts(&self) -> Vec<String> {
+        let mut hosts = vec![self.host.clone()];
+        if self.host.eq_ignore_ascii_case(DEFAULT_ONBOARDING_HOST) {
+            hosts.extend(ONBOARDING_ALIASES.map(str::to_owned));
+        }
+        hosts
+    }
+
     fn matches(&self, flow: &HttpFlow) -> bool {
         let host = flow.request.pretty_host();
         host.eq_ignore_ascii_case(&self.host)
             || (self.host.eq_ignore_ascii_case(DEFAULT_ONBOARDING_HOST)
-                && host.eq_ignore_ascii_case(LEGACY_ONBOARDING_HOST))
+                && ONBOARDING_ALIASES
+                    .iter()
+                    .any(|alias| host.eq_ignore_ascii_case(alias)))
     }
 
     fn build_response(&self, path: &str) -> Response {
@@ -162,13 +176,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serves_html_and_certificates_for_mitmora_local_and_legacy_alias() {
+    async fn serves_html_and_certificates_for_default_host_and_aliases() {
         let addon = Onboarding::new(
             DEFAULT_ONBOARDING_HOST,
             "-----BEGIN CERTIFICATE-----\nDEMO\n",
         );
 
-        let mut index = make_flow("mitmora.local", "/");
+        let mut index = make_flow("c.mitmora.com", "/");
         addon.request(&mut index).await;
         let resp = index.response.as_ref().unwrap();
         assert_eq!(resp.status_code, 200);
@@ -184,9 +198,16 @@ mod tests {
         );
         assert_eq!(resp.body.as_bytes(), b"-----BEGIN CERTIFICATE-----\nDEMO\n");
 
-        let mut legacy = make_flow("mitm.it", "/");
-        addon.request(&mut legacy).await;
-        assert_eq!(legacy.response.as_ref().unwrap().status_code, 200);
+        for alias in ["mitm.it", "MITMORA.local"] {
+            let mut legacy = make_flow(alias, "/");
+            addon.request(&mut legacy).await;
+            assert_eq!(legacy.response.as_ref().unwrap().status_code, 200);
+        }
+        assert_eq!(addon.hosts(), ["c.mitmora.com", "mitmora.local", "mitm.it"]);
+        assert_eq!(
+            Onboarding::new("cert.example.test", "").hosts(),
+            ["cert.example.test"]
+        );
 
         let mut other = make_flow("mitmora.com", "/");
         addon.request(&mut other).await;

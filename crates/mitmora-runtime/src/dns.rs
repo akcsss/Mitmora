@@ -68,3 +68,40 @@ pub fn decode_dns(packet: &[u8]) -> Option<DnsPacket> {
 pub fn dns_message_summary(packet: &[u8]) -> Option<String> {
     decode_dns(packet).map(|packet| packet.summary())
 }
+
+/// Answers a standard query for one of `hosts` with [`mitmora_proxy::VIRTUAL_HOST_IP`], so
+/// a tunneled client reaches proxy-local pages without public DNS (`.local` names, offline).
+/// Other record types for those hosts get an empty answer; `None` for any other query.
+pub(crate) fn virtual_host_answer(packet: &[u8], hosts: &[String]) -> Option<Vec<u8>> {
+    use hickory_proto::op::OpCode;
+    use hickory_proto::rr::{RData, Record, RecordType};
+
+    let query = Message::from_vec(packet).ok()?;
+    let [question] = &query.queries[..] else {
+        return None;
+    };
+    if query.metadata.message_type != MessageType::Query || query.metadata.op_code != OpCode::Query
+    {
+        return None;
+    }
+    let name = question.name().to_ascii();
+    let name = name.trim_end_matches('.');
+    if !hosts.iter().any(|host| host.eq_ignore_ascii_case(name)) {
+        return None;
+    }
+    let mut response = Message::response(query.metadata.id, OpCode::Query);
+    response.metadata.authoritative = true;
+    response.metadata.recursion_desired = query.metadata.recursion_desired;
+    response.metadata.recursion_available = true;
+    response.add_query(question.clone());
+    if question.query_type() == RecordType::A
+        && let std::net::IpAddr::V4(ip) = mitmora_proxy::VIRTUAL_HOST_IP
+    {
+        response.add_answer(Record::from_rdata(
+            question.name().clone(),
+            60,
+            RData::A(ip.into()),
+        ));
+    }
+    response.to_vec().ok()
+}

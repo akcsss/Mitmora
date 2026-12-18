@@ -85,6 +85,75 @@ async fn wireguard_datagrams_reach_the_original_destination_and_are_recorded() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn wireguard_resolver_answers_the_certificate_page_locally() {
+    use hickory_proto::op::{Message, Query};
+    use hickory_proto::rr::{Name, RecordType};
+
+    timeout(Duration::from_secs(8), async {
+        let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+        let spec = "wireguard@127.0.0.1:0";
+        let status = runtime.start_mode(spec).await.unwrap();
+        let config = runtime.wireguard_client_config(spec).unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.connect(status.listen_addr.unwrap()).await.unwrap();
+        let mut tunnel = client_tunnel(&config);
+        handshake(&client, &mut tunnel).await;
+        let (mut wire, mut scratch) = ([0; 4096], [0; 4096]);
+
+        for (id, name, kind, expected) in [
+            (1, "c.mitmora.com.", RecordType::A, Some("198.18.0.1")),
+            (2, "MITMORA.local.", RecordType::A, Some("198.18.0.1")),
+            (3, "c.mitmora.com.", RecordType::AAAA, None),
+        ] {
+            let mut query = Message::query();
+            query.metadata.id = id;
+            query.metadata.recursion_desired = true;
+            query.add_query(Query::query(Name::from_ascii(name).unwrap(), kind));
+            let packet = udp_packet(([10, 0, 0, 53], 53).into(), &query.to_vec().unwrap());
+            let TunnResult::WriteToNetwork(encrypted) = tunnel.encapsulate(&packet, &mut scratch)
+            else {
+                panic!("WireGuard client did not establish a session");
+            };
+            client.send(encrypted).await.unwrap();
+            let answer = loop {
+                let len = client.recv(&mut wire).await.unwrap();
+                if let TunnResult::WriteToTunnelV4(packet, _) =
+                    tunnel.decapsulate(None, &wire[..len], &mut scratch)
+                {
+                    let header = usize::from(packet[0] & 0x0f) * 4;
+                    break Message::from_vec(&packet[header + 8..]).unwrap();
+                }
+            };
+            assert_eq!(answer.metadata.id, id);
+            let data: Vec<_> = answer.answers.iter().map(|r| r.data.to_string()).collect();
+            assert_eq!(
+                data,
+                expected.into_iter().collect::<Vec<_>>(),
+                "{name} {kind}"
+            );
+        }
+        runtime.stop_all_modes().await;
+    })
+    .await
+    .unwrap();
+}
+
+async fn handshake(client: &UdpSocket, tunnel: &mut Tunn) {
+    let (mut wire, mut scratch) = ([0; 4096], [0; 4096]);
+    let TunnResult::WriteToNetwork(handshake) =
+        tunnel.format_handshake_initiation(&mut scratch, false)
+    else {
+        panic!("WireGuard client could not generate its handshake");
+    };
+    client.send(handshake).await.unwrap();
+    let len = client.recv(&mut wire).await.unwrap();
+    if let TunnResult::WriteToNetwork(reply) = tunnel.decapsulate(None, &wire[..len], &mut scratch)
+    {
+        client.send(reply).await.unwrap();
+    }
+}
+
 #[test]
 fn dns_preview_decodes_question_and_type() {
     let query = [

@@ -74,7 +74,7 @@ curl.exe -x http://127.0.0.1:8080 http://mitmora.com/
 curl.exe -x http://127.0.0.1:8080 --cacert "$env:APPDATA\Mitmora\mitmproxy-ca-cert.pem" --ssl-no-revoke https://mitmora.com/
 ```
 
-Visit `http://mitmora.local/` through the proxy to open the CA certificate download page (`.pem` / `.cer`; `mitm.it` also works as a silent alias).
+Visit `http://c.mitmora.com/` through the proxy to open the CA certificate download page (`.pem` / `.cer`). It works with manual proxy, WireGuard and local process capture; `mitmora.local` and `mitm.it` remain aliases.
 
 MCP flags (in the desktop app, toggle MCP and copy the client config JSON under Settings → MCP Server):
 `--mcp`, `--mcp-port PORT` (default 8000, bound to `127.0.0.1`), `--mcp-read-only`,

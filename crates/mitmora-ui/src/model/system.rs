@@ -44,7 +44,7 @@ pub struct SystemState {
     pub data_dir: Option<PathBuf>,
     /// Whether the process runs elevated.
     pub elevated: bool,
-    /// Certificate download page served through the proxy (e.g. `http://mitmora.local/`).
+    /// Certificate download page served through the proxy (e.g. `http://c.mitmora.com/`).
     pub onboarding_url: String,
     /// Last inline notice of a system action.
     pub notice: Option<SystemNotice>,

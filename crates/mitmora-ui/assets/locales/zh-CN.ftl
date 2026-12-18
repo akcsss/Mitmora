@@ -434,7 +434,7 @@ system-cert-uninstall-confirm = 再次点击确认卸载
 mcp-invalid-port = MCP 端口无效，请输入 1–65535 之间的整数
 mcp-port-in-use = 端口 { $port } 已被占用，请更换端口后重试
 flow-msg-count = { $count } 条消息
-plugin-builtin-onboarding-desc = 通过代理提供内置证书下载引导页（http://mitmora.local/）
+plugin-builtin-onboarding-desc = 通过代理提供内置证书下载引导页（http://c.mitmora.com/）
 plugin-builtin-rules-desc = 内置流量改写规则引擎（map_local、map_remote、modify_headers、modify_body、block_list、stickycookie）
 plugin-builtin-intercept-desc = 按过滤条件在断点处暂停 HTTP 请求和响应，支持实时检查与编辑
 plugin-builtin-mcp-desc = 通过 MCP（Model Context Protocol）对外提供流量查询、过滤、对比、拦截与重放能力
@@ -468,7 +468,7 @@ onboarding-finish = 开始使用
 
 ## Capture modes page (FR-MODE-007..009)
 settings-capture = 抓包方式
-settings-capture-desc = 手机通过 HTTP 代理或 WireGuard 接入，也可抓取本机指定进程
+settings-capture-desc = 其他设备通过 HTTP 代理或 WireGuard 接入，也可抓取本机指定进程
 capture-start = 启动
 capture-stop = 停止
 capture-starting = 正在启动…
@@ -479,10 +479,10 @@ capture-start-failed = 启动失败
 capture-stop-failed = 停止失败
 capture-allow-lan = 允许局域网连接
 capture-wg-title = WireGuard
-capture-wg-desc = 手机用 WireGuard 扫码接入，免设代理
+capture-wg-desc = 其他设备用 WireGuard 扫码接入，免设代理
 capture-wg-bind = 监听地址
 capture-wg-all = 所有网卡
-capture-wg-all-warning = 开着全局 VPN 时，手机可能收不到回应
+capture-wg-all-warning = 开着全局 VPN 时，接入的设备可能收不到回应
 capture-wg-port = 端口
 capture-wg-scan = 用 WireGuard 扫码
 capture-wg-copy = 复制配置
@@ -508,12 +508,14 @@ capture-local-elevation = 启动时会单独请求管理员权限
 udp-flow-title = UDP 数据报
 dns-flow-title = DNS 消息
 capture-wg-no-bind = 请选择监听地址
-capture-lan-on-desc = 在手机 Wi-Fi 代理中填写下方地址
-capture-lan-off-desc = 仅本机可用，开启后手机才能连接
+capture-lan-on-desc = 在其他设备的 Wi-Fi 代理中填写下方地址
+capture-lan-off-desc = 仅本机可用，开启后其他设备才能连接
 capture-lan-no-address = 未检测到局域网地址，请先连接网络
 capture-no-lan-address = 无局域网地址
 capture-wg-endpoint = 监听地址
 capture-wg-show-qr = 显示二维码
+capture-cert-hint = 其他设备抓 HTTPS 需安装证书，接入后用该设备的浏览器打开
+capture-wg-cert = 连接后用该设备的浏览器打开 { $url } 安装证书
 
 # Host list, multi-select and HAR import/export
 hosts-title = 域名

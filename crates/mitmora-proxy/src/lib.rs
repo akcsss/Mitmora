@@ -38,3 +38,9 @@ pub use mode::{Mode, ModeError, ModeSpec, Scheme, ServerSpec, Transport};
 pub use options::{Options, parse_size};
 pub use server::{Proxy, RunningProxy, RunningServer};
 pub use tls::TlsSettings;
+
+/// Address of proxy-local virtual hosts such as the certificate page (RFC 2544 benchmarking
+/// range, never routed on the internet). A captured connection to it is not dialed: plain HTTP
+/// is routed by its `Host` header, so addons can answer before any upstream is contacted.
+pub const VIRTUAL_HOST_IP: std::net::IpAddr =
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(198, 18, 0, 1));

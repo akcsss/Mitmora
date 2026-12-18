@@ -17,6 +17,7 @@ use tokio::net::{UdpSocket, lookup_host};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::dns::virtual_host_answer;
 use crate::service::{ServiceError, SystemService as _};
 use crate::{FlowRecording, Runtime};
 
@@ -131,6 +132,7 @@ impl Runtime {
         let recorder = DatagramRecorder {
             store: Arc::clone(&self.store),
             recording: self.recording.clone(),
+            virtual_hosts: Arc::clone(&self.virtual_hosts),
         };
         let spec_text = spec.to_string();
         let task = tokio::spawn(run_capture(
@@ -236,6 +238,7 @@ fn process_info(process: Option<mitmora_capture::CapturedProcess>) -> Option<Pro
 struct DatagramRecorder {
     store: Arc<FlowStore>,
     recording: Option<Arc<FlowRecording>>,
+    virtual_hosts: Arc<[String]>,
 }
 
 impl DatagramRecorder {
@@ -253,16 +256,17 @@ impl DatagramRecorder {
         client.process = process_info(connection.process.take());
         let upstream = ServerConn::new(Some((destination.ip().to_string(), destination.port())));
         let mut flow = TransportFlow::new(client, upstream, now());
-        let endpoint = if matches!(route, CaptureRoute::WireGuard)
-            && destination == SocketAddr::new(WIREGUARD_DNS.into(), 53)
-        {
+        let resolver = matches!(route, CaptureRoute::WireGuard)
+            && destination == SocketAddr::new(WIREGUARD_DNS.into(), 53);
+        let endpoint = if resolver {
             system_dns_endpoint()
         } else {
             Some(destination)
         };
+        let local = resolver.then_some(&*self.virtual_hosts);
         let result = match endpoint {
             Some(endpoint) => {
-                self.relay(&mut connection, &mut flow, endpoint, dns, cancel)
+                self.relay(&mut connection, &mut flow, endpoint, dns, local, cancel)
                     .await
             }
             None => Err(std::io::Error::new(
@@ -288,6 +292,7 @@ impl DatagramRecorder {
         flow: &mut TransportFlow,
         destination: SocketAddr,
         dns: bool,
+        local: Option<&[String]>,
         mut cancel: watch::Receiver<()>,
     ) -> std::io::Result<()> {
         let bind = if destination.is_ipv4() {
@@ -308,8 +313,17 @@ impl DatagramRecorder {
                 () = idle => break,
                 packet = connection.stream.recv_packet() => {
                     let Some(packet) = packet else { break };
-                    socket.send(&packet).await?;
-                    (true, packet)
+                    match local.and_then(|hosts| virtual_host_answer(&packet, hosts)) {
+                        Some(answer) => {
+                            self.keep(flow, true, packet, dns);
+                            connection.stream.send_packet(answer.clone())?;
+                            (false, answer)
+                        }
+                        None => {
+                            socket.send(&packet).await?;
+                            (true, packet)
+                        }
+                    }
                 }
                 n = socket.recv(&mut bytes) => {
                     let packet = &bytes[..n?];
@@ -317,18 +331,22 @@ impl DatagramRecorder {
                     (false, packet.to_vec())
                 }
             };
-            if flow.messages.len() < 4096
-                && flow.messages.content_len() + payload.len() <= UDP_RECORD_LIMIT
-            {
-                flow.messages.push(TcpMessage {
-                    from_client,
-                    content: Bytes::from(payload),
-                    timestamp: now(),
-                });
-                self.record(flow, dns);
-            }
+            self.keep(flow, from_client, payload, dns);
         }
         Ok(())
+    }
+
+    fn keep(&self, flow: &mut TransportFlow, from_client: bool, payload: Vec<u8>, dns: bool) {
+        if flow.messages.len() < 4096
+            && flow.messages.content_len() + payload.len() <= UDP_RECORD_LIMIT
+        {
+            flow.messages.push(TcpMessage {
+                from_client,
+                content: Bytes::from(payload),
+                timestamp: now(),
+            });
+            self.record(flow, dns);
+        }
     }
 
     fn record(&self, flow: &TransportFlow, dns: bool) {

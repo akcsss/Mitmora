@@ -157,7 +157,7 @@ pub trait SystemService: Send + Sync {
     /// Dismisses a TLS failure notification without adding an ignore rule.
     fn dismiss_tls_failure(&self, host: &str, port: u16);
 
-    /// Onboarding download URL (e.g. `http://mitmora.local/`).
+    /// Onboarding download URL (e.g. `http://c.mitmora.com/`).
     fn onboarding_url(&self) -> String;
 }
 

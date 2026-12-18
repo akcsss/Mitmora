@@ -440,7 +440,7 @@ system-cert-uninstall-confirm = Click again to uninstall
 mcp-invalid-port = Invalid MCP port; enter an integer between 1 and 65535
 mcp-port-in-use = Port { $port } is already in use; choose another port and try again
 flow-msg-count = { $count } msg
-plugin-builtin-onboarding-desc = Serves the built-in certificate download page (http://mitmora.local/) through the proxy
+plugin-builtin-onboarding-desc = Serves the built-in certificate download page (http://c.mitmora.com/) through the proxy
 plugin-builtin-rules-desc = Built-in traffic rewrite rules (map_local, map_remote, modify_headers, modify_body, block_list, stickycookie)
 plugin-builtin-intercept-desc = Pauses matching HTTP requests and responses at breakpoints for live inspection and editing
 plugin-builtin-mcp-desc = Exposes captured traffic, filtering, diffing, interception and replay over MCP (Model Context Protocol)
@@ -474,7 +474,7 @@ onboarding-finish = Get started
 
 ## Capture modes page (FR-MODE-007..009)
 settings-capture = Capture modes
-settings-capture-desc = Connect phones via HTTP proxy or WireGuard, or capture selected local apps
+settings-capture-desc = Connect other devices via HTTP proxy or WireGuard, or capture selected local apps
 capture-start = Start
 capture-stop = Stop
 capture-starting = Starting…
@@ -485,10 +485,10 @@ capture-start-failed = Failed to start
 capture-stop-failed = Failed to stop
 capture-allow-lan = Allow LAN connections
 capture-wg-title = WireGuard
-capture-wg-desc = Scan in WireGuard; no proxy needed
+capture-wg-desc = Other devices scan in WireGuard; no proxy needed
 capture-wg-bind = Listen address
 capture-wg-all = All interfaces
-capture-wg-all-warning = With a full-tunnel VPN on, the phone may get no replies
+capture-wg-all-warning = With a full-tunnel VPN on, connected devices may get no replies
 capture-wg-port = Port
 capture-wg-scan = Scan with WireGuard
 capture-wg-copy = Copy config
@@ -517,12 +517,14 @@ capture-local-elevation = Asks for administrator rights separately on start
 udp-flow-title = UDP datagrams
 dns-flow-title = DNS messages
 capture-wg-no-bind = Select a listen address
-capture-lan-on-desc = Set this as the phone's Wi-Fi proxy
-capture-lan-off-desc = Only this computer can connect
+capture-lan-on-desc = Set this as the other device's Wi-Fi proxy
+capture-lan-off-desc = This computer only; turn on for other devices
 capture-lan-no-address = No LAN address; connect to a network
 capture-no-lan-address = No LAN address
 capture-wg-endpoint = Listening on
 capture-wg-show-qr = Show QR code
+capture-cert-hint = Other devices need the certificate for HTTPS: after connecting, open in their browser
+capture-wg-cert = After connecting, open { $url } in that device's browser to install the certificate
 
 # Host list, multi-select and HAR import/export
 hosts-title = Hosts

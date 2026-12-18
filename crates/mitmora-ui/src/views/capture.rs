@@ -87,6 +87,9 @@ pub(crate) fn show_capture_cards(ui: &mut Ui, vm: &mut AppViewModel, tokens: &De
         section_card(ui, tokens, |ui| wireguard_card(ui, vm, tokens))
     };
     ui.add_space(tokens.spacing_md);
+    if cert_hint(ui, vm, tokens) {
+        ui.add_space(tokens.spacing_md);
+    }
     let local = section_card(ui, tokens, |ui| local_card(ui, vm, tokens, list_bottom));
     let dialog = qr_dialog(ui.ctx(), vm, tokens);
     if let Some(action) = wg.or(local).or(dialog) {
@@ -212,6 +215,58 @@ fn lan_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
         ui.ctx().copy_text(text);
         vm.notify(vm.i18n.t("mcp-copied"));
     }
+}
+
+/// Where a phone connected over Wi-Fi proxy or WireGuard installs the CA certificate: the
+/// home page that shows it is out of sight while capturing from another device. Returns
+/// whether it was drawn (hidden while the certificate page plugin is off).
+fn cert_hint(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) -> bool {
+    if !vm
+        .runtime()
+        .is_plugin_active(mitmora_runtime::ONBOARDING_PLUGIN_ID)
+    {
+        return false;
+    }
+    let url = vm.system.onboarding_url.clone();
+    let url = url.as_str();
+    let copy = banner(ui, tokens.soft_tint(tokens.accent), tokens, |ui| {
+        two_col_row(
+            ui,
+            90.0,
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let hint =
+                        format!("{} {}", icons::SHIELD_CHECK, vm.i18n.t("capture-cert-hint"));
+                    ui.label(RichText::new(hint).color(tokens.text_primary).size(12.5));
+                    let link = RichText::new(url)
+                        .monospace()
+                        .size(12.5)
+                        .color(tokens.accent);
+                    let link = ui
+                        .add(egui::Label::new(link).sense(Sense::click()))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if link.hovered() {
+                        let stroke = Stroke::new(1.0_f32, tokens.accent);
+                        ui.painter()
+                            .hline(link.rect.x_range(), link.rect.bottom() - 1.0, stroke);
+                    }
+                    if link.clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    }
+                });
+            },
+            |ui| {
+                let copy = format!("{} {}", icons::COPY, vm.i18n.t("copy-btn"));
+                subtle_button(ui, &copy, false, tokens).clicked()
+            },
+        )
+    });
+    if copy {
+        ui.ctx().copy_text(url.to_owned());
+        vm.notify(vm.i18n.t("mcp-copied"));
+    }
+    true
 }
 
 fn wireguard_card(
@@ -507,6 +562,16 @@ fn qr_dialog(
             ui.add_space(tokens.spacing_md);
             paint_qr(ui, qr, side);
             ui.add_space(tokens.spacing_md);
+            let cert = vm.i18n.t_text(
+                "capture-wg-cert",
+                &[("url", vm.system.onboarding_url.as_str())],
+            );
+            ui.add(
+                egui::Label::new(RichText::new(cert).color(tokens.text_primary).size(12.5))
+                    .wrap()
+                    .selectable(true),
+            );
+            ui.add_space(tokens.spacing_sm);
             let secret = format!("{} {}", icons::LOCK_SIMPLE, vm.i18n.t("capture-wg-secret"));
             ui.add(
                 egui::Label::new(RichText::new(secret).color(tokens.warning_fg).size(12.5)).wrap(),

@@ -63,6 +63,18 @@ const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30
 impl Session {
     /// Runs the normal tunnel protocol detection for a captured connection without CONNECT.
     pub(super) async fn serve_transparent(&mut self, target: std::net::SocketAddr) -> Next {
+        if target.ip() == crate::VIRTUAL_HOST_IP {
+            // Nothing listens there: route plain HTTP by its `Host` header and TLS by its SNI,
+            // dialing lazily, so addons answer before any server is contacted.
+            return match self.sniff(None).await {
+                Sniffed::Http => Next::KeepAlive,
+                Sniffed::Tls => match self.read_client_hello().await {
+                    Hello::Parsed(hello) => self.intercept_virtual_tls(target.port(), hello).await,
+                    Hello::Unparsable | Hello::Closed => Next::Close,
+                },
+                Sniffed::Raw | Sniffed::Closed => Next::Close,
+            };
+        }
         let address = (target.ip().to_string(), target.port());
         match self.route.tunnel(&self.context, &address).await {
             Ok(upstream) => self.serve_tunnel(address, upstream).await,

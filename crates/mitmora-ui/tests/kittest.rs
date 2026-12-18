@@ -356,7 +356,7 @@ mod layout_geometry {
                 t("empty-proxy-addr"),
                 app.vm.primary_proxy_addr(),
                 t("empty-cert-url"),
-                "http://mitmora.local/".to_owned(),
+                "http://c.mitmora.com/".to_owned(),
             ];
             let toolbar_clear = format!("{} {}", egui_phosphor::regular::TRASH, t("toolbar-clear"));
             let copy_label = format!("{} {}", egui_phosphor::regular::COPY, t("copy-btn"));

@@ -138,6 +138,29 @@ impl Session {
         Next::KeepAlive
     }
 
+    /// Intercepts TLS sent to [`crate::VIRTUAL_HOST_IP`]: the client's SNI names the server,
+    /// whose certificate is minted without contacting it, and requests then connect lazily.
+    pub(super) async fn intercept_virtual_tls(&mut self, port: u16, hello: ClientHello) -> Next {
+        self.client_info.tls = Some(offered(&hello));
+        let Some(host) = hello.server_name.clone() else {
+            return Next::Close;
+        };
+        let Ok(server_name) = ServerName::try_from(host.clone()) else {
+            return Next::Close;
+        };
+        if !self
+            .accept_client_tls(&host, port, None, &hello, false)
+            .await
+        {
+            return Next::Close;
+        }
+        self.tunnel = Some(Destination {
+            address: (host, port),
+            server_name: Some(server_name),
+        });
+        Next::KeepAlive
+    }
+
     /// The name the server's certificate must match: the target's in reverse mode (`None` for
     /// a plain server), else the client's SNI or the destination host. `None` if it is not a
     /// valid name.

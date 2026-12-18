@@ -628,7 +628,7 @@ fn cert_install_and_uninstall_refresh_trust_status() {
     assert_eq!(vm.system.cert_trust, CertTrustStatus::NotTrusted);
     // Loopback-only listener must not advertise unreachable LAN addresses (#3).
     assert!(vm.lan_proxy_addresses().is_empty());
-    assert_eq!(vm.system.onboarding_url, "http://mitmora.local/");
+    assert_eq!(vm.system.onboarding_url, "http://c.mitmora.com/");
 }
 
 #[test]

@@ -157,7 +157,7 @@ pub struct RuntimeConfig {
     pub rules: RuleOptions,
     /// The filter of flows to intercept (mitmproxy `intercept`); `None` intercepts nothing.
     pub intercept: Option<String>,
-    /// Domain served by the CA certificate onboarding page (default `mitmora.local`, FR-TLS-010).
+    /// Domain served by the CA certificate onboarding page (default `c.mitmora.com`, FR-TLS-010).
     pub onboarding_host: String,
     /// Bundled plugins the application adds to Mitmora's own.
     pub plugins: Vec<Arc<dyn BuiltinPlugin>>,
@@ -290,6 +290,8 @@ pub struct Runtime {
     ca_p12: Result<Vec<u8>, String>,
     ca_dir: Option<PathBuf>,
     onboarding_host: String,
+    /// Names the WireGuard resolver answers with the proxy's virtual host address.
+    virtual_hosts: Arc<[String]>,
     fonts: Arc<dyn FontDiscovery>,
     system_proxy: Option<ManagedSystemProxy<Box<dyn SystemProxy>>>,
     /// The exact proxy listener address currently wired into the OS system proxy, if any.
@@ -369,6 +371,7 @@ impl Runtime {
         let ca_der = ca.certificate_der().as_ref().to_vec();
         let ca_p12 = ca.certificate_pkcs12("").map_err(|e| e.to_string());
         let onboarding = Onboarding::new(config.onboarding_host.clone(), ca_pem.clone());
+        let virtual_hosts = onboarding.hosts().into();
         let tls = TlsSettings {
             certificates: Arc::new(CertStore::new(ca)),
             trusted_roots: mitmora_tls::trusted_roots(),
@@ -453,6 +456,7 @@ impl Runtime {
             ca_p12,
             ca_dir,
             onboarding_host: config.onboarding_host,
+            virtual_hosts,
             fonts: config.fonts,
             system_proxy,
             system_proxy_target_addr: Mutex::new(None),

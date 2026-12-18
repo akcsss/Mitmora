@@ -115,7 +115,7 @@ fn onboarding_guide_stacks_steps_inside_window_and_finish_closes_it() {
             "footer sits below the steps"
         );
         assert!(find(&items, &skip).rect.right() <= finish_rect.left());
-        assert!(!find_all(&items, "http://mitmora.local/").is_empty());
+        assert!(!find_all(&items, "http://c.mitmora.com/").is_empty());
 
         harness
             .get_by_role_and_label(egui::accesskit::Role::Button, &finish)
