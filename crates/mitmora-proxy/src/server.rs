@@ -28,21 +28,40 @@ use crate::tls::TlsSettings;
 /// Active listener addresses owned by a [`Proxy`], used to reject self-connect loops.
 #[derive(Debug, Default)]
 pub(crate) struct ListenerRegistry {
-    bound: RwLock<Vec<SocketAddr>>,
+    bound: RwLock<Vec<(SocketAddr, crate::Mode)>>,
     accepted_locals: RwLock<HashSet<SocketAddr>>,
 }
 
 impl ListenerRegistry {
     /// Registers a newly bound listener address; dropping the returned guard removes it.
-    pub(crate) fn register(self: &Arc<Self>, addr: SocketAddr) -> ListenerGuard {
+    pub(crate) fn register(
+        self: &Arc<Self>,
+        addr: SocketAddr,
+        mode: &crate::Mode,
+    ) -> ListenerGuard {
         self.bound
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(addr);
+            .push((addr, mode.clone()));
         ListenerGuard {
             registry: Arc::clone(self),
             addr,
         }
+    }
+
+    /// Matches the listener that accepted this client. Archived flows with no matching
+    /// listener fall back to the default outbound route rather than an arbitrary upstream.
+    pub(crate) fn replay_mode(&self, local: SocketAddr) -> Option<crate::Mode> {
+        let local = canonical_addr(local);
+        let bound = self.bound.read().unwrap_or_else(PoisonError::into_inner);
+        bound
+            .iter()
+            .find(|(addr, _)| {
+                let addr = canonical_addr(*addr);
+                addr.port() == local.port()
+                    && (addr.ip().is_unspecified() || addr.ip() == local.ip())
+            })
+            .map(|(_, mode)| mode.clone())
     }
 
     /// Records the local interface address of an accepted client socket so wildcard listeners
@@ -75,7 +94,7 @@ impl ListenerRegistry {
             return true;
         }
         let bound = self.bound.read().unwrap_or_else(PoisonError::into_inner);
-        bound.iter().any(|&listener| {
+        bound.iter().any(|&(listener, _)| {
             let listener = canonical_addr(listener);
             if listener.port() != candidate.port() {
                 return false;
@@ -102,11 +121,11 @@ impl Drop for ListenerGuard {
             .bound
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(pos) = bound.iter().position(|&addr| addr == self.addr) {
+        if let Some(pos) = bound.iter().position(|(addr, _)| *addr == self.addr) {
             bound.swap_remove(pos);
         }
         let port = self.addr.port();
-        if !bound.iter().any(|addr| addr.port() == port) {
+        if !bound.iter().any(|(addr, _)| addr.port() == port) {
             self.registry
                 .accepted_locals
                 .write()
@@ -347,7 +366,7 @@ impl Proxy {
         };
         let listener = TcpListener::bind(socket_addr).await.map_err(bind)?;
         let local_addr = listener.local_addr().map_err(bind)?;
-        let listener_guard = self.listeners.register(local_addr);
+        let listener_guard = self.listeners.register(local_addr, spec.mode());
         let (shutdown, shutdown_rx) = watch::channel(false);
         let accepting = accept_loop(
             self.clone(),

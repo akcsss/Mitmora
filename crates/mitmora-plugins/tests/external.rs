@@ -472,3 +472,49 @@ async fn queued_flow_hooks_share_one_budget_instead_of_waiting_in_turn() {
     assert!(elapsed < Duration::from_millis(600), "{elapsed:?}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn binary_hook_replacements_validate_the_entire_patch_and_keep_source_ip() {
+    let root = temp_dir("binary");
+    fs::write(
+        root.join("plugin.json"),
+        r#"{
+        "id":"test.binary.write","name":"Binary","version":"1.0.0",
+        "compatibility":{"apiVersion":"^1"},"main":"main.js","permissions":{"flows":"write"},
+        "extensions":{"mitmora.flowHook":[{"id":"edit","hooks":["request","response"],"match":"~all"}]}
+    }"#,
+    )
+    .unwrap();
+    fs::write(root.join("main.js"), r#"
+        mitmora.onFlowHook("edit", flow => {
+            if (flow.clientIp !== "127.0.0.1") return null;
+            if (flow.request.path === "/bad") return { mark: "bad", request: {bodyBase64:"!!!"} };
+            if (flow.request.path === "/both") return {request:{bodyText:"text", bodyBase64:"AA=="}};
+            if (flow.request.path === "/mock") return {respond:{statusCode:200, bodyBase64:"/wA="}};
+            return flow.stage === "request" ? {request:{bodyBase64:"/wA="}} : {response:{bodyBase64:"AQD+"}};
+        });
+    "#).unwrap();
+    let host = PluginHost::builder().external_dir(root.clone()).build();
+    let id: PluginId = "test.binary.write".parse().unwrap();
+    assert_eq!(host.plugin(&id).unwrap().status(), &PluginStatus::Loaded);
+    let hooks = host.flow_hooks();
+    for path in ["/bad", "/both"] {
+        let mut flow = sample_http_flow("example.test", path);
+        let original = flow.clone();
+        hooks.request(&mut flow).await;
+        assert_eq!(flow, original);
+    }
+    let mut flow = sample_http_flow("example.test", "/ok");
+    flow.request.headers.append("Content-Encoding", "gzip");
+    hooks.request(&mut flow).await;
+    assert_eq!(flow.request.body.as_bytes(), b"\xff\0");
+    assert_eq!(flow.request.headers.get_str("content-length"), Some("2"));
+    assert!(!flow.request.headers.contains("content-encoding"));
+    hooks.response(&mut flow).await;
+    assert_eq!(flow.response.unwrap().body.as_bytes(), b"\x01\0\xfe");
+    let mut flow = sample_http_flow("example.test", "/mock");
+    flow.response = None;
+    hooks.request(&mut flow).await;
+    assert_eq!(flow.response.unwrap().body.as_bytes(), b"\xff\0");
+    let _ = fs::remove_dir_all(root);
+}

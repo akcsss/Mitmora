@@ -224,6 +224,14 @@ impl MitmoraApp {
         self.vm.poll_system_tasks();
         self.vm.poll_capture_tasks();
         self.vm.poll_file_tasks();
+        self.vm.poll_sessions();
+        let editing_rules = self.vm.poll_rule_editor();
+        self.vm.replay_queue.poll();
+        self.vm.poll_replay_tasks();
+        self.vm.poll_recovery();
+        if let Some(interval) = self.vm.recovery.poll_interval() {
+            ctx.request_repaint_after(interval);
+        }
         self.vm.poll_about_tasks();
         self.poll_application_update(ctx);
         self.vm.poll_plugin_calls();
@@ -239,6 +247,10 @@ impl MitmoraApp {
             || self.vm.system.cert_pending()
             || self.vm.capture.pending()
             || self.vm.files.busy()
+            || self.vm.sessions.busy()
+            || editing_rules
+            || self.vm.replay_queue.running()
+            || self.vm.replay_pending()
             || self.vm.about.pending()
             || self.update_staging.is_some()
             || self.vm.plugin_page.is_busy()
@@ -247,7 +259,7 @@ impl MitmoraApp {
         {
             ctx.request_repaint_after(TASK_POLL_INTERVAL);
         }
-        if !self.vm.show_onboarding {
+        if !self.vm.has_active_modal() {
             self.handle_shortcuts(ctx);
         }
 
@@ -317,6 +329,18 @@ impl MitmoraApp {
 
         if self.vm.show_onboarding {
             views::onboarding::show_onboarding(ctx, &mut self.vm, &tokens);
+        } else if self.vm.group_editor.is_some() {
+            views::groups::show(ctx, &mut self.vm, &tokens);
+        } else if self.vm.replay_queue.visible {
+            views::replay::show(ctx, &mut self.vm);
+        } else if self.vm.sessions.visible {
+            views::sessions::show(ctx, &mut self.vm);
+        } else if self.vm.recording_editor.is_some() {
+            views::recording::editor(ctx, &mut self.vm, &tokens);
+        } else if self.vm.flow_review.is_some() {
+            views::flow_review::show(ctx, &mut self.vm, &tokens);
+        } else if self.vm.capture.diagnostics.is_some() {
+            views::diagnostics::show(ctx, &mut self.vm, &tokens);
         } else {
             views::plugin_jobs::show(ctx, &mut self.vm, &tokens);
             views::plugin_actions::palette(ctx, &mut self.vm);
@@ -415,6 +439,13 @@ impl MitmoraApp {
         if self.vm.plugin_tasks.palette.is_some() {
             return;
         }
+        if self.vm.active_page == ActivePage::Flows
+            && self.vm.detail_matches.current().is_some()
+            && ctx.input(|i| i.key_pressed(Key::F3))
+        {
+            self.vm.step_match(ctx.input(|i| i.modifiers.shift));
+            return;
+        }
         if ctx.wants_keyboard_input() {
             return;
         }
@@ -461,6 +492,10 @@ impl MitmoraApp {
 }
 
 impl eframe::App for MitmoraApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.vm.flush_recovery();
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.pump_host(ctx);
         self.render(ctx);

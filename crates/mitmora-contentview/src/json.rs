@@ -6,7 +6,7 @@
 
 use serde::de::IgnoredAny;
 
-use crate::{ContentView, Error, Line, Metadata, Span, TokenKind, View};
+use crate::{ContentView, Error, Line, Metadata, SourceRow, Span, TokenKind, View};
 
 /// Pretty-prints JSON payloads with token highlighting.
 #[derive(Debug, Default, Clone, Copy)]
@@ -47,7 +47,13 @@ impl ContentView for JsonView {
             .map_err(|err| Error::Decode(format!("invalid JSON: {err}")))?;
         let text = std::str::from_utf8(data)
             .map_err(|err| Error::Decode(format!("invalid JSON: {err}")))?;
-        let value = Parser { text, pos: 0 }
+        let mut parser = Parser {
+            text,
+            pos: 0,
+            rows: Vec::new(),
+        };
+        parser.begin_row();
+        let value = parser
             .value()
             .ok_or_else(|| Error::Decode("invalid JSON".into()))?;
         let mut lines = Vec::new();
@@ -56,7 +62,12 @@ impl ContentView for JsonView {
         if !current.is_empty() {
             lines.push(Line::new(current));
         }
-        Ok(View::new("JSON", lines))
+        debug_assert_eq!(parser.rows.len(), lines.len());
+        Ok(View {
+            description: "JSON".into(),
+            lines,
+            source_rows: parser.rows,
+        })
     }
 }
 
@@ -92,9 +103,26 @@ enum Node<'a> {
 struct Parser<'a> {
     text: &'a str,
     pos: usize,
+    rows: Vec<SourceRow>,
 }
 
 impl<'a> Parser<'a> {
+    fn begin_row(&mut self) {
+        self.skip_ws();
+        self.rows.push(SourceRow {
+            offset: self.pos,
+            end: None,
+        });
+    }
+
+    fn close_row(&mut self, start: usize) {
+        self.rows[start].end = Some(self.rows.len());
+        self.rows.push(SourceRow {
+            offset: self.pos - 1,
+            end: None,
+        });
+    }
+
     fn skip_ws(&mut self) {
         let rest = &self.text.as_bytes()[self.pos..];
         self.pos += rest.iter().take_while(|b| b.is_ascii_whitespace()).count();
@@ -168,9 +196,12 @@ impl<'a> Parser<'a> {
         if self.eat(b']') {
             return Some(Node::Array(items));
         }
+        let start = self.rows.len() - 1;
         loop {
+            self.begin_row();
             items.push(self.value()?);
             if self.eat(b']') {
+                self.close_row(start);
                 return Some(Node::Array(items));
             }
             if !self.eat(b',') {
@@ -185,14 +216,16 @@ impl<'a> Parser<'a> {
         if self.eat(b'}') {
             return Some(Node::Object(members));
         }
+        let start = self.rows.len() - 1;
         loop {
-            self.peek()?;
+            self.begin_row();
             let key = self.string()?;
             if !self.eat(b':') {
                 return None;
             }
             members.push((key, self.value()?));
             if self.eat(b'}') {
+                self.close_row(start);
                 return Some(Node::Object(members));
             }
             if !self.eat(b',') {

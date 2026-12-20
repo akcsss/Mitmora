@@ -38,6 +38,23 @@ pub const RULES_PLUGIN_ID: &str = "mitmora.rules";
 /// Bundled certificate setup page served via the proxy.
 pub const ONBOARDING_PLUGIN_ID: &str = "mitmora.onboarding";
 
+impl crate::Runtime {
+    /// Snapshot of the compiled rule set, including settings and loaded rule packs.
+    /// A disabled engine suppresses every rule, irrespective of its provider.
+    pub fn rule_definitions(&self) -> Vec<crate::RuleDefinition> {
+        let Some(handler) = self.plugins.rules_hook.current() else {
+            return Vec::new();
+        };
+        let mut definitions = handler.0.definitions();
+        if !self.is_plugin_active(RULES_PLUGIN_ID) {
+            for definition in &mut definitions {
+                definition.enabled = false;
+            }
+        }
+        definitions
+    }
+}
+
 /// The rule engine's flow hook; supports live replacement when plugins reload dynamically.
 #[derive(Default)]
 struct RulesHook {
@@ -259,20 +276,25 @@ impl PluginManager {
         name: &str,
         values: &[&str],
     ) -> Result<(), crate::ServiceError> {
+        self.update_rules(|options| options.set(name, values))
+    }
+
+    /// Compile once before publishing either the definitions or the new options.
+    pub(crate) fn update_rules(
+        &self,
+        edit: impl FnOnce(&mut RuleOptions) -> Result<(), crate::RuleError>,
+    ) -> Result<(), crate::ServiceError> {
         let _changes = self.lock_changes();
+        let mut candidate = self.rule_options();
+        let invalid =
+            |err: crate::RuleError| crate::ServiceError::new("invalid_option", err.to_string());
+        edit(&mut candidate).map_err(invalid)?;
+        let rules = compile_rules(&candidate, &self.host()).map_err(invalid)?;
         let mut guard = self
             .rule_options
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut candidate = guard.clone();
-        candidate
-            .set(name, values)
-            .map_err(|err| crate::ServiceError::new("invalid_option", err.to_string()))?;
-        // Validate rules syntax and referenced paths before swapping.
-        let _ = Rules::new(&candidate)
-            .map_err(|err| crate::ServiceError::new("invalid_option", err.to_string()))?;
-        let host = self.host();
-        apply_rules(&candidate, &host, &self.rules_hook);
+        self.rules_hook.set(rules);
         *guard = candidate;
         Ok(())
     }
@@ -689,10 +711,24 @@ fn build_host(
 }
 
 fn apply_rules(rule_options: &RuleOptions, host: &PluginHost, hook: &RulesHook) {
-    let Ok(mut rules) = Rules::new(rule_options) else {
-        tracing::error!("failed to rebuild base rules during plugin reload");
-        return;
-    };
+    match compile_rules(rule_options, host) {
+        Ok(rules) => hook.set(rules),
+        Err(err) => {
+            tracing::error!(%err, "failed to rebuild base rules during plugin reload");
+            if !rule_options.groups.is_empty() {
+                let mut fallback = rule_options.clone();
+                fallback.groups.clear();
+                if let Ok(rules) = compile_rules(&fallback, host) {
+                    tracing::warn!("applied base rules without rule groups after reload failure");
+                    hook.set(rules);
+                }
+            }
+        }
+    }
+}
+
+fn compile_rules(rule_options: &RuleOptions, host: &PluginHost) -> Result<Rules, crate::RuleError> {
+    let mut rules = Rules::new(rule_options)?;
     for loaded in host.rules() {
         let Some(activation) = host.activation(&loaded.plugin) else {
             continue;
@@ -706,7 +742,7 @@ fn apply_rules(rule_options: &RuleOptions, host: &PluginHost, hook: &RulesHook) 
             tracing::warn!(plugin = %loaded.plugin, rule = %loaded.rule.id, %error, "rule skipped");
         }
     }
-    hook.set(rules);
+    Ok(rules)
 }
 
 fn report(host: &PluginHost) {

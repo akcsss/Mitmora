@@ -15,42 +15,48 @@ impl Session {
     /// Answers a `CONNECT` request and serves the tunnel.
     pub(super) async fn handle_connect(&mut self, mut flow: HttpFlow) -> Next {
         self.context.addons.http_connect(&mut flow).await;
+        if crate::network::before_forward(flow.network).await.is_err() {
+            return Next::Close;
+        }
         let address = (flow.request.host.clone(), flow.request.port);
-        if flow.response.is_none() {
-            match self.route.tunnel(&self.context, &address).await {
-                Ok(upstream) => {
-                    flow.server_conn = upstream.info.clone();
-                    self.upstream = Some(upstream);
-                }
+        let tunnel = if flow.response.is_none() {
+            match self.open_tunnel(address.clone()).await {
+                Ok(tunnel) => Some(tunnel),
                 Err(message) => {
                     tracing::debug!(%message, "cannot open tunnel");
                     flow.response = Some(Response::new(502, Headers::new(), message.into_bytes()));
+                    None
                 }
             }
-        }
+        } else {
+            None
+        };
         let response = flow
             .response
             .get_or_insert_with(|| connection_established(&flow.request));
         let established = (200..300).contains(&response.status_code);
-        if let Err(error) = self.send_response(&flow.request, response).await {
+        if let Err(error) = self
+            .send_response(&flow.request, response, flow.network)
+            .await
+        {
             tracing::debug!(%error, "cannot answer CONNECT");
             return Next::Close;
         }
         if !established {
             return Next::Close;
         }
-        let upstream = match self.upstream.take() {
-            Some(upstream) => upstream,
+        let tunnel = match tunnel {
+            Some(tunnel) => tunnel,
             // An addon accepted the tunnel itself.
-            None => match self.route.tunnel(&self.context, &address).await {
-                Ok(upstream) => upstream,
+            None => match self.open_tunnel(address).await {
+                Ok(tunnel) => tunnel,
                 Err(message) => {
                     tracing::debug!(%message, "cannot open tunnel");
                     return Next::Close;
                 }
             },
         };
-        self.serve_tunnel(address, upstream).await
+        self.serve_tunnel(tunnel).await
     }
 }
 

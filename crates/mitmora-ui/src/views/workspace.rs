@@ -8,8 +8,8 @@ use crate::icon::paint_brand_mark;
 use crate::model::{APP_VERSION, ActivePage, AppViewModel, UpdateState};
 use crate::theme::DesignTokens;
 use crate::views::widgets::{
-    card_header, centered_column, page_header, primary_button, row_divider, section_card,
-    subtle_button, two_col_row,
+    card_header, centered_column, page_header, page_title, primary_button, row_divider,
+    section_card, subtle_button, two_col_row,
 };
 use crate::views::{capture, plugins, release_notes};
 
@@ -39,10 +39,29 @@ pub(crate) fn show_workspace_page(ui: &mut Ui, vm: &mut AppViewModel, tokens: &D
                 COLUMN_WIDTH
             };
             centered_column(ui, width, 28.0, |ui| {
-                page_header(ui, &vm.i18n.t(title), "", tokens);
                 match vm.active_page {
-                    ActivePage::Capture => capture::show_capture_cards(ui, vm, tokens),
-                    ActivePage::Plugins => plugins::show_plugin_cards(ui, vm, tokens),
+                    ActivePage::Capture => {
+                        let open = two_col_row(
+                            ui,
+                            180.0,
+                            |ui| {
+                                page_title(ui, &vm.i18n.t(title), tokens);
+                            },
+                            |ui| {
+                                subtle_button(ui, &vm.i18n.t("diagnostics-title"), false, tokens)
+                                    .clicked()
+                            },
+                        );
+                        if open {
+                            vm.capture.diagnostics = Some(Default::default());
+                        }
+                        ui.add_space(tokens.spacing_lg);
+                        capture::show_capture_cards(ui, vm, tokens);
+                    }
+                    ActivePage::Plugins => {
+                        page_header(ui, &vm.i18n.t(title), "", tokens);
+                        plugins::show_plugin_cards(ui, vm, tokens);
+                    }
                     ActivePage::Flows | ActivePage::Settings | ActivePage::PluginTool => {}
                 }
                 ui.add_space(28.0);

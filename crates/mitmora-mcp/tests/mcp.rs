@@ -188,6 +188,89 @@ async fn rmcp_client_lists_and_calls_tools_and_security_guards_reject_bad_reques
 }
 
 #[tokio::test]
+async fn read_only_history_requires_explicit_grants_even_for_a_known_id() {
+    use mitmora_runtime::sessions::SaveAs;
+    let dir = tempfile::tempdir().unwrap();
+    let rt = Arc::new(
+        Runtime::build(RuntimeConfig {
+            data_dir: Some(dir.path().into()),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    rt.store().upsert(sample_flow());
+    let session = rt
+        .save_session(SaveAs::Named("sample".into()), &rt.prepare_export(None))
+        .unwrap();
+    rt.clear();
+    let server = start_server(
+        Arc::clone(&rt),
+        McpConfig {
+            listen_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            read_only: true,
+            require_token: true,
+            token: Some("session-test".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(server.endpoint_url())
+            .auth_header("session-test"),
+    );
+    let client = ().serve(transport).await.unwrap();
+    let mut detail = CallToolRequestParams::new("get_saved_flow");
+    detail.arguments = json_args(json!({"session_id":session.id,"index":0}));
+    let denied = client.call_tool(detail.clone()).await.unwrap();
+    assert_eq!(denied.is_error, Some(true));
+    rt.set_session_flags(&session.id, false, true).unwrap();
+    let list = client
+        .call_tool(CallToolRequestParams::new("list_saved_sessions"))
+        .await
+        .unwrap();
+    assert!(
+        list.content[0]
+            .as_text()
+            .unwrap()
+            .text
+            .contains(&session.id)
+    );
+    let mut search = CallToolRequestParams::new("search_saved_sessions");
+    search.arguments = json_args(json!({"session_ids":[session.id], "query":"hello"}));
+    let hits = client.call_tool(search).await.unwrap();
+    assert!(
+        hits.content[0]
+            .as_text()
+            .unwrap()
+            .text
+            .contains("api.demo.test")
+    );
+    let allowed = client.call_tool(detail.clone()).await.unwrap();
+    assert_ne!(allowed.is_error, Some(true));
+    assert!(
+        allowed.content[0]
+            .as_text()
+            .unwrap()
+            .text
+            .contains("/hello")
+    );
+    rt.set_session_flags(&session.id, false, false).unwrap();
+    assert_eq!(client.call_tool(detail).await.unwrap().is_error, Some(true));
+    for bad_id in [
+        "../settings",
+        "autosave",
+        "draft-00000000-0000-0000-0000-000000000000",
+    ] {
+        let mut bad = CallToolRequestParams::new("get_saved_flow");
+        bad.arguments = json_args(json!({"session_id": bad_id, "index": 0}));
+        assert_eq!(client.call_tool(bad).await.unwrap().is_error, Some(true));
+    }
+    assert_eq!(rt.count(None).unwrap(), 0);
+    client.cancel().await.unwrap();
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn read_only_mode_hides_and_rejects_write_tools() {
     let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
     let server = start_server(

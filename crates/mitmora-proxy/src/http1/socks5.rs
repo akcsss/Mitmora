@@ -39,8 +39,8 @@ impl Session {
         };
         self.client.buf.advance(len);
         let address = (host, port);
-        let upstream = match self.route.tunnel(&self.context, &address).await {
-            Ok(upstream) => upstream,
+        let tunnel = match self.open_tunnel(address).await {
+            Ok(tunnel) => tunnel,
             Err(message) => {
                 tracing::debug!(%message, "cannot open SOCKS5 connection");
                 self.send_socks(&Reply::HostUnreachable.encode()).await;
@@ -50,7 +50,7 @@ impl Session {
         if !self.send_socks(&Reply::Succeeded.encode()).await {
             return Next::Close;
         }
-        self.serve_tunnel(address, upstream).await
+        self.serve_tunnel(tunnel).await
     }
 
     /// Reads until `parse` finds a complete message. On a protocol error the reply it calls for

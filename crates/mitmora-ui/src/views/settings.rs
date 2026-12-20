@@ -4,7 +4,7 @@
 
 use egui::{Margin, RichText, ScrollArea, TextEdit, Ui};
 use egui_phosphor::regular as icons;
-use mitmora_runtime::{ModeState, OptionGroup, OptionMeta, OptionValue};
+use mitmora_runtime::{ModeState, OptionGroup, OptionMeta, OptionValue, RuleDefinition};
 
 use crate::model::{AppViewModel, SettingsCategory};
 use crate::theme::DesignTokens;
@@ -13,13 +13,13 @@ use crate::views::widgets::{
     section_card, sidebar_nav_item, status_dot, subtle_button, title_block, toggle_switch,
     two_col_row, value_chip,
 };
-use crate::views::{appearance, mcp, system, workspace};
+use crate::views::{appearance, mcp, rules, system, workspace};
 
 /// Maximum width of the settings card column.
 const COLUMN_WIDTH: f32 = 760.0;
 
 /// Category navigation entries: category, icon, title key and page description key.
-const CATEGORIES: [(SettingsCategory, &str, &str, &str); 10] = [
+const CATEGORIES: [(SettingsCategory, &str, &str, &str); 11] = [
     (
         SettingsCategory::All,
         icons::SQUARES_FOUR,
@@ -55,6 +55,12 @@ const CATEGORIES: [(SettingsCategory, &str, &str, &str); 10] = [
         icons::HAND_PALM,
         "settings-group-interception",
         "settings-group-interception-desc",
+    ),
+    (
+        SettingsCategory::Rules,
+        icons::LIST_CHECKS,
+        "settings-group-rules",
+        "settings-group-rules-desc",
     ),
     (
         SettingsCategory::Hosts,
@@ -101,7 +107,7 @@ const GROUPS: [(OptionGroup, SettingsCategory, &str); 6] = [
     ),
     (
         OptionGroup::Rules,
-        SettingsCategory::Interception,
+        SettingsCategory::Rules,
         "settings-group-rules",
     ),
     (
@@ -121,16 +127,21 @@ pub(crate) fn show_settings_nav(ui: &mut Ui, vm: &mut AppViewModel, tokens: &Des
             .color(tokens.text_primary),
     );
     ui.add_space(tokens.spacing_md);
-    ui.add(
-        TextEdit::singleline(&mut vm.settings_search)
-            .margin(Margin::symmetric(8, 5))
-            .hint_text(format!(
-                "{} {}",
-                icons::MAGNIFYING_GLASS,
-                vm.i18n.t("settings-search")
-            ))
-            .desired_width(f32::INFINITY),
-    );
+    if ui
+        .add(
+            TextEdit::singleline(&mut vm.settings_search)
+                .margin(Margin::symmetric(8, 5))
+                .hint_text(format!(
+                    "{} {}",
+                    icons::MAGNIFYING_GLASS,
+                    vm.i18n.t("settings-search")
+                ))
+                .desired_width(f32::INFINITY),
+        )
+        .changed()
+    {
+        vm.rules.clear_focus();
+    }
     ui.add_space(tokens.spacing_md);
     ui.spacing_mut().item_spacing.y = 2.0;
     for (cat, icon, key, _) in CATEGORIES {
@@ -201,10 +212,13 @@ pub(crate) fn show_settings_content(ui: &mut Ui, vm: &mut AppViewModel, tokens: 
                         continue;
                     }
                     let matching = matching_options(vm, group, &query);
-                    if matching.is_empty() {
+                    let rules = group == OptionGroup::Rules && rules::matches_groups(vm, &query);
+                    if matching.is_empty() && !rules {
                         continue;
                     }
-                    if let Some(change) = show_group_card(ui, vm, title_key, &matching, tokens) {
+                    if let Some(change) =
+                        show_group_card(ui, vm, title_key, &matching, rules, tokens)
+                    {
                         pending_bool = Some(change);
                     }
                     ui.add_space(tokens.spacing_md);
@@ -241,20 +255,36 @@ pub(crate) fn show_settings_content(ui: &mut Ui, vm: &mut AppViewModel, tokens: 
     }
 }
 
-fn matching_options(vm: &AppViewModel, group: OptionGroup, query: &str) -> Vec<OptionMeta> {
+struct OptionRow {
+    option: OptionMeta,
+    definitions: Vec<RuleDefinition>,
+}
+
+fn matching_options(vm: &AppViewModel, group: OptionGroup, query: &str) -> Vec<OptionRow> {
     vm.options
         .iter()
         .filter(|opt| opt.group == group)
-        .filter(|opt| {
-            query.is_empty()
+        .filter_map(|opt| {
+            let matches = query.is_empty()
                 || opt.name.to_lowercase().contains(query)
                 || vm.option_title(&opt.name).to_lowercase().contains(query)
                 || vm
                     .option_description(&opt.name, &opt.description)
                     .to_lowercase()
-                    .contains(query)
+                    .contains(query);
+            let definitions: Vec<_> = if group == OptionGroup::Rules {
+                vm.rules
+                    .matching(&opt.name, if matches { "" } else { query })
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (matches || !definitions.is_empty()).then(|| OptionRow {
+                option: opt.clone(),
+                definitions,
+            })
         })
-        .cloned()
         .collect()
 }
 
@@ -327,15 +357,26 @@ fn show_group_card(
     ui: &mut Ui,
     vm: &mut AppViewModel,
     title_key: &str,
-    options: &[OptionMeta],
+    options: &[OptionRow],
+    show_groups: bool,
     tokens: &DesignTokens,
 ) -> Option<(String, bool)> {
     let mut change = None;
     section_card(ui, tokens, |ui| {
-        if vm.settings_category == SettingsCategory::All || title_key == "settings-group-rules" {
+        if vm.settings_category == SettingsCategory::All {
             card_header(ui, &vm.i18n.t(title_key), None, tokens);
         }
-        for (idx, opt) in options.iter().enumerate() {
+        if show_groups {
+            rules::show_groups(ui, vm, tokens);
+        }
+        for (
+            idx,
+            OptionRow {
+                option: opt,
+                definitions,
+            },
+        ) in options.iter().enumerate()
+        {
             if idx > 0 {
                 row_divider(ui, tokens);
             } else {
@@ -345,12 +386,15 @@ fn show_group_card(
             let desc = vm.option_description(&opt.name, &opt.description);
             if let OptionValue::Bool(current) = &opt.value {
                 let mut checked = *current;
-                let changed = two_col_row(
-                    ui,
-                    52.0,
-                    |ui| title_block(ui, &title, Some(&opt.name), &desc, tokens),
-                    |ui| toggle_switch(ui, &mut checked, &title, tokens).changed(),
-                );
+                let changed =
+                    rules::highlight(ui, &mut vm.rules, definitions.first(), tokens, |ui| {
+                        two_col_row(
+                            ui,
+                            52.0,
+                            |ui| title_block(ui, &title, Some(&opt.name), &desc, tokens),
+                            |ui| toggle_switch(ui, &mut checked, &title, tokens).changed(),
+                        )
+                    });
                 if changed {
                     change = Some((opt.name.clone(), checked));
                 }
@@ -374,7 +418,7 @@ fn show_group_card(
                 if changed {
                     vm.set_proxy_lan(lan);
                 }
-            } else if matches!(opt.name.as_str(), "mode" | "upstream_auth") {
+            } else if opt.name == "mode" {
                 let (display, muted) = match (&*opt.name, &opt.value) {
                     ("mode", OptionValue::StringList(modes)) if !modes.is_empty() => (
                         modes
@@ -397,6 +441,9 @@ fn show_group_card(
                 );
             } else {
                 edit_option(ui, vm, opt, &title, &desc, tokens);
+                for definition in definitions {
+                    rules::show_definition(ui, vm, definition, tokens);
+                }
             }
         }
     });
@@ -414,6 +461,7 @@ fn edit_option(
     tokens: &DesignTokens,
 ) {
     let port = opt.name == "listen_port";
+    let secret = opt.name == "upstream_auth";
     let list = matches!(opt.value, OptionValue::StringList(_));
     let current = match &opt.value {
         _ if port => vm
@@ -432,7 +480,11 @@ fn edit_option(
         235.0,
         |ui| title_block(ui, title, Some(&opt.name), desc, tokens),
         |ui| {
-            let (display, muted) = if port {
+            let (display, muted) = if opt.name == "upstream_proxy" && current.is_empty() {
+                (vm.i18n.t("route-direct"), false)
+            } else if opt.group == OptionGroup::Rules {
+                (vm.i18n.t("rule-edit"), false)
+            } else if port {
                 (current.clone(), false)
             } else {
                 option_display(vm, &opt.value)
@@ -455,14 +507,17 @@ fn edit_option(
         },
     );
     if open {
-        vm.option_edits.insert(opt.name.clone(), current);
+        vm.option_edits.insert(
+            opt.name.clone(),
+            if secret { String::new() } else { current },
+        );
         return;
     }
     if !editing {
         return;
     }
     let hint = vm.i18n.t("settings-one-per-line");
-    let session = matches!(opt.group, OptionGroup::Rules | OptionGroup::Interception)
+    let session = (secret || matches!(opt.group, OptionGroup::Rules | OptionGroup::Interception))
         .then(|| vm.i18n.t("settings-session"));
     let (apply_label, cancel_label) = (vm.i18n.t("settings-apply"), vm.i18n.t("plugin-cancel"));
     let Some(draft) = vm.option_edits.get_mut(&opt.name) else {
@@ -471,19 +526,31 @@ fn edit_option(
     ui.add_space(tokens.spacing_sm);
     let (apply, cancel) = ui
         .add_enabled_ui(!busy, |ui| {
-            let editor = if list {
-                TextEdit::multiline(draft)
-                    .desired_rows(3)
-                    .hint_text(hint.as_str())
+            let response = if opt.name == "upstream_proxy" {
+                edit_upstream(ui, draft, &vm.i18n)
+            } else if secret {
+                ui.add(
+                    TextEdit::singleline(draft)
+                        .password(true)
+                        .id_salt("proxy-auth")
+                        .hint_text(vm.i18n.t("route-auth-hint"))
+                        .desired_width(f32::INFINITY),
+                )
             } else {
-                TextEdit::singleline(draft)
+                let editor = if list {
+                    TextEdit::multiline(draft)
+                        .desired_rows(3)
+                        .hint_text(hint.as_str())
+                } else {
+                    TextEdit::singleline(draft)
+                };
+                ui.add(
+                    editor
+                        .id_salt(&opt.name)
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::symmetric(8, 5)),
+                )
             };
-            let response = ui.add(
-                editor
-                    .id_salt(&opt.name)
-                    .desired_width(f32::INFINITY)
-                    .margin(Margin::symmetric(8, 5)),
-            );
             let enter =
                 !list && response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let escape = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -529,10 +596,60 @@ fn edit_option(
                 .map(str::to_owned)
                 .collect()
         } else {
-            vec![draft.trim().to_owned()]
+            vec![if secret {
+                draft.clone()
+            } else {
+                draft.trim().to_owned()
+            }]
         };
         vm.set_option_from_ui(&opt.name, values);
     }
+}
+
+/// Keep the scheme and address in one draft so cancel, apply and validation work like
+/// every other scalar setting. The wire value is the same URL accepted by the CLI.
+fn edit_upstream(ui: &mut Ui, draft: &mut String, i18n: &crate::i18n::I18n) -> egui::Response {
+    let choices = [
+        ("", i18n.t("route-direct")),
+        ("http", "HTTP".to_owned()),
+        ("https", "HTTPS".to_owned()),
+        ("socks5", i18n.t("route-local-dns")),
+        ("socks5h", i18n.t("route-proxy-dns")),
+    ];
+    let (scheme, address) = draft.split_once("://").unwrap_or_default();
+    let mut selected = choices
+        .iter()
+        .position(|(name, _)| *name == scheme)
+        .unwrap_or(0);
+    let mut address = address.to_owned();
+    let response = ui
+        .horizontal_wrapped(|ui| {
+            let menu = egui::ComboBox::from_id_salt("upstream-scheme")
+                .selected_text(&choices[selected].1)
+                .show_ui(ui, |ui| {
+                    for (idx, (_, label)) in choices.iter().enumerate() {
+                        ui.selectable_value(&mut selected, idx, label);
+                    }
+                });
+            if selected == 0 {
+                menu.response
+            } else {
+                ui.add(
+                    TextEdit::singleline(&mut address)
+                        .id_salt("upstream-address")
+                        .hint_text("host:port")
+                        .desired_width(240.0)
+                        .margin(Margin::symmetric(8, 5)),
+                )
+            }
+        })
+        .inner;
+    if selected == 0 {
+        draft.clear();
+    } else {
+        *draft = format!("{}://{address}", choices[selected].0);
+    }
+    response
 }
 
 /// Display text for a non-boolean option value; `true` marks a muted "unset" value.

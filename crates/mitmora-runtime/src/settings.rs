@@ -33,6 +33,9 @@ pub(crate) struct PluginSettings {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Settings {
+    pub(crate) rule_groups: Vec<crate::RuleGroup>,
+    pub(crate) session_flags: BTreeMap<String, crate::sessions::Flags>,
+    pub(crate) recording: Option<crate::RecordingOptions>,
     /// Runtime options changed by the user, by option name.
     pub(crate) options: BTreeMap<String, Vec<String>>,
     pub(crate) plugins: PluginSettings,
@@ -52,14 +55,38 @@ pub(crate) struct SettingsFile {
 }
 
 impl SettingsFile {
-    /// Loads `path`; a missing file means defaults.
+    /// Loads `path`; a missing file means defaults. Any legacy persisted `upstream_auth`
+    /// entry is scrubbed from disk immediately so credentials never remain at rest.
     pub(crate) fn load(path: Option<PathBuf>) -> Self {
-        let current = path.as_deref().map(read).unwrap_or_default();
+        let mut current = path.as_deref().map(read).unwrap_or_default();
+        let had_auth = current.options.remove("upstream_auth").is_some();
+        let mut unsaved = None;
+        if had_auth
+            && let Some(path) = &path
+            && let Err(error) = write(path, &current)
+        {
+            tracing::warn!(%error, path = %path.display(), "cannot scrub legacy upstream_auth from settings");
+            unsaved = Some(format!(
+                "cannot save settings to {}: {error}",
+                path.display()
+            ));
+        }
         Self {
             path,
             current: Mutex::new(current),
-            unsaved: Mutex::new(None),
+            unsaved: Mutex::new(unsaved),
         }
+    }
+
+    /// Read only the requested snapshot's permissions when scanning a library.
+    pub(crate) fn session_flags(&self, id: &str) -> crate::sessions::Flags {
+        self.current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .session_flags
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// A copy of the current settings.

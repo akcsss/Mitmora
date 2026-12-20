@@ -29,7 +29,7 @@ pub use icon::{app_icon, app_icon_sized};
 pub use model::{
     APP_VERSION, AboutPage, ActivePage, AppViewModel, CaptureKind, CaptureState, CatalogAction,
     ClickModifiers, DEFAULT_WIREGUARD_PORT, DetailCache, EditDraft, FileDialogRequest, FlowRow,
-    FlowSelection, HarScope, HostList, HostSort, InstallPathKind, McpController, McpStatus,
+    FlowScope, FlowSelection, HostList, HostSort, InstallPathKind, McpController, McpStatus,
     NoopMcpController, PLUGIN_VIEW_PREFIX, PendingInstall, PickedFiles, PluginActionItem,
     PluginContentView, PluginContributions, PluginDetailTab, PluginNotice, PluginPage, PluginTab,
     PluginTask, PluginTheme, PluginTool, ProcessGroup, ProcessPicker, ProcessTarget, QuickFilter,

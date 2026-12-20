@@ -45,6 +45,19 @@ pub(super) struct Entry {
     pub resource_type: Option<String>,
     #[serde(rename = "_webSocketMessages", skip_serializing_if = "Option::is_none")]
     pub web_socket_messages: Option<Vec<WebSocketEntry>>,
+    #[serde(rename = "_mitmoraInProgress", skip_serializing_if = "Option::is_none")]
+    pub in_progress: Option<bool>,
+    #[serde(
+        rename = "_mitmoraWebSocketOmitted",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub omitted: Option<OmittedMessages>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct OmittedMessages {
+    pub messages: u64,
+    pub bytes: u64,
 }
 
 #[derive(Serialize, Deserialize, Default)]

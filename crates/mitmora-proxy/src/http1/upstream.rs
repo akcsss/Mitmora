@@ -21,7 +21,42 @@ use crate::stream::BoxStream;
 use crate::tls::record_handshake;
 
 /// How long establishing a TCP connection to the upstream server may take.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Resolves a destination once, checking exactly the addresses we will connect to.
+pub(crate) async fn resolve_checked(
+    address: &(String, u16),
+    listeners: Option<&ListenerRegistry>,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let (host, port) = address;
+    let target = display_address(host, *port);
+    let resolved: Vec<std::net::SocketAddr> =
+        if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+            vec![std::net::SocketAddr::new(ip, *port)]
+        } else {
+            match tokio::time::timeout_at(deadline, lookup_host((host.as_str(), *port))).await {
+                Ok(Ok(addrs)) => addrs.collect(),
+                Ok(Err(error)) => {
+                    return Err(format!("Server connection to {target} failed: {error}"));
+                }
+                Err(_) => return Err(format!("Server connection to {target} timed out")),
+            }
+        };
+    if resolved.is_empty() {
+        return Err(format!(
+            "Server connection to {target} failed: could not resolve address"
+        ));
+    }
+    if let Some(registry) = listeners
+        && resolved.iter().any(|&addr| registry.is_self(addr))
+    {
+        return Err(format!(
+            "Request destination unknown: refusing to connect to proxy's own listening address {target}"
+        ));
+    }
+    Ok(resolved)
+}
 
 /// An open connection to an upstream server.
 pub(crate) struct Upstream {
@@ -47,30 +82,7 @@ impl Upstream {
         let target = display_address(host, *port);
         let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
 
-        let resolved: Vec<std::net::SocketAddr> =
-            if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-                vec![std::net::SocketAddr::new(ip, *port)]
-            } else {
-                match tokio::time::timeout_at(deadline, lookup_host((host.as_str(), *port))).await {
-                    Ok(Ok(addrs)) => addrs.collect(),
-                    Ok(Err(error)) => {
-                        return Err(format!("Server connection to {target} failed: {error}"));
-                    }
-                    Err(_) => return Err(format!("Server connection to {target} timed out")),
-                }
-            };
-        if resolved.is_empty() {
-            return Err(format!(
-                "Server connection to {target} failed: could not resolve address"
-            ));
-        }
-        if let Some(registry) = listeners
-            && resolved.iter().any(|&addr| registry.is_self(addr))
-        {
-            return Err(format!(
-                "Request destination unknown: refusing to connect to proxy's own listening address {target}"
-            ));
-        }
+        let resolved = resolve_checked(address, listeners, deadline).await?;
 
         let mut last_error: Option<io::Error> = None;
         let mut connected = None;

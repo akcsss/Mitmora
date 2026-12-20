@@ -120,8 +120,8 @@ pub(crate) enum PluginAction {
 #[derive(Debug, Args)]
 pub(crate) struct RunArgs {
     /// Proxy mode specification, e.g. `regular`, `socks5`, `upstream:http://host:port`,
-    /// `reverse:https://host` or `regular@8081`; repeat to run
-    /// several modes side by side.
+    /// `upstream:socks5h://host:1080`, `reverse:https://host` or `regular@8081`.
+    /// Repeat to run several modes side by side.
     #[arg(short = 'm', long = "mode", value_name = "MODE")]
     mode: Vec<String>,
     /// Address to listen on, as HOST:PORT (default 127.0.0.1:8080).

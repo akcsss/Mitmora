@@ -5,6 +5,14 @@
 
 #[cfg(test)]
 mod common;
+#[path = "view_model/editor.rs"]
+mod editor;
+#[path = "view_model/payload.rs"]
+mod payload;
+#[path = "view_model/search.rs"]
+mod search;
+#[path = "view_model/sessions.rs"]
+mod sessions;
 
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -70,6 +78,82 @@ fn make_http_flow(
 }
 
 #[test]
+fn clearing_a_filtered_capture_cancels_breakpoints_only_after_confirmation() {
+    use mitmora_ui::model::review::ReviewSummary;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    let fixture = common::system_fixture(SystemProxySnapshot::default(), false);
+    let runtime = &fixture.runtime;
+    let mut vm = AppViewModel::new(Arc::clone(runtime), Arc::new(NoopMcpController));
+    vm.intercept_filter_text = "~u /hold".into();
+    vm.apply_intercept_filter();
+    let proxy = vm.running_proxy_addr().unwrap();
+    for i in 0..98 {
+        let path = if i < 8 { "/visible" } else { "/other" };
+        runtime
+            .store()
+            .upsert(make_http_flow("example.org", path, 200, "text/plain", ""));
+    }
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = origin.local_addr().unwrap();
+    let mut clients = Vec::new();
+    for i in 0..2 {
+        let mut client = TcpStream::connect(proxy).unwrap();
+        write!(
+            client,
+            "GET http://{target}/hold/{i} HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        clients.push(client);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while vm.intercepted_count() != 2 || runtime.store().len() != 100 {
+        assert!(
+            Instant::now() < deadline,
+            "both proxy requests must reach the breakpoint"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    vm.reload_all_flows();
+    vm.set_query("/visible".into());
+    vm.dispatch_action(UiActionId::ClearFlows);
+    assert_eq!(
+        vm.review_summary(),
+        Some(ReviewSummary::Clear {
+            total: 100,
+            hidden: 92,
+            intercepted: 2,
+        })
+    );
+    vm.cancel_flow_review();
+    assert_eq!(runtime.store().len(), 100);
+    assert_eq!(vm.intercepted_count(), 2);
+    vm.set_query(String::new());
+    assert_eq!(vm.visible_ids().len(), 100);
+    vm.dispatch_action(UiActionId::ClearFlows);
+    vm.confirm_flow_review();
+    assert_eq!(vm.intercepted_count(), 0);
+    for client in clients {
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut byte = [0; 1];
+        let closed = client.peek(&mut byte);
+        assert!(
+            matches!(closed, Ok(0))
+                || matches!(&closed, Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset),
+            "expected the held connection to close, got {closed:?}"
+        );
+    }
+    assert!(
+        runtime.store().is_empty(),
+        "final proxy callbacks repopulated the cleared list"
+    );
+    assert!(runtime.device_reports().is_empty());
+}
+
+#[test]
 fn clearing_flows_releases_rows_rendered_bodies_and_edit_drafts() {
     let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
     let mut vm = AppViewModel::new(Arc::clone(&runtime), Arc::new(NoopMcpController));
@@ -79,18 +163,20 @@ fn clearing_flows_releases_rows_rendered_bodies_and_edit_drafts() {
         runtime.store().upsert(flow);
         vm.reload_all_flows();
         vm.select_flow(Some(id));
-        assert_eq!(vm.draft.resp_body, "captured body");
+        assert_eq!(vm.draft.resp_body.text, "captured body");
         assert!(vm.detail_cache.resp_rendered.is_some());
         if external {
             runtime.clear();
             vm.poll_events();
         } else {
             vm.dispatch_action(UiActionId::ClearFlows);
+            assert!(vm.review_summary().is_some());
+            vm.confirm_flow_review();
         }
         assert_eq!(vm.rows.capacity(), 0);
         assert_eq!(vm.visible.capacity(), 0);
         assert!(vm.detail_cache.resp_rendered.is_none());
-        assert!(vm.draft.resp_body.is_empty());
+        assert!(vm.draft.resp_body.text.is_empty());
         assert!(vm.draft.baseline.is_none());
         vm.poll_events();
     }
@@ -246,6 +332,8 @@ fn view_model_filters_edits_diffs_exports_and_handles_tls_failures() {
     // Sorting and clear.
     vm.toggle_sort(FlowColumnId::Status);
     vm.dispatch_action(UiActionId::ClearFlows);
+    assert!(vm.review_summary().is_some());
+    vm.confirm_flow_review();
     assert!(vm.rows.is_empty());
 }
 
@@ -276,6 +364,8 @@ fn performance_filters_and_sorts_100k_flows() {
                 intercepted: false,
                 has_error: is_err,
                 is_websocket: false,
+                websocket_active: false,
+                source: None,
                 is_http: true,
                 message_count: None,
                 search_haystack,
@@ -939,27 +1029,33 @@ fn edit_draft_sends_only_the_fields_the_user_changed() {
         method: "POST".into(),
         url: "https://a.test/x".into(),
         req_headers: "Content-Encoding: gzip".into(),
-        req_body: "\u{fffd}binary".into(),
+        req_body: mitmora_ui::model::draft::DraftBody {
+            text: "\u{fffd}binary".into(),
+            ..Default::default()
+        },
         status_code: "200".into(),
         resp_headers: "Content-Type: text/plain".into(),
-        resp_body: "hello".into(),
+        resp_body: mitmora_ui::model::draft::DraftBody {
+            text: "hello".into(),
+            ..Default::default()
+        },
         ..Default::default()
     }
     .with_baseline();
 
-    let untouched = draft.to_patch(true);
+    let untouched = draft.try_to_patch(true).unwrap();
     assert_eq!(untouched, mitmora_runtime::FlowPatch::default());
 
     draft.req_headers = "Content-Encoding: gzip\nX-New: 1".into();
-    let patch = draft.to_patch(true);
+    let patch = draft.try_to_patch(true).unwrap();
     let request = patch.request.unwrap();
     assert!(request.headers.is_some());
     assert!(request.decoded_body.is_none() && request.body.is_none());
     assert!(request.method.is_none() && request.url.is_none());
     assert!(patch.response.is_none());
 
-    draft.resp_body = "edited".into();
-    let response = draft.to_patch(true).response.unwrap();
+    draft.resp_body.text = "edited".into();
+    let response = draft.try_to_patch(true).unwrap().response.unwrap();
     assert_eq!(response.decoded_body.as_deref(), Some(&b"edited"[..]));
     assert!(response.headers.is_none());
 }
@@ -1091,14 +1187,14 @@ fn a_dialog_callback_the_host_drops_counts_as_cancelled() {
     let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
     let mut vm = AppViewModel::new(runtime, Arc::new(NoopMcpController));
     vm.files.dialogs_available = true;
-    vm.request_har_import();
+    vm.request_capture_import();
     let (_, done) = vm.files.take_dialog().unwrap();
     assert!(vm.files.busy());
     // Like a host whose dialog thread failed to start.
     drop(done);
     vm.poll_file_tasks();
     assert!(!vm.files.busy(), "the UI must not stay busy forever");
-    vm.request_har_import();
+    vm.request_capture_import();
     assert!(
         vm.files.take_dialog().is_some(),
         "and dialogs can be opened again"
@@ -1352,4 +1448,108 @@ fn captured_processes_show_in_their_own_column_and_filter_by_proc() {
     vm.set_filter_text("!~proc chrome".into());
     assert_eq!(vm.visible.len(), 1);
     assert!(vm.rows[vm.visible[0]].process.is_empty());
+}
+
+#[test]
+fn clear_and_single_delete_drop_pinned_diff_baseline() {
+    let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
+    let mut vm = AppViewModel::new(Arc::clone(&runtime), Arc::new(NoopMcpController));
+    let a = make_http_flow("diff.test", "/a", 200, "text/plain", "a");
+    let b = make_http_flow("diff.test", "/b", 200, "text/plain", "b");
+    let (id_a, id_b) = (a.id(), b.id());
+    runtime.store().upsert(a);
+    runtime.store().upsert(b);
+    vm.reload_all_flows();
+
+    vm.select_flow(Some(id_a));
+    vm.dispatch_action(UiActionId::PinForDiff);
+    vm.select_flow(Some(id_b));
+    assert_eq!(vm.diff_left, Some(id_a));
+    assert!(vm.diff_result.is_some());
+
+    // Single delete of the pinned baseline clears diff_left and diff_result.
+    runtime.delete(id_a);
+    vm.poll_events();
+    assert_eq!(vm.diff_left, None);
+    assert!(vm.diff_result.is_none());
+
+    // Clear all also drops diff_left.
+    vm.select_flow(Some(id_b));
+    vm.dispatch_action(UiActionId::PinForDiff);
+    assert_eq!(vm.diff_left, Some(id_b));
+    runtime.clear();
+    vm.poll_events();
+    assert_eq!(vm.diff_left, None);
+    assert!(vm.diff_result.is_none());
+}
+
+#[test]
+fn visible_columns_persist_across_restart_and_honor_legacy_source_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+
+    // Legacy preferences with only `sourceColumn: true` still enable the Source column.
+    std::fs::write(&settings, r#"{"ui":{"sourceColumn":true}}"#).unwrap();
+    let rt = Arc::new(
+        Runtime::build(RuntimeConfig {
+            settings_file: Some(settings.clone()),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let mut vm = AppViewModel::new(rt, Arc::new(NoopMcpController));
+    assert!(vm.visible_columns.contains(&FlowColumnId::Source));
+
+    // Enabling additional columns persists them across restarts.
+    vm.visible_columns.insert(FlowColumnId::Size);
+    vm.visible_columns.insert(FlowColumnId::Duration);
+    assert!(vm.persist_preferences());
+    drop(vm);
+
+    let rt2 = Arc::new(
+        Runtime::build(RuntimeConfig {
+            settings_file: Some(settings),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let vm2 = AppViewModel::new(rt2, Arc::new(NoopMcpController));
+    assert!(vm2.visible_columns.contains(&FlowColumnId::Source));
+    assert!(vm2.visible_columns.contains(&FlowColumnId::Size));
+    assert!(vm2.visible_columns.contains(&FlowColumnId::Duration));
+}
+
+#[test]
+fn failed_replay_queue_start_preserves_batch_for_retry() {
+    let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
+    let flow = make_http_flow("queue.test", "/retry", 200, "text/plain", "ok");
+    let id = flow.id();
+    runtime.store().upsert(flow);
+    let mut vm = AppViewModel::new(runtime, Arc::new(NoopMcpController));
+    vm.reload_all_flows();
+    vm.select_flow(Some(id));
+    vm.review_replay(mitmora_ui::model::FlowScope::Selected);
+    assert!(vm.replay_queue.reviewing());
+
+    // Without a Tokio runtime, starting the queue returns an error; the batch must stay reusable.
+    vm.start_reviewed_replay();
+    assert!(vm.replay_queue.error.is_some());
+    assert!(vm.replay_queue.reviewing());
+    assert!(!vm.replay_queue.running());
+}
+
+#[test]
+fn draft_errors_localize_in_chinese() {
+    let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
+    let flow = make_http_flow("i18n.test", "/edit", 200, "text/plain", "ok");
+    let id = flow.id();
+    runtime.store().upsert(flow);
+    let mut vm = AppViewModel::new(runtime, Arc::new(NoopMcpController));
+    vm.select_flow(Some(id));
+    vm.draft.req_headers = "BrokenHeader".into();
+    let err = vm.preview_draft(false).unwrap_err();
+    assert!(
+        err.contains("第 1 行"),
+        "expected Chinese error, got: {err}"
+    );
 }

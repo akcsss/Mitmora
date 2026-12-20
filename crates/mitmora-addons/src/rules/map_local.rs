@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use bytes::Bytes;
 use mitmora_filter::Filter;
 use mitmora_model::urlencoded::percent_decode;
-use mitmora_model::{Headers, HttpFlow, Response};
+use mitmora_model::{Headers, HttpFlow, Response, RuleOutcome, RuleStage};
 use regex::Regex;
 
 use super::spec::parse_spec;
-use super::{Guarded, SERVER, matches};
+use super::{Guarded, SERVER, request_stage};
 
 /// One `[/flow-filter]/url-regex/file-or-directory` rule.
 #[derive(Debug)]
@@ -43,10 +43,7 @@ impl MapLocal {
 
     /// The files that may answer `url`, in order of preference; `None` if the rule does not
     /// apply to the flow.
-    async fn candidates(&self, flow: &HttpFlow, url: &str) -> Option<Vec<PathBuf>> {
-        if !matches(self.filter.as_ref(), flow) {
-            return None;
-        }
+    async fn candidates(&self, url: &str) -> Option<Vec<PathBuf>> {
         let found = self.url.captures(url)?;
         if tokio::fs::metadata(&self.path)
             .await
@@ -108,20 +105,25 @@ fn safe_join(root: &Path, untrusted: &str) -> Option<PathBuf> {
 
 /// Answers the request from the first rule that has a file for it; with a 404 if rules apply
 /// but none of their files exist.
-pub(crate) async fn apply(rules: &[Guarded<MapLocal>], flow: &mut HttpFlow, body_stage: bool) {
+pub(crate) async fn apply(rules: &[Guarded<MapLocal>], flow: &mut HttpFlow, stage: RuleStage) {
     if rules.is_empty() {
         return;
     }
     let url = flow.request.pretty_url();
     let mut tried = Vec::new();
     for guarded in rules {
-        let Some(rule) = guarded.active() else {
-            continue;
-        };
-        if rule.filter.as_ref().is_some_and(Filter::inspects_body) != body_stage {
+        let rule = &guarded.rule;
+        if request_stage(rule.filter.as_ref()) != stage {
             continue;
         }
-        let Some(candidates) = rule.candidates(flow, &url).await else {
+        if let Err(reason) = guarded.meta.check(stage, rule.filter.as_ref(), flow) {
+            guarded.meta.record(flow, stage, reason);
+            continue;
+        }
+        let Some(candidates) = rule.candidates(&url).await else {
+            guarded
+                .meta
+                .record(flow, stage, RuleOutcome::PatternMismatch);
             continue;
         };
         for candidate in &candidates {
@@ -132,9 +134,9 @@ pub(crate) async fn apply(rules: &[Guarded<MapLocal>], flow: &mut HttpFlow, body
                 continue;
             }
             match tokio::fs::read(candidate).await {
-                Ok(contents) if guarded.is_active() => {
+                Ok(contents) if guarded.meta.is_active() => {
                     flow.response = Some(file_response(candidate, contents.into()));
-                    return;
+                    break;
                 }
                 Ok(_) => break,
                 Err(error) => {
@@ -143,11 +145,22 @@ pub(crate) async fn apply(rules: &[Guarded<MapLocal>], flow: &mut HttpFlow, body
                 }
             }
         }
-        tried.push((guarded, candidates));
+        let outcome = if flow.response.is_some() {
+            RuleOutcome::Applied
+        } else if !guarded.meta.is_active() {
+            RuleOutcome::Disabled
+        } else {
+            tried.push((guarded, candidates));
+            RuleOutcome::FileUnavailable
+        };
+        guarded.meta.record(flow, stage, outcome);
+    }
+    if flow.response.is_some() {
+        return;
     }
     let tried: Vec<_> = tried
         .into_iter()
-        .filter(|(guarded, _)| guarded.is_active())
+        .filter(|(guarded, _)| guarded.meta.is_active())
         .flat_map(|(_, candidates)| candidates)
         .collect();
     if !tried.is_empty() {

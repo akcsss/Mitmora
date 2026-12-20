@@ -23,7 +23,7 @@ use super::tunnel::{Raw, Sniffed};
 use super::upstream::Upstream;
 use super::{Destination, HTTP_1_1, Next, Session};
 use crate::clock::now;
-use crate::hooks::{ClientHelloData, TlsFailedData};
+use crate::hooks::{ClientHelloData, TlsFailedData, TunnelEvent};
 use crate::http2;
 use crate::route::Route;
 use crate::server::Context;
@@ -69,6 +69,12 @@ impl Session {
             match upstream.start_tls(config, server_name.clone()).await {
                 Ok(upstream) => Some(upstream),
                 Err(message) => {
+                    let host = data
+                        .client_hello
+                        .server_name
+                        .as_deref()
+                        .unwrap_or(&address.0);
+                    self.report_tunnel(host, address.1, TunnelEvent::UpstreamFailed(&message));
                     // Requests reconnect and report the error to the client.
                     tracing::debug!(%message, "server TLS failed before the client handshake");
                     None
@@ -162,6 +168,7 @@ impl Session {
         // Passing through needs a real server, which the virtual host does not have. The hook
         // may override `ignore_hosts` as anywhere else, but not `tcp_hosts`.
         if data.ignore_connection || self.forces_tcp(&address, Some(&host)) {
+            self.report_tunnel(&host, port, TunnelEvent::Excluded);
             return Next::Close;
         }
         let hello = data.client_hello;

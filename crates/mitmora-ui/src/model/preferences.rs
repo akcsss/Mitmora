@@ -14,6 +14,20 @@ use crate::theme::ThemePreference;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiPreferences {
+    /// Replace the profile's last automatic snapshot on changes.
+    pub autosave: bool,
+    /// Retain unsent drafts across restarts.
+    pub recover_drafts: bool,
+    /// Named templates saved in this profile.
+    pub templates: super::templates::Library,
+    /// Named client sources, keyed by the address observed by the proxy.
+    pub source_aliases: std::collections::BTreeMap<std::net::IpAddr, String>,
+    /// Whether the user opted in to the source column (legacy field; kept for backwards compatibility).
+    pub source_column: bool,
+    /// Ordered keys of visible flow table columns (`None` means legacy/default configuration).
+    pub visible_columns: Option<Vec<String>>,
+    /// Named filters intentionally saved by the user. The live search is not persisted.
+    pub saved_filters: Vec<super::search::SavedFilter>,
     /// `system`, `light` or `dark`.
     pub theme: Option<String>,
     /// Key of the plugin theme in use, if any.
@@ -59,6 +73,21 @@ impl AppViewModel {
             HostSort::Name => "name",
         };
         UiPreferences {
+            autosave: self.recovery.autosave,
+            recover_drafts: self.recovery.drafts,
+            templates: self.templates.saved.clone(),
+            source_aliases: self.sources.aliases.clone(),
+            source_column: self
+                .visible_columns
+                .contains(&crate::extensions::FlowColumnId::Source),
+            visible_columns: Some(
+                crate::extensions::FlowColumnId::ALL
+                    .iter()
+                    .filter(|col| self.visible_columns.contains(col))
+                    .map(|col| col.key().to_owned())
+                    .collect(),
+            ),
+            saved_filters: self.saved_filters.clone(),
             theme: Some(theme_name(self.theme_pref).to_owned()),
             plugin_theme: self.plugin_theme.clone(),
             language: Some(self.i18n.language_code().to_owned()),
@@ -92,6 +121,23 @@ impl AppViewModel {
             self.i18n.set_language(code);
         }
         self.hosts.set_pinned(prefs.pinned_hosts.iter().cloned());
+        self.sources.aliases = prefs.source_aliases;
+        self.templates.saved = prefs.templates;
+        self.recovery.autosave = prefs.autosave;
+        self.recovery.drafts = prefs.recover_drafts;
+        if let Some(columns) = &prefs.visible_columns {
+            let restored: std::collections::HashSet<_> = columns
+                .iter()
+                .filter_map(|key| crate::extensions::FlowColumnId::from_key(key))
+                .collect();
+            if !restored.is_empty() {
+                self.visible_columns = restored;
+            }
+        } else if prefs.source_column {
+            self.visible_columns
+                .insert(crate::extensions::FlowColumnId::Source);
+        }
+        self.saved_filters = prefs.saved_filters;
         if prefs.host_sort.as_deref() == Some("name") {
             self.hosts.set_sort(HostSort::Name);
         }

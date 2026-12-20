@@ -11,4 +11,4 @@
 
 mod store;
 
-pub use store::{EventSink, FlowStore, SpillConfig, StoreEvent, StoreLimits};
+pub use store::{EventSink, FlowStore, SpillConfig, StoreEvent, StoreLimits, StoreUsage};

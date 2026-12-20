@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use uuid::Uuid;
@@ -100,6 +101,8 @@ pub struct ServerConn {
     pub id: ConnectionId,
     /// The `(host, port)` the proxy connects (or connected) to.
     pub address: Option<(String, u16)>,
+    /// Credential-free URL of the actual proxy hop, if the connection was chained.
+    pub via: Option<Arc<str>>,
     /// The resolved remote address once connected.
     pub peername: Option<SocketAddr>,
     /// The proxy's local address of the connection.
@@ -120,6 +123,7 @@ impl ServerConn {
         Self {
             id: ConnectionId::new(),
             address,
+            via: None,
             peername: None,
             sockname: None,
             timestamp_start: None,

@@ -537,3 +537,68 @@ async fn redirected_streams_get_their_own_server_connection() {
     assert_eq!(&stayed.body[..], b"h2 server");
     proxy.shutdown().await;
 }
+
+struct NetworkSimulation;
+
+#[async_trait]
+impl Addon for NetworkSimulation {
+    fn name(&self) -> &str {
+        "network"
+    }
+
+    async fn request_headers(&self, flow: &mut HttpFlow) {
+        match &flow.request.path[..] {
+            b"/timeout" => flow.network.timeout_ms = Some(60),
+            b"/cut" => flow.network.disconnect_after = Some(3),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn simulated_network_failures_reset_only_the_matching_stream() {
+    let server_ca = authority("test server CA");
+    let handler: Handler = Arc::new(|_, _| Some(Reply::ok("served")));
+    let upstream = H2Upstream::start(handler, &server_ca).await;
+    for stream_large_bodies in [None, Some(1)] {
+        let options = Options {
+            stream_large_bodies,
+            ..Default::default()
+        };
+        let (proxy, roots) =
+            intercepting_proxy(options, vec![Arc::new(NetworkSimulation)], &server_ca).await;
+        let client = h2_client(&proxy, upstream.port, roots).await;
+        let mut sender = client.clone().ready().await.unwrap();
+        let start = std::time::Instant::now();
+        let (timeout, _) = sender.send_request(get("/timeout"), true).unwrap();
+        assert!(timeout.await.unwrap_err().is_reset());
+        assert!(start.elapsed() >= std::time::Duration::from_millis(55));
+        let mut sender = client.clone().ready().await.unwrap();
+        let (cut, _) = sender.send_request(get("/cut"), true).unwrap();
+        // An HTTP/2 reset may discard already queued data, including the response head.
+        match cut.await {
+            Err(error) => assert!(error.is_reset()),
+            Ok(reply) => {
+                let mut body = reply.into_body();
+                let mut received = 0;
+                loop {
+                    match body.data().await {
+                        Some(Ok(chunk)) => received += chunk.len(),
+                        Some(Err(error)) if error.is_reset() => break,
+                        _ => panic!("stream should be interrupted"),
+                    }
+                }
+                assert!(received <= 3);
+            }
+        }
+        assert_eq!(fetch(&client, get("/ok"), b"").await.body, "served");
+        proxy.shutdown().await;
+    }
+    let requests = upstream.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests
+            .iter()
+            .all(|(request, _)| request.uri.path() != "/timeout")
+    );
+}

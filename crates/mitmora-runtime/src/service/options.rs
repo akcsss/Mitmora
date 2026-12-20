@@ -12,6 +12,7 @@ pub const MCP_RESTRICTED_OPTIONS: &[&str] = &[
     "confdir",
     "ignore_hosts",
     "allow_hosts",
+    "upstream_proxy",
     "ssl_insecure",
     "upstream_auth",
     "validate_inbound_headers",
@@ -118,4 +119,19 @@ pub trait OptionService: Send + Sync {
     /// Appends a regex pattern matching `host:port` to `ignore_hosts` and applies it
     /// immediately (FR-TLS-006 one-click ignore).
     fn add_ignore_host(&self, host: &str, port: u16) -> Result<String, ServiceError>;
+}
+
+/// Explain the local control without suggesting credentials in the tool arguments.
+pub(crate) fn desktop_hint(name: &str) -> &'static str {
+    match name {
+        "upstream_auth" | "upstream_proxy" => {
+            "Use Settings → Proxy → Outbound proxy / Upstream proxy auth. Enter credentials locally only."
+        }
+        "ignore_hosts" | "allow_hosts" => "Use Settings → Hosts on the desktop.",
+        "ssl_insecure" => "Review certificate verification in Settings → TLS on the desktop.",
+        "map_local" => "Use Settings → Rules → Map local on the desktop.",
+        "confdir" => "Choose a profile directory when launching Mitmora locally.",
+        "mode" => "Choose a listener on the desktop Capture page.",
+        _ => "Review the listener or connection option in desktop Settings → Proxy.",
+    }
 }

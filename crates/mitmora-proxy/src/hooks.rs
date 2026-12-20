@@ -52,6 +52,20 @@ pub struct TlsFailedData {
     pub timestamp: f64,
 }
 
+/// Tunnel decisions that may never produce an HTTP flow. No traffic content is included.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum TunnelEvent<'a> {
+    /// A tunnel was requested, with no inner protocol identified yet.
+    Requested,
+    /// The connection is being relayed without HTTP interception.
+    PassedThrough,
+    /// Host rules prevent serving a local, virtual destination.
+    Excluded,
+    /// The upstream connection or its TLS handshake failed.
+    UpstreamFailed(&'a str),
+}
+
 /// An engine extension. Every hook has an empty default implementation.
 #[async_trait]
 pub trait Addon: Send + Sync + 'static {
@@ -67,6 +81,10 @@ pub trait Addon: Send + Sync + 'static {
     /// A `CONNECT` request was received. Setting `flow.response` answers it instead of
     /// connecting to the server; a non-2xx response refuses the tunnel.
     async fn http_connect(&self, _flow: &mut HttpFlow) {}
+
+    /// Reports a transport decision even when no flow will be stored.
+    fn tunnel_event(&self, _client: &ClientConn, _host: &str, _port: u16, _event: TunnelEvent<'_>) {
+    }
 
     /// A client started a TLS handshake inside a tunnel; decides whether to intercept it.
     async fn tls_clienthello(&self, _data: &mut ClientHelloData) {}
@@ -133,6 +151,9 @@ impl<A: Addon + ?Sized> Addon for Arc<A> {
     async fn http_connect(&self, flow: &mut HttpFlow) {
         (**self).http_connect(flow).await;
     }
+    fn tunnel_event(&self, client: &ClientConn, host: &str, port: u16, event: TunnelEvent<'_>) {
+        (**self).tunnel_event(client, host, port, event);
+    }
     async fn tls_clienthello(&self, data: &mut ClientHelloData) {
         (**self).tls_clienthello(data).await;
     }
@@ -180,11 +201,14 @@ impl<A: Addon + ?Sized> Addon for Arc<A> {
     }
 }
 
+type VirtualHostMatcher = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// The ordered list of addons the engine calls.
 #[derive(Clone, Default)]
 pub struct AddonChain {
     addons: Arc<[Arc<dyn Addon>]>,
     control: FlowControl,
+    virtual_host: Option<VirtualHostMatcher>,
 }
 
 impl std::fmt::Debug for AddonChain {
@@ -206,7 +230,34 @@ impl AddonChain {
     pub fn new(addons: Vec<Arc<dyn Addon>>) -> Self {
         Self {
             addons: addons.into(),
-            control: FlowControl::default(),
+            ..Self::default()
+        }
+    }
+
+    /// Decides at tunnel creation whether a local addon will serve this HTTPS name.
+    pub fn with_virtual_hosts(
+        mut self,
+        matches: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.virtual_host = Some(Arc::new(matches));
+        self
+    }
+
+    pub(crate) fn is_virtual_host(&self, host: &str) -> bool {
+        self.virtual_host
+            .as_ref()
+            .is_some_and(|matches| matches(host))
+    }
+
+    pub(crate) fn tunnel_event(
+        &self,
+        client: &ClientConn,
+        host: &str,
+        port: u16,
+        event: TunnelEvent<'_>,
+    ) {
+        for addon in self.addons.iter() {
+            addon.tunnel_event(client, host, port, event);
         }
     }
 

@@ -9,7 +9,7 @@ use mitmora_runtime::{
     ModeStatus, OptionMeta, OptionService, PluginService, PluginSummary, Runtime, SystemService,
     TlsFailureRecord,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
 
 use crate::extensions::{DetailTabId, FlowColumnId, UiActionId, UiExtensionRegistry};
 use crate::i18n::{I18n, Locale};
@@ -20,6 +20,7 @@ use crate::model::flow_row::{FlowRow, QuickFilter, SortDirection};
 use crate::model::hosts::HostList;
 use crate::model::plugin_ext::{PLUGIN_VIEW_PREFIX, PluginContributions, PluginTasks};
 use crate::model::plugins::PluginPage;
+use crate::model::review::FlowReview;
 use crate::model::selection::FlowSelection;
 use crate::model::system::SystemState;
 use crate::model::toast::Toasts;
@@ -143,6 +144,8 @@ pub enum SettingsCategory {
     Protocol,
     /// Interception breakpoints.
     Interception,
+    /// Request and response rules and their providers.
+    Rules,
     /// Host ignore/allow/tcp patterns.
     Hosts,
     /// Theme and interface language (including plugin themes and language packs).
@@ -183,7 +186,7 @@ pub struct AppViewModel {
 
     /// All rows kept by the view in sequence order.
     pub rows: Vec<FlowRow>,
-    row_index_by_id: HashMap<FlowId, usize>,
+    pub(super) row_index_by_id: HashMap<FlowId, usize>,
     next_seq: usize,
     /// Indices into `rows` passing the current filter/quick/search and sort order.
     pub visible: Vec<usize>,
@@ -198,8 +201,21 @@ pub struct AppViewModel {
     pub filter_error: Option<FilterParseError>,
     /// Quick filter pill (FR-VIEW-006).
     pub quick_filter: QuickFilter,
+    /// Current source selection and user-defined display names.
+    pub sources: super::recording::Sources,
+    pub(crate) recording_editor: Option<super::recording::RecordingEditor>,
+    pub(crate) image_gallery: bool,
+    pub(crate) active_sockets_only: bool,
+    pub(crate) messages: super::websocket::Inspector,
+    pub(crate) json_trees: [super::json_tree::Outline; 2],
     /// Full-text search input (FR-VIEW-007).
     pub search_text: String,
+    pub(super) search_cache: super::search::SearchCache,
+    /// Occurrences in the selected result.
+    pub detail_matches: super::search::DetailMatches,
+    /// Named filters available across restarts.
+    pub saved_filters: Vec<super::search::SavedFilter>,
+    pub(crate) filter_name: String,
     /// Column visibility flags (FR-VIEW-001).
     pub visible_columns: HashSet<FlowColumnId>,
     /// Active sort column and direction (FR-VIEW-001).
@@ -210,7 +226,7 @@ pub struct AppViewModel {
     /// Flow shown in the detail panel (the most recently clicked selected row).
     pub selected_flow: Option<FlowId>,
     /// A flow opened from a plugin result, temporarily visible through filters.
-    revealed_flow: Option<FlowId>,
+    pub(super) revealed_flow: Option<FlowId>,
     pub(crate) scroll_to_flow: Option<FlowId>,
     /// Rows selected for bulk actions such as HAR export.
     pub selection: FlowSelection,
@@ -218,6 +234,15 @@ pub struct AppViewModel {
     pub hosts: HostList,
     /// HAR export/import dialogs and background work.
     pub files: FileTasks,
+    /// Saved captures and search results.
+    pub sessions: super::sessions::SessionPanel,
+    /// The reviewed batch or its currently running queue.
+    pub replay_queue: super::replay::QueuePanel,
+    /// In-flight single-flow replays awaiting status reporting back to the UI thread.
+    pending_replays: Vec<oneshot::Receiver<(FlowId, Result<(), String>)>>,
+    /// Independent capture and editor recovery preferences and work.
+    pub recovery: super::recovery::Recovery,
+    pub(crate) flow_review: Option<FlowReview>,
     /// Whether the detail panel fills the whole flows workspace.
     pub detail_maximized: bool,
     /// Active detail tab.
@@ -232,6 +257,8 @@ pub struct AppViewModel {
     pub content_views: Vec<ContentViewInfo>,
     /// Editable draft for the selected flow.
     pub draft: EditDraft,
+    /// Explicitly saved templates and session-local bindings.
+    pub templates: super::templates::Templates,
     /// Whether the inline request/response editor is open.
     pub editing_selected: bool,
 
@@ -256,6 +283,9 @@ pub struct AppViewModel {
     pub(crate) option_edits: HashMap<String, String>,
     /// Cached runtime options metadata.
     pub options: Vec<OptionMeta>,
+    /// Live rule definitions shared by the inspector and settings.
+    pub rules: super::rules::RuleCatalog,
+    pub(crate) group_editor: Option<super::groups::RuleEditor>,
     /// Cached mode statuses.
     pub modes: Vec<ModeStatus>,
     /// Cached plugin summaries.
@@ -303,6 +333,7 @@ impl AppViewModel {
         let extensions = UiExtensionRegistry::from_plugins(runtime.as_ref());
         let content_views = runtime.content_views();
         let options = runtime.list_options();
+        let rules = super::rules::RuleCatalog::new(&runtime);
         let modes = runtime.modes();
         let plugins = runtime.plugins();
         let tls_failures = runtime.tls_failures();
@@ -341,7 +372,17 @@ impl AppViewModel {
             filter_text: String::new(),
             filter_error: None,
             quick_filter: QuickFilter::All,
+            sources: Default::default(),
+            recording_editor: None,
+            image_gallery: false,
+            active_sockets_only: false,
+            messages: Default::default(),
+            json_trees: Default::default(),
             search_text: String::new(),
+            search_cache: Default::default(),
+            detail_matches: Default::default(),
+            saved_filters: Vec::new(),
+            filter_name: String::new(),
             visible_columns: FlowColumnId::DEFAULT.iter().copied().collect(),
             sort_column: FlowColumnId::Index,
             sort_direction: SortDirection::Asc,
@@ -351,6 +392,11 @@ impl AppViewModel {
             selection: FlowSelection::default(),
             hosts: HostList::default(),
             files: FileTasks::default(),
+            sessions: Default::default(),
+            replay_queue: Default::default(),
+            pending_replays: Vec::new(),
+            recovery: Default::default(),
+            flow_review: None,
             detail_maximized: false,
             detail_tab: DetailTabId::default(),
             detail_jobs: crate::model::detail_jobs::DetailJobs::default(),
@@ -363,6 +409,7 @@ impl AppViewModel {
             show_response_headers: false,
             content_views,
             draft: EditDraft::default(),
+            templates: Default::default(),
             editing_selected: false,
             intercept_filter_applied: intercept_filter_text.clone(),
             intercept_filter_text,
@@ -373,6 +420,8 @@ impl AppViewModel {
             settings_search: String::new(),
             option_edits: HashMap::new(),
             options,
+            rules,
+            group_editor: None,
             modes,
             plugins,
             tls_failures,
@@ -417,6 +466,14 @@ impl AppViewModel {
             match self.events.try_recv() {
                 Ok(event) => {
                     changed = true;
+                    if matches!(
+                        event,
+                        BusEvent::FlowAdded(_)
+                            | BusEvent::FlowUpdated(_)
+                            | BusEvent::FlowRemoved(_)
+                    ) {
+                        self.recovery.changed = true;
+                    }
                     match event {
                         // Events are notifications: the store holds the committed state.
                         // Reading it means an event published late can neither roll a row
@@ -453,12 +510,22 @@ impl AppViewModel {
                                 self.selected_flow = None;
                                 selected_changed = true;
                             }
+                            if self.diff_left == Some(id) {
+                                self.diff_left = None;
+                                self.diff_result = None;
+                            }
+                            if self.revealed_flow == Some(id) {
+                                self.revealed_flow = None;
+                            }
+                            if self.scroll_to_flow == Some(id) {
+                                self.scroll_to_flow = None;
+                            }
                             // Rebuilt once after the batch, so deleting many flows stays O(n).
                             needs_reload |= self.row_index_by_id.contains_key(&id);
                         }
                         BusEvent::FlowsCleared => self.forget_rows(),
                         BusEvent::OptionChanged { .. } => {
-                            self.options = self.runtime.list_options();
+                            self.refresh_options();
                             self.tls_failures = self.runtime.tls_failures();
                             // Follow changes made elsewhere (MCP, another window), but never
                             // overwrite what the user is typing.
@@ -498,7 +565,7 @@ impl AppViewModel {
                     } else {
                         self.reload_all_flows();
                     }
-                    self.options = self.runtime.list_options();
+                    self.refresh_options();
                     self.modes = self.runtime.modes();
                     self.tls_failures = self.runtime.tls_failures();
                     changed = true;
@@ -536,6 +603,7 @@ impl AppViewModel {
         self.plugin_tasks.columns.reset();
         self.rows.clear();
         self.row_index_by_id.clear();
+        self.search_cache.rows.clear();
         self.hosts.reset();
         self.next_seq = 1;
         for flow in self.runtime.all_flows() {
@@ -552,6 +620,7 @@ impl AppViewModel {
         self.plugin_tasks.columns.reset();
         self.rows.clear();
         self.row_index_by_id.clear();
+        self.search_cache.rows.clear();
         self.hosts.reset();
         self.next_seq = 1;
         for flow in self.runtime.all_flows() {
@@ -567,6 +636,7 @@ impl AppViewModel {
     pub fn load_rows_for_benchmark(&mut self, rows: Vec<FlowRow>) {
         self.rows = rows;
         self.row_index_by_id.clear();
+        self.search_cache.rows.clear();
         self.hosts.reset();
         for (idx, row) in self.rows.iter().enumerate() {
             self.row_index_by_id.insert(row.id, idx);
@@ -579,6 +649,7 @@ impl AppViewModel {
     fn upsert_row(&mut self, flow: &Flow) {
         let id = flow.id();
         self.plugin_tasks.columns.invalidate(id);
+        self.search_cache.rows.remove(&id);
         if let Some(&idx) = self.row_index_by_id.get(&id) {
             let row = FlowRow::from_flow(self.rows[idx].index, flow);
             self.hosts.observe(Some(&self.rows[idx]), &row);
@@ -594,175 +665,108 @@ impl AppViewModel {
     }
 
     /// Drops every row after the store was cleared.
-    fn forget_rows(&mut self) {
+    pub(super) fn forget_rows(&mut self) {
         self.plugin_tasks.columns.reset();
         // Unlike a refilter or reload, a full clear should release the capture's peak capacity.
         self.rows = Vec::new();
         self.row_index_by_id = HashMap::new();
+        self.search_cache = Default::default();
         self.visible = Vec::new();
         self.hosts.reset();
         self.selection = FlowSelection::default();
         self.selected_flow = None;
+        self.revealed_flow = None;
+        self.scroll_to_flow = None;
         self.editing_selected = false;
+        self.messages = Default::default();
+        self.json_trees = Default::default();
         self.clear_pending_plugin_view(false);
         self.clear_pending_plugin_view(true);
         self.plugin_tasks.tab_view = None;
         self.refresh_selected_detail();
+        self.diff_left = None;
         self.diff_result = None;
     }
 
-    /// Updates the search box. Text starting with `~`, `!` or `(` is a mitmproxy filter
-    /// expression (FR-VIEW-005); anything else searches URLs, headers and bodies (FR-VIEW-007).
-    pub fn set_query(&mut self, text: String) {
-        self.revealed_flow = None;
-        let expression = is_filter_expression(&text);
-        self.query_text = text.clone();
-        self.search_text = if expression {
-            String::new()
-        } else {
-            text.clone()
-        };
-        self.filter_text = if expression { text } else { String::new() };
-        self.filter_error = self.runtime.validate_filter(&self.filter_text).err();
-        self.rebuild_visible();
-    }
-
-    /// Whether the search box currently holds a filter expression.
-    pub fn query_is_expression(&self) -> bool {
-        is_filter_expression(&self.query_text)
-    }
-
-    /// Updates the mitmproxy filter expression, validating syntax and rebuilding visible rows.
-    pub fn set_filter_text(&mut self, expr: String) {
-        self.filter_text = expr;
-        self.filter_error = self.runtime.validate_filter(&self.filter_text).err();
-        self.rebuild_visible();
-    }
-
-    /// Sets the quick filter pill and rebuilds visible rows.
-    pub fn set_quick_filter(&mut self, quick: QuickFilter) {
-        if self.quick_filter != quick {
-            self.revealed_flow = None;
-            self.quick_filter = quick;
-            self.rebuild_visible();
+    /// Clears the pinned diff baseline and leaves the Diff tab if it is active.
+    pub fn clear_diff_baseline(&mut self) {
+        self.diff_left = None;
+        self.diff_result = None;
+        if self.detail_tab == DetailTabId::Diff {
+            self.detail_tab = DetailTabId::Overview;
         }
     }
 
-    /// Updates the full-text search query and rebuilds visible rows.
-    pub fn set_search_text(&mut self, query: String) {
-        self.search_text = query;
-        self.rebuild_visible();
+    /// Whether any modal overlay, command palette or inline alias editor currently owns input.
+    pub fn has_active_modal(&self) -> bool {
+        self.show_onboarding
+            || self.flow_review.is_some()
+            || self.recording_editor.is_some()
+            || self.group_editor.is_some()
+            || self.sessions.visible
+            || self.replay_queue.visible
+            || self.capture.diagnostics.is_some()
+            || self.plugin_tasks.show_jobs
+            || self.plugin_tasks.palette.is_some()
+            || self.sources.editing.is_some()
     }
 
-    /// Toggles sorting on `column` and re-sorts visible rows.
-    pub fn toggle_sort(&mut self, column: FlowColumnId) {
-        if self.sort_column == column {
-            self.sort_direction = self.sort_direction.flip();
-        } else {
-            self.sort_column = column;
-            self.sort_direction = SortDirection::Asc;
+    /// Whether a single-flow replay is currently in flight.
+    pub fn replay_pending(&self) -> bool {
+        !self.pending_replays.is_empty()
+    }
+
+    /// Drains finished single-flow replays, closing edit mode only on success and surfacing errors.
+    pub fn poll_replay_tasks(&mut self) -> bool {
+        if self.pending_replays.is_empty() {
+            return false;
         }
-        self.sort_visible();
-    }
-
-    /// Recomputes `self.visible` using quick filter, mitmproxy filter expression, search and sort.
-    pub fn rebuild_visible(&mut self) {
-        let filter_expr = self.filter_text.trim();
-        let filter_match_set: Option<HashSet<FlowId>> =
-            if !filter_expr.is_empty() && self.filter_error.is_none() {
-                self.runtime
-                    .list(Some(filter_expr), 0, usize::MAX)
-                    .ok()
-                    .map(|flows| flows.into_iter().map(|f| f.id()).collect())
-            } else {
-                None
-            };
-
-        let search_trimmed = self.search_text.trim().to_ascii_lowercase();
-        let store_search_set: Option<HashSet<FlowId>> =
-            if !search_trimmed.is_empty() && !self.runtime.all_flows().is_empty() {
-                Some(
-                    self.runtime
-                        .search(&search_trimmed, self.rows.len().max(1000))
-                        .into_iter()
-                        .collect(),
-                )
-            } else {
-                None
-            };
-
-        self.visible.clear();
-        self.visible.reserve(self.rows.len());
-        for (idx, row) in self.rows.iter().enumerate() {
-            if Some(row.id) == self.revealed_flow && self.selected_flow == Some(row.id) {
-                self.visible.push(idx);
-                continue;
-            }
-            if !row.matches_quick(self.quick_filter) || !self.hosts.accepts(&row.host) {
-                continue;
-            }
-            if let Some(set) = &filter_match_set
-                && !set.contains(&row.id)
-            {
-                continue;
-            }
-            if !search_trimmed.is_empty() {
-                let in_row = row.search_haystack.contains(&search_trimmed);
-                let in_store = store_search_set
-                    .as_ref()
-                    .is_some_and(|set| set.contains(&row.id));
-                if !in_row && !in_store {
-                    continue;
+        let mut changed = false;
+        let pending = std::mem::take(&mut self.pending_replays);
+        let mut still_running = Vec::with_capacity(pending.len());
+        let mut outcomes = Vec::new();
+        for mut rx in pending {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    changed = true;
+                    outcomes.push(outcome);
+                }
+                Err(oneshot::error::TryRecvError::Empty) => still_running.push(rx),
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    changed = true;
+                    self.notify_error(self.i18n.t("worker-stopped"));
                 }
             }
-            self.visible.push(idx);
         }
-        self.plugin_tasks
-            .columns
-            .apply_filter(&self.rows, &mut self.visible);
-        if let Some(id) = self.revealed_flow
-            && self.selected_flow == Some(id)
-            && let Some(&index) = self.row_index_by_id.get(&id)
-            && !self.visible.contains(&index)
-        {
-            self.visible.push(index);
-        }
-        self.retain_visible_selection();
-        self.sort_visible();
-    }
-
-    fn sort_visible(&mut self) {
-        let col = self.sort_column;
-        let dir = self.sort_direction;
-        let rows = &self.rows;
-        self.visible.sort_by(|&a, &b| {
-            let ra = &rows[a];
-            let rb = &rows[b];
-            let ord = match col {
-                FlowColumnId::Index => ra.index.cmp(&rb.index),
-                FlowColumnId::Method => ra.method.cmp(&rb.method),
-                FlowColumnId::Url => (&ra.host, &ra.path).cmp(&(&rb.host, &rb.path)),
-                FlowColumnId::Status => ra.status.cmp(&rb.status),
-                FlowColumnId::Process => ra.process.cmp(&rb.process).then(ra.pid.cmp(&rb.pid)),
-                FlowColumnId::ContentType => ra.content_type.cmp(&rb.content_type),
-                FlowColumnId::Size => ra.size.cmp(&rb.size),
-                FlowColumnId::Duration => ra.duration_ms.cmp(&rb.duration_ms),
-                FlowColumnId::Time => ra.timestamp_created.total_cmp(&rb.timestamp_created),
-            };
-            match dir {
-                SortDirection::Asc => ord,
-                SortDirection::Desc => ord.reverse(),
+        self.pending_replays = still_running;
+        for (id, result) in outcomes {
+            match result {
+                Ok(()) => {
+                    if self.selected_flow == Some(id) {
+                        self.editing_selected = false;
+                    }
+                }
+                Err(error) => {
+                    self.notify_error(self.i18n.t_text("replay-failed", &[("error", &error)]));
+                }
             }
-        });
+        }
+        changed
     }
 
     /// Shows `id` in the detail panel (selecting only it unless it already is selected) and
     /// refreshes its decoded detail cache and edit draft.
     pub fn select_flow(&mut self, id: Option<FlowId>) {
         if self.selected_flow == id && self.detail_cache.flow_id == id {
+            self.focus_match();
             return;
         }
+        self.queue_draft(false);
+        self.recovery.reset_selection();
         self.selected_flow = id;
+        self.messages = Default::default();
+        self.json_trees = Default::default();
+        self.detail_matches = Default::default();
         if let Some(id) = id
             && !self.selection.contains(id)
         {
@@ -805,30 +809,44 @@ impl AppViewModel {
         self.selected_flow.and_then(|id| self.runtime.get(id))
     }
 
+    /// A paused list can still show or filter a request that arrived before the pause.
+    pub(crate) fn listed_flow_visible(&self, id: FlowId) -> Option<bool> {
+        self.row_index_by_id
+            .get(&id)
+            .map(|row| self.visible.contains(row))
+    }
+
     /// Recomputes cached ContentView output and edit draft for the selected flow.
     pub fn refresh_selected_detail(&mut self) {
-        let Some(id) = self.selected_flow else {
+        let Some(flow) = self.selected_flow_data() else {
+            self.detail_matches = Default::default();
             self.detail_jobs.cancel();
             self.detail_cache.flow_id = None;
+            self.detail_cache.captured = Default::default();
             self.detail_cache.req_rendered = None;
             self.detail_cache.resp_rendered = None;
             self.draft = EditDraft::default();
             return;
         };
-        let Some(flow) = self.runtime.get(id) else {
-            self.detail_jobs.cancel();
-            return;
-        };
+        let id = flow.id();
         if self.detail_cache.flow_id != Some(id) {
             self.show_request_headers = false;
             self.show_response_headers = false;
+            self.detail_cache.captured = Default::default();
             self.detail_cache.req_rendered = None;
             self.detail_cache.resp_rendered = None;
             self.draft = EditDraft::default();
         }
         self.detail_cache.flow_id = Some(id);
         let Flow::Http(http) = flow.as_ref() else {
+            self.set_matches(mitmora_runtime::SearchMatches::collect(
+                &flow,
+                &self.search_text,
+                &[],
+                &[],
+            ));
             self.detail_jobs.cancel();
+            self.detail_cache.captured = Default::default();
             self.detail_cache.req_rendered = None;
             self.detail_cache.resp_rendered = None;
             self.draft = EditDraft::default();
@@ -856,16 +874,14 @@ impl AppViewModel {
             }
         }
         self.detail_jobs.cancel();
-        let req_bytes = self
-            .runtime
-            .decode_body(&http.request.headers, &http.request.body)
-            .unwrap_or_default();
-        let resp_bytes = http.response.as_ref().map(|resp| {
-            self.runtime
-                .decode_body(&resp.headers, &resp.body)
-                .unwrap_or_default()
-        });
-        self.apply_detail(http, &req_bytes, resp_bytes.as_deref(), [None, None]);
+        let bodies = super::detail_jobs::inspect(&self.runtime, http);
+        self.set_matches(mitmora_runtime::SearchMatches::collect(
+            &flow,
+            &self.search_text,
+            &bodies[0].bytes,
+            &bodies[1].bytes,
+        ));
+        self.apply_detail(http, bodies, [None, None]);
     }
 
     /// The built-in view that renders one side, or `None` when a plugin view takes it.
@@ -895,12 +911,16 @@ impl AppViewModel {
     pub(crate) fn apply_detail(
         &mut self,
         http: &mitmora_model::HttpFlow,
-        req_bytes: &[u8],
-        resp_bytes: Option<&[u8]>,
+        bodies: [mitmora_runtime::InspectedBody; 2],
         rendered: [Option<crate::model::detail_jobs::Rendered>; 2],
     ) {
         let id = http.id;
+        let req_bytes = &bodies[0].bytes;
+        let resp_bytes = http.response.as_ref().map(|_| bodies[1].bytes.as_ref());
         let [req_rendered, resp_rendered] = rendered;
+        for tree in &mut self.json_trees {
+            tree.invalidate();
+        }
         let req_ct = http.request.headers.get_str("content-type");
         let req_grpc = http.request.headers.get_str("grpc-encoding");
         match req_rendered {
@@ -927,32 +947,11 @@ impl AppViewModel {
                 self.clear_pending_plugin_view(true);
             }
         }
-        let resp_bytes = resp_bytes.unwrap_or_default();
-
         if self.draft.flow_id != Some(id) || !(self.editing_selected || http.intercepted) {
-            self.draft = EditDraft {
-                flow_id: Some(id),
-                method: http.request.method_str().into_owned(),
-                url: http.request.pretty_url(),
-                req_headers: format_headers_text(&http.request.headers),
-                req_body: String::from_utf8_lossy(req_bytes).into_owned(),
-                status_code: http
-                    .response
-                    .as_ref()
-                    .map(|r| r.status_code.to_string())
-                    .unwrap_or_default(),
-                resp_headers: http
-                    .response
-                    .as_ref()
-                    .map(|r| format_headers_text(&r.headers))
-                    .unwrap_or_default(),
-                resp_body: String::from_utf8_lossy(resp_bytes).into_owned(),
-                mark: http.marked.clone(),
-                comment: http.comment.clone(),
-                baseline: None,
-            }
-            .with_baseline();
+            self.draft = EditDraft::from_http(http, &bodies);
+            self.apply_recovered_draft();
         }
+        self.detail_cache.captured = bodies.map(|body| body.bytes);
     }
 
     /// Renders a decoded body with the chosen view. A plugin view (chosen, or picked
@@ -1033,23 +1032,33 @@ impl AppViewModel {
                         .t_with("intercept-resumed-all", &[("count", n as i64)]),
                 );
             }
+            UiActionId::ToggleRecording => {
+                let mut options = self.runtime.recording_options();
+                options.enabled = !options.enabled;
+                if let Err(error) = self.runtime.configure_recording(options) {
+                    self.notify_error(error.message);
+                }
+            }
             UiActionId::TogglePauseCapture => {
                 self.capture_paused = !self.capture_paused;
+                if !self.capture_paused {
+                    self.reload_all_flows();
+                }
             }
-            UiActionId::ClearFlows => {
-                self.runtime.clear();
-                self.forget_rows();
-            }
+            UiActionId::ClearFlows => self.request_clear(),
             UiActionId::FocusSearch => {
                 self.focus_search_requested = true;
             }
             UiActionId::ReplayFlow => {
                 if let Some(id) = self.selected_flow {
                     let patch = if self.editing_selected && self.draft.flow_id == Some(id) {
-                        match self.draft.try_to_patch(false) {
+                        match self
+                            .draft
+                            .patch_with_variables(false, &self.templates.variables)
+                        {
                             Ok(p) => Some(p),
                             Err(err) => {
-                                self.notify_error(err);
+                                self.notify_error(err.localize(&self.i18n));
                                 return;
                             }
                         }
@@ -1058,13 +1067,21 @@ impl AppViewModel {
                     };
                     let rt = Arc::clone(&self.runtime);
                     if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let (tx, rx) = oneshot::channel();
+                        self.pending_replays.push(rx);
                         handle.spawn(async move {
-                            if let Err(err) = FlowService::replay(rt.as_ref(), id, patch).await {
-                                tracing::warn!(%id, error = %err, "flow replay failed");
-                            }
+                            let res = FlowService::replay(rt.as_ref(), id, patch)
+                                .await
+                                .map(|_| ())
+                                .map_err(|err| {
+                                    tracing::warn!(%id, error = %err, "flow replay failed");
+                                    err.message
+                                });
+                            let _ = tx.send((id, res));
                         });
+                    } else {
+                        self.notify_error(self.i18n.t("worker-stopped"));
                     }
-                    self.editing_selected = false;
                 }
             }
             UiActionId::DuplicateFlow => {
@@ -1175,10 +1192,13 @@ impl AppViewModel {
             let has_resp = self
                 .selected_flow_data()
                 .is_some_and(|f| matches!(f.as_ref(), Flow::Http(h) if h.response.is_some()));
-            match self.draft.try_to_patch(has_resp) {
+            match self
+                .draft
+                .patch_with_variables(has_resp, &self.templates.variables)
+            {
                 Ok(patch) => Some(patch),
                 Err(err) => {
-                    self.notify_error(err);
+                    self.notify_error(err.localize(&self.i18n));
                     return;
                 }
             }
@@ -1221,7 +1241,7 @@ impl AppViewModel {
         match self.runtime.add_ignore_host(host, port) {
             Ok(pattern) => {
                 self.tls_failures = self.runtime.tls_failures();
-                self.options = self.runtime.list_options();
+                self.refresh_options();
                 self.notify(
                     self.i18n
                         .t_text("tls-fail-ignored", &[("pattern", &pattern)]),
@@ -1260,7 +1280,7 @@ impl AppViewModel {
     pub fn set_option_from_ui(&mut self, name: &str, values: Vec<String>) {
         match self.runtime.set_option(name, values, false) {
             Ok(_) => {
-                self.options = self.runtime.list_options();
+                self.refresh_options();
                 self.option_edits.remove(name);
                 // In effect now, but it would not survive a restart.
                 if let Some(error) = self.runtime.settings_save_error() {
@@ -1382,7 +1402,7 @@ impl AppViewModel {
         self.show_settings = page == ActivePage::Settings;
         match page {
             ActivePage::Settings => {
-                self.options = self.runtime.list_options();
+                self.refresh_options();
                 self.modes = self.runtime.modes();
                 self.mcp_status = self.mcp.status();
                 self.refresh_system_state();
@@ -1463,9 +1483,4 @@ impl AppViewModel {
 fn is_http_proxy_spec(spec: &str) -> bool {
     let kind = spec.split(['@', ':']).next().unwrap_or("");
     matches!(kind, "regular" | "upstream")
-}
-
-/// Whether search box text is a filter expression rather than plain search text.
-fn is_filter_expression(text: &str) -> bool {
-    text.trim_start().starts_with(['~', '!', '('])
 }

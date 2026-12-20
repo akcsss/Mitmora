@@ -213,10 +213,13 @@ impl Session {
                 encode_response_head(response, &mut head);
                 let relayed = async {
                     self.client.write(&head).await.map_err(RelayError::Write)?;
-                    let mut sink = Http1Sink {
-                        conn: &mut self.client,
-                        size,
-                    };
+                    let mut sink = crate::network::ResponseSink::new(
+                        Http1Sink {
+                            conn: &mut self.client,
+                            size,
+                        },
+                        flow.network,
+                    );
                     source.streaming = true;
                     pending
                         .relay_response(&mut source, &mut sink, limits, preview.as_ref())
@@ -225,7 +228,8 @@ impl Session {
                 let relayed = relayed.await.map_err(|error| {
                     let message = match error {
                         RelayError::Read(error) => format!("Server connection failed: {error}"),
-                        RelayError::Write(_) => "Client disconnected.".to_owned(),
+                        RelayError::Write(e) => crate::network::delivery_error(&e)
+                            .unwrap_or_else(|| "Client disconnected.".to_owned()),
                     };
                     // Part of the response is out already: no error response is possible.
                     RoundTripError::Failed(Failure::silent(message))

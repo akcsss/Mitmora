@@ -100,8 +100,11 @@ impl<T: LoggedMessage> MessageLog<T> {
     /// Stops keeping the newest message, counting it as omitted instead.
     pub fn omit_last(&mut self) {
         if let Some(message) = self.pop() {
-            self.omitted.messages += 1;
-            self.omitted.bytes += message.content_len() as u64;
+            self.omitted.messages = self.omitted.messages.saturating_add(1);
+            self.omitted.bytes = self
+                .omitted
+                .bytes
+                .saturating_add(message.content_len() as u64);
         }
     }
 
@@ -121,6 +124,11 @@ impl<T: LoggedMessage> MessageLog<T> {
         if self.len() > max_messages || self.content_len() - last.content_len() >= max_bytes {
             self.omit_last();
         }
+    }
+
+    /// Restore omission counters when loading a capture with a partial message history.
+    pub fn restore_omitted(&mut self, omitted: Omitted) {
+        self.omitted = omitted;
     }
 
     /// The messages that are not kept.

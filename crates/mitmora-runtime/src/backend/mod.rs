@@ -1,8 +1,10 @@
 //! Service trait implementations (`ModeService`, `OptionService`, `SystemService`,
 //! `EventService`, `PluginService`) on [`Runtime`].
 
+pub(crate) mod batch;
 pub(crate) mod flows;
 pub(crate) mod har;
+pub(crate) mod payload;
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -622,12 +624,20 @@ fn option_metas(
             "Active proxy mode specifications.",
         ),
         item(
+            "upstream_proxy",
+            OptionGroup::Proxy,
+            OptionKind::OptionalString,
+            OptionValue::OptionalString(opts.upstream_proxy.as_ref().map(ToString::to_string)),
+            OptionValue::OptionalString(None),
+            "Outbound proxy for regular and SOCKS5 listeners. Leave empty for direct connections.",
+        ),
+        item(
             "upstream_auth",
             OptionGroup::Proxy,
             OptionKind::OptionalString,
             OptionValue::OptionalString(opts.upstream_auth.as_ref().map(|_| "****".to_owned())),
             OptionValue::OptionalString(None),
-            "HTTP Basic credentials for upstream proxy mode.",
+            "HTTP Basic or SOCKS5 credentials for the upstream proxy.",
         ),
         item(
             "ssl_insecure",
@@ -857,7 +867,10 @@ impl OptionService for Runtime {
         if enforce_mcp_restrictions && MCP_RESTRICTED_OPTIONS.contains(&name) {
             return Err(ServiceError::new(
                 "option_restricted",
-                format!("option `{name}` cannot be modified via MCP"),
+                format!(
+                    "option `{name}` cannot be modified via MCP. {}",
+                    crate::service::options::desktop_hint(name)
+                ),
             ));
         }
 
@@ -899,7 +912,9 @@ impl OptionService for Runtime {
                 if uses_file {
                     return Err(ServiceError::new(
                         "option_restricted",
-                        format!("local file references in `{name}` are not permitted via MCP"),
+                        format!(
+                            "local file references in `{name}` are not permitted via MCP. Use Settings → Rules on the desktop."
+                        ),
                     ));
                 }
             }
@@ -911,7 +926,7 @@ impl OptionService for Runtime {
         }
 
         let refs: Vec<&str> = values.iter().map(String::as_str).collect();
-        let updated = {
+        {
             let mut guard = self
                 .options_state
                 .lock()
@@ -923,20 +938,57 @@ impl OptionService for Runtime {
             candidate
                 .validate()
                 .map_err(|err| ServiceError::new("invalid_option", err.to_string()))?;
+            // A password for one endpoint must never follow a switch to another one.
+            if name == "upstream_proxy" && guard.upstream_proxy != candidate.upstream_proxy {
+                candidate.upstream_auth = None;
+                candidate.upstream_auth_server = None;
+            }
+            if name == "upstream_auth"
+                && candidate.upstream_auth.is_some()
+                && candidate.upstream_auth_server.is_none()
+            {
+                let running = self
+                    .modes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .statuses();
+                let mut unique = None;
+                let mut ambiguous = false;
+                for status in running {
+                    if status.state == ModeState::Running
+                        && let Ok(spec) = ModeSpec::parse(&status.spec)
+                        && let Mode::Upstream(target) = spec.mode()
+                    {
+                        match &unique {
+                            None => unique = Some(target.clone()),
+                            Some(existing) if existing == target => {}
+                            Some(_) => {
+                                ambiguous = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !ambiguous {
+                    candidate.upstream_auth_server = unique;
+                }
+            }
             // New connections use the new value at once, so the value shown is the value in
             // effect; open connections keep the options they started with.
             self.proxy
                 .reconfigure(candidate.clone())
                 .map_err(|err| ServiceError::new("invalid_option", err.to_string()))?;
             *guard = candidate;
-            guard.clone()
-        };
-        let _ = updated;
+        }
         // Agents change options for a task; only the user's own choices outlive the session.
         if !enforce_mcp_restrictions {
             // The option is in effect; a failed save shows in `settings_save_error`.
             let _ = self.settings.update(|settings| {
-                settings.options.insert(name.to_owned(), values);
+                // Even explicit user credentials are memory-only.
+                settings.options.remove("upstream_auth");
+                if name != "upstream_auth" {
+                    settings.options.insert(name.to_owned(), values);
+                }
             });
         }
         self.bus.publish(BusEvent::OptionChanged {

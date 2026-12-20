@@ -93,6 +93,10 @@ pub struct HttpFlow {
     ///
     /// Set before the `response` hook runs so addons know a WebSocket connection follows.
     pub websocket: Option<WebSocketData>,
+    /// Decisions made by rules during this run of the request.
+    pub rule_trace: crate::RuleTrace,
+    /// Applies to this exchange only, never inherited by a replay.
+    pub network: crate::NetworkEffects,
     /// The error that ended the flow, if any.
     pub error: Option<FlowError>,
     /// Marker set by the user (empty when unmarked), as in mitmproxy.
@@ -101,6 +105,10 @@ pub struct HttpFlow {
     pub comment: String,
     /// Whether the flow is still being processed by the proxy.
     pub live: bool,
+    /// The snapshot was saved before completion. Reopening never revives the connection.
+    pub saved_in_progress: bool,
+    /// Whether the connection was admitted by the recording policy when it started.
+    pub record: bool,
     /// Whether the proxy holds the flow until it is resumed or killed (interception).
     pub intercepted: bool,
     /// Set while and after the flow is replayed.
@@ -124,20 +132,34 @@ impl HttpFlow {
             request,
             response: None,
             websocket: None,
+            rule_trace: crate::RuleTrace::default(),
+            network: Default::default(),
             error: None,
             marked: String::new(),
             comment: String::new(),
             live: true,
+            saved_in_progress: false,
+            record: true,
             intercepted: false,
             is_replay: None,
             timestamp_created,
         }
     }
 
+    /// Whether a copy saved now would represent an unfinished exchange.
+    pub fn in_progress_at_capture(&self) -> bool {
+        self.live || self.intercepted || self.saved_in_progress
+    }
+
     /// Resets the flow for another run of its request (client replay): the response, error and
     /// WebSocket data of the last run are dropped and the request is sent anew at `timestamp`.
     pub fn start_replay(&mut self, timestamp: f64) {
         self.is_replay = Some(Replay::Request);
+        self.saved_in_progress = false;
+        self.record = true;
+        self.server_conn = ServerConn::new(None);
+        self.rule_trace = crate::RuleTrace::default();
+        self.network = Default::default();
         self.response = None;
         self.error = None;
         self.websocket = None;
@@ -150,7 +172,8 @@ impl HttpFlow {
     /// Asks the proxy to hold the flow after the current `request` or `response` hook, until
     /// it is resumed or killed through the engine's flow control.
     pub fn intercept(&mut self) {
-        if self.killable() {
+        // A held request needs a visible record from which the user can release it.
+        if self.record && self.killable() {
             self.intercepted = true;
         }
     }
@@ -203,6 +226,23 @@ pub enum Flow {
 }
 
 impl Flow {
+    /// Observed client address without the ephemeral port, across all capture protocols.
+    pub fn client_ip(&self) -> std::net::IpAddr {
+        let client = match self {
+            Self::Http(http) => &http.client_conn,
+            Self::Tcp(tcp) | Self::Udp(tcp) | Self::Dns(tcp) => &tcp.client_conn,
+        };
+        client.peername.ip().to_canonical()
+    }
+
+    /// Start of an exchange or transport connection.
+    pub fn timestamp_created(&self) -> f64 {
+        match self {
+            Self::Http(http) => http.timestamp_created,
+            Self::Tcp(tcp) | Self::Udp(tcp) | Self::Dns(tcp) => tcp.timestamp_created,
+        }
+    }
+
     /// The flow's identifier.
     pub fn id(&self) -> FlowId {
         match self {

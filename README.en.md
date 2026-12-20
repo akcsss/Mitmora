@@ -1,27 +1,62 @@
 <div align="center">
   <img src="docs/images/logo.png" width="84" alt="Mitmora">
   <h1>Mitmora</h1>
-  <p>A native debugging proxy for Windows, macOS and Linux with phone capture and a built-in MCP server.</p>
+  <p>A native debugging proxy built in Rust for modern networks and AI-assisted workflows.</p>
   <p>
     <a href="https://github.com/nomukii/Mitmora/releases/latest"><img src="https://img.shields.io/github/v/release/nomukii/Mitmora?color=5856df" alt="Latest release"></a>
     <a href="https://github.com/nomukii/Mitmora/releases"><img src="https://img.shields.io/github/downloads/nomukii/Mitmora/total?color=16835c" alt="Release downloads"></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/nomukii/Mitmora" alt="MIT License"></a>
   </p>
-  <p><a href="https://github.com/nomukii/Mitmora/releases/latest">Download</a> · <a href="#quick-start">Quick start</a> · <a href="docs/user-guide.md">User guide (中文)</a> · <a href="https://github.com/nomukii/Mitmora-Plugins">Official plugins</a> · <a href="README.md">中文</a></p>
+  <p><a href="https://github.com/nomukii/Mitmora/releases/latest">Download</a> · <a href="#highlights">Highlights</a> · <a href="#quick-start">Quick start</a> · <a href="docs/user-guide.md">User guide (中文)</a> · <a href="https://github.com/nomukii/Mitmora-Plugins">Official plugins</a> · <a href="README.md">中文</a></p>
 </div>
 
 ![Mitmora showing the host list, captured requests and a JSON response](docs/images/flows-en.png)
 
-## Features
+## Highlights
 
-- **Inspect traffic** · Capture HTTP/1, HTTP/2 and WebSocket traffic. Filter by host, search URLs, headers and bodies, or use mitmproxy filter expressions.
-- **Debug APIs** · Set breakpoints, edit and replay requests, and compare responses. Serve a local file with Map Local or redirect a request to a test server with Map Remote.
-- **Share sessions** · Export selected, filtered or all HTTP flows as HAR 1.2. Drop a HAR file into the window to inspect it. Mitmora also supports mitmproxy flow files.
-- **Native desktop UI** · Built with Rust and egui, with English and Chinese interfaces and light and dark themes. The portable executable runs without WebView.
+- **Proxy chaining & route visibility** · Route traffic through HTTP/HTTPS, SOCKS5 (local DNS) or SOCKS5h (upstream DNS) outbound proxies, with one-click chaining of the prior system proxy. Every flow shows its actual outbound route, reports failures by phase and keeps credentials in memory only.
+- **Phone capture & HTTPS diagnostics** · Combine system proxy, LAN WireGuard QR capture and Windows per-process (PID) capture. Visit `http://c.mitmora.com/` on any device to test HTTPS and inspect per-IP diagnostics distinguishing trust issues, TLS failures, passthrough and hidden filters.
+- **Built-in MCP server** · Native Streamable HTTP endpoint (loopback-only, Bearer token, read-only mode) for live traffic analysis plus per-session opt-in history search. High-risk network and local-file controls remain desktop-only.
+- **Traceable rules & fault simulation** · Inspect the exact execution stages, order and skip reasons on every flow and jump straight to the rule definition. Organize named groups with mutually exclusive toggles, rewrite JSON Pointer fields or single cookies in place, preview diffs without side effects, and simulate per-endpoint latency, timeouts, throttling and disconnects.
+- **Full-fidelity editing, replay & local mocking** · Edit raw HTTP, hex, multipart upload headers or external files, keep original and draft exports separate, save templates with opt-in variables, run ordered batch/scheduled replay queues, or serve mock responses directly from a saved session.
+- **Verified exports & native speed** · Review retained bytes, truncated, incomplete and excluded non-HTTP counts before exporting HAR, mitmproxy `.mitm`, HTTP or cURL. Save raw payload bytes, fold JSON trees, step matches with `F3`, browse image thumbnails, manage a desktop session library, separate recording from list freeze, and guard Clear All with confirmation. Built with Rust and egui — no WebView.
 
-## Quick start
+## Phone, Device Diagnostics and Process Capture
 
-Choose a package from [GitHub Releases](https://github.com/nomukii/Mitmora/releases). If your platform is missing from a release, see the source build instructions below.
+Combine capture sources under **Capture modes**:
+
+- **Phone (WireGuard)** · Start a LAN WireGuard listener and scan the QR code on your phone instead of configuring proxies manually.
+- **Device HTTPS diagnostics** · Open `http://c.mitmora.com/` through the proxy and tap **Test HTTPS**. Desktop diagnostics group by source IP to separate browser checks from target app connections and reveal filter-hidden flows.
+- **Windows per-process capture** · Select an entire application or expand it to target a single PID (Windows x64). Only process 2236 of DemoApp is selected below.
+
+![WireGuard listener and per-process selection in Capture modes](docs/images/capture-en.png)
+
+## Inspection, Debugging and Sessions
+
+| Workflow | What's built in |
+| --- | --- |
+| **Filter & locate** | mitmproxy filter expressions, named saved filters and client source IP aliases; `F3` / `Shift+F3` across headers, long bodies and WebSocket messages; collapsible JSON trees that auto-expand matches; image thumbnail gallery jumping straight to the source request. |
+| **Rules & network faults** | Named rule groups with pin-to-top, mutually exclusive mode and selective JSON import/export; in-place JSON Pointer edits, attribute-preserving cookie edits, dynamic header variables and side-effect-free previews; per-endpoint delay, timeout, download cap, byte-offset disconnect and pre-TLS `CONNECT` faults. |
+| **Edit & replay** | Text, hex, raw HTTP, multipart part headers and file round-trip editing; named request/header templates with opt-in variables; ordered batch and millisecond-scheduled replay queues; one-click local mock responses from any saved session. |
+| **Capture & export** | Separate recording toggle and list freeze, pre-capture scope filters and retention limits; Clear All confirmation showing hidden and intercepted counts; byte-preserving payload/message saves, active WebSocket filtering and single-message export, plus a desktop session library with favorites and cross-session search. |
+
+## Analyze Traffic with MCP
+
+Under **Settings → MCP server**, enable read-only mode and Bearer token auth, then click **Copy config JSON** to connect any Streamable HTTP MCP client (`127.0.0.1:8000/mcp` by default; sessions do not expire on idle while running).
+
+Ask your assistant to inspect live traffic — e.g., *“Group requests that returned 5xx by host and list the most frequent path for each host.”* To allow history queries, opt in individual named sessions under **More → Sessions** and revoke access anytime; drafts and autosaves are never shared.
+
+![MCP server settings with read-only mode and token authentication enabled](docs/images/mcp-en.png)
+
+## Plugins
+
+Browse themes, language packs and scripts under **Plugins → Repository** and review permissions before installing. Build QuickJS sandbox extensions with the [TypeScript SDK](plugins/sdk/) and [example plugins](plugins/examples/) to add flow hooks (including binary body write-back and `clientIp`), custom content views, exporters and MCP tools.
+
+![Plugin repository showing a theme, Japanese language pack and Token Decoder](docs/images/plugins-en.png)
+
+## Quick Start
+
+Download a package from [GitHub Releases](https://github.com/nomukii/Mitmora/releases), or build from source below:
 
 | Platform | Package |
 | --- | --- |
@@ -29,39 +64,18 @@ Choose a package from [GitHub Releases](https://github.com/nomukii/Mitmora/relea
 | macOS Apple Silicon | Open the DMG and drag Mitmora to Applications |
 | Linux x86_64 | Install the DEB or make the AppImage executable and run it |
 
-1. Launch Mitmora and start the listener.
-2. Enable the system proxy under **Settings → System** where supported. To inspect HTTPS bodies, install the root certificate. On Linux this changes system trust for all users.
-3. Trigger a request in your app. Select the host and a flow, then switch between **Request** and **Response**. For apps with separate proxy settings, use the address in the status bar, normally `127.0.0.1:8080`.
+1. Launch Mitmora (it listens on `127.0.0.1:8080` by default).
+2. Enable the system proxy under **Settings → System** and install the root certificate to inspect HTTPS bodies (on Linux this updates system trust for all users).
+3. Capture live traffic, or try the offline [HAR walkthrough](docs/har-example.en.md) by dropping the sample file into the window without changing any proxy or CA settings.
 
-Capture only authorized traffic. Turn off the system proxy when finished and remove the certificate if it was temporary. Check cookies, tokens and bodies for sensitive data before sharing a HAR.
+> Capture only authorized traffic. Disable the system proxy when finished and remove temporary root certificates as needed. Inspect cookies, tokens and bodies before sharing exported captures or templates.
 
-## Phone and process capture
+## Documentation and Reference
 
-Choose a traffic source under **Capture modes**.
-
-- **Phone** · Connect both devices to the same LAN. Select the computer’s LAN address, start WireGuard and scan the QR code with WireGuard on your phone to enable the tunnel.
-- **Windows process** · Select an entire app or expand it to choose a single PID. Only process 2236 of DemoApp is selected below.
-
-![WireGuard listener and per-process selection in Capture modes](docs/images/capture-en.png)
-
-## Analyze traffic with MCP
-
-Under **Settings → MCP server**, enable read-only mode and require an access token. Start the server and copy the configuration JSON into your MCP client. Try asking your assistant, “Group requests that returned 5xx by host and list the most frequent path for each host.”
-
-![MCP server settings with read-only mode and token authentication enabled](docs/images/mcp-en.png)
-
-## Plugins
-
-Browse themes, language packs and scripts under **Plugins → Repository**. Review permissions before installing. To build an extension, start with the [TypeScript definitions](plugins/sdk/) and [example plugins](plugins/examples/).
-
-![Plugin repository showing a theme, Japanese language pack and Token Decoder](docs/images/plugins-en.png)
-
-## Documentation and contributing
-
-[User guide (Chinese)](docs/user-guide.md) · [Changelog](CHANGELOG.md) · [Packaging](docs/PACKAGING.md) · [Contributing](CONTRIBUTING.md)
+[HAR walkthrough](docs/har-example.en.md) · [User guide (Chinese)](docs/user-guide.md) · [Changelog](CHANGELOG.md) · [Packaging](docs/PACKAGING.md) · [Contributing](CONTRIBUTING.md)
 
 <details>
-<summary>Desktop and CLI commands, certificates, MCP, plugins and rewrite rules</summary>
+<summary>Desktop and CLI commands, certificates, outbound proxy, MCP, plugins and rewrite rules</summary>
 
 ```powershell
 cargo run -p mitmora-desktop                            # launch native egui desktop UI (default 127.0.0.1:8080)
@@ -74,7 +88,7 @@ curl.exe -x http://127.0.0.1:8080 http://mitmora.com/
 curl.exe -x http://127.0.0.1:8080 --cacert "$env:APPDATA\Mitmora\mitmproxy-ca-cert.pem" --ssl-no-revoke https://mitmora.com/
 ```
 
-Visit `http://c.mitmora.com/` through the proxy to open the CA certificate download page (`.pem` / `.cer`). It works with manual proxy, WireGuard and local process capture; `mitmora.local` and `mitm.it` remain aliases.
+Visit `http://c.mitmora.com/` through the proxy to open the CA certificate download page (`.pem` / `.cer`) and run **Test HTTPS**. It works with manual proxy, WireGuard and local process capture; `mitmora.local` and `mitm.it` remain aliases.
 
 MCP flags (in the desktop app, toggle MCP and copy the client config JSON under Settings → MCP Server):
 `--mcp`, `--mcp-port PORT` (default 8000, bound to `127.0.0.1`), `--mcp-read-only`,
@@ -113,6 +127,11 @@ listening port each): `-m regular` (default, port 8080), `-m socks5` (default po
 `-m upstream:http://127.0.0.1:10809` (everything goes through another proxy; authenticate with
 `--set upstream_auth=user:password`), `-m reverse:https://mitmora.com@8443` (reverse proxy),
 `-m regular@8081 -m socks5@127.0.0.1:1081`.
+
+Use **Settings → Proxy & modes → Outbound proxy** or `--set upstream_proxy=socks5h://127.0.0.1:1080`
+to route new regular and SOCKS5 connections through a proxy. Use `socks5://` for local DNS
+or `socks5h://` for upstream DNS. An explicit `-m upstream:socks5h://127.0.0.1:1080`
+takes precedence for that listener. Check **Overview → Outbound route** on a captured flow.
 
 Rewrite rules use mitmproxy's syntax (`/` may be any separator; the filter is optional):
 
@@ -170,7 +189,7 @@ Apps using separate trust stores may need additional setup.
 The DEB includes the CA helper. It requires Polkit's `pkexec`, OpenSSL and the distribution's CA tools.
 For the AppImage, a source build or the standalone CLI, install the helper from the repository root with
 `sudo install -D -m 0755 packaging/ca-trust /usr/libexec/mitmora/ca-trust`.
-Supported layouts include Debian/Ubuntu's `update-ca-certificates` and Fedora/RHEL and Arch's `update-ca-trust`.
+Supported layouts include Debian/Ubuntu's `update-ca-certificates` and Fedora/RHEL and Arch's `update-ca-trust` layout.
 
 The macOS menu bar and Linux tray can show the window, toggle the system proxy when available,
 or quit. Linux needs a StatusNotifierItem host, such as the AppIndicator extension on GNOME.
@@ -181,12 +200,6 @@ Process capture is Windows-only.
 
 </details>
 
-[HAR walkthrough](docs/har-example.en.md) · [Packaging](docs/PACKAGING.md) · [Contributing](CONTRIBUTING.md)
+## Acknowledgments and License
 
-## Acknowledgments and license
-
-Mitmora is available under the [MIT License](LICENSE). Thanks to [mitmproxy](https://github.com/mitmproxy/mitmproxy) for the design foundations and [mitmproxy_rs](https://github.com/mitmproxy/mitmproxy_rs) for low-level components. See the [third-party notices](THIRD_PARTY_NOTICES.md) for attribution.
-
-## Community
-
-Supported by the [LINUX DO](https://linux.do/) community.
+Mitmora is available under the [MIT License](LICENSE). Thanks to [mitmproxy](https://github.com/mitmproxy/mitmproxy) for the design foundations, [mitmproxy_rs](https://github.com/mitmproxy/mitmproxy_rs) for low-level components, and the [LINUX DO](https://linux.do/) community for feedback and support. See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution.

@@ -17,7 +17,7 @@ use tokio::net::{UdpSocket, lookup_host};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::dns::virtual_host_answer;
+use crate::local_pages::LocalPages;
 use crate::service::{ServiceError, SystemService as _};
 use crate::{FlowRecording, Runtime};
 
@@ -243,30 +243,10 @@ fn process_info(process: Option<mitmora_capture::CapturedProcess>) -> Option<Pro
 
 #[derive(Clone)]
 struct DatagramRecorder {
+    admission: Arc<crate::recording::Admission>,
     store: Arc<FlowStore>,
     recording: Option<Arc<FlowRecording>>,
     local_pages: LocalPages,
-}
-
-/// Names the WireGuard resolver answers itself while the certificate page plugin is on.
-#[derive(Clone)]
-struct LocalPages {
-    hosts: Arc<[String]>,
-    plugins: Arc<crate::plugins::PluginManager>,
-}
-
-impl LocalPages {
-    fn answer(&self, packet: &[u8]) -> Option<Vec<u8>> {
-        let answer = virtual_host_answer(packet, &self.hosts)?;
-        // Only a query for one of the names gets here, so the plugin lookup stays off the
-        // path of ordinary DNS traffic.
-        let active = self
-            .plugins
-            .host()
-            .loaded()
-            .any(|plugin| plugin.descriptor().id().as_str() == crate::ONBOARDING_PLUGIN_ID);
-        active.then_some(answer)
-    }
 }
 
 async fn connect_udp(endpoint: SocketAddr) -> std::io::Result<UdpSocket> {
@@ -283,12 +263,10 @@ async fn connect_udp(endpoint: SocketAddr) -> std::io::Result<UdpSocket> {
 impl DatagramRecorder {
     fn new(runtime: &Runtime) -> Self {
         Self {
+            admission: Arc::clone(&runtime.admission),
             store: Arc::clone(&runtime.store),
             recording: runtime.recording.clone(),
-            local_pages: LocalPages {
-                hosts: Arc::clone(&runtime.virtual_hosts),
-                plugins: Arc::clone(&runtime.plugins),
-            },
+            local_pages: runtime.local_pages.clone(),
         }
     }
 
@@ -305,6 +283,11 @@ impl DatagramRecorder {
         client.process = process_info(connection.process.take());
         let upstream = ServerConn::new(Some((destination.ip().to_string(), destination.port())));
         let mut flow = TransportFlow::new(client, upstream, now());
+        flow.record = self.admission.accepts(if dns {
+            mitmora_filter::FlowRef::Dns(&flow)
+        } else {
+            mitmora_filter::FlowRef::Udp(&flow)
+        });
         let resolver = matches!(route, CaptureRoute::WireGuard)
             && destination == SocketAddr::new(WIREGUARD_DNS.into(), 53);
         // The WireGuard client's virtual resolver answers local pages itself and forwards the
@@ -399,7 +382,8 @@ impl DatagramRecorder {
     }
 
     fn keep(&self, flow: &mut TransportFlow, from_client: bool, payload: Vec<u8>, dns: bool) {
-        if flow.messages.len() < 4096
+        if flow.record
+            && flow.messages.len() < 4096
             && flow.messages.content_len() + payload.len() <= UDP_RECORD_LIMIT
         {
             flow.messages.push(TcpMessage {
@@ -412,6 +396,9 @@ impl DatagramRecorder {
     }
 
     fn record(&self, flow: &TransportFlow, dns: bool) {
+        if !flow.record {
+            return;
+        }
         let snapshot = if dns {
             Flow::Dns(flow.clone())
         } else {

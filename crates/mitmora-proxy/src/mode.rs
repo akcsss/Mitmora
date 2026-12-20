@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use mitmora_model::authority::is_valid_host;
+use mitmora_model::authority::{host_port, is_valid_host};
 
 /// Why a mode specification is invalid; messages follow mitmproxy's.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -23,9 +23,12 @@ pub enum ModeError {
     /// The mode takes no data after `:`.
     #[error("mode takes no arguments")]
     TakesNoArguments,
-    /// Upstream proxies are reached over `http` or `https` only.
+    /// The scheme does not describe a supported upstream proxy.
     #[error("invalid upstream proxy scheme")]
     InvalidUpstreamScheme,
+    /// Credentials and listener overrides cannot be part of an outbound address.
+    #[error("expected an upstream host and port without credentials or listener overrides")]
+    InvalidUpstreamAddress,
     /// The server specification does not have the form `[scheme://]host[:port][/]`.
     #[error("Invalid server specification: {0}")]
     InvalidServerSpec(String),
@@ -51,6 +54,10 @@ pub enum Scheme {
     Http,
     /// HTTP over TLS.
     Https,
+    /// SOCKS5 CONNECT with local DNS resolution.
+    Socks5,
+    /// SOCKS5 CONNECT with name resolution by the proxy.
+    Socks5h,
     /// HTTP/3 over QUIC.
     Http3,
     /// Any protocol over TLS.
@@ -72,6 +79,8 @@ impl Scheme {
         Some(match name {
             "http" => Self::Http,
             "https" => Self::Https,
+            "socks5" => Self::Socks5,
+            "socks5h" => Self::Socks5h,
             "http3" => Self::Http3,
             "tls" => Self::Tls,
             "dtls" => Self::Dtls,
@@ -83,9 +92,26 @@ impl Scheme {
         })
     }
 
+    fn as_str(self) -> &'static str {
+        match self {
+            Scheme::Http => "http",
+            Scheme::Https => "https",
+            Scheme::Socks5 => "socks5",
+            Scheme::Socks5h => "socks5h",
+            Scheme::Http3 => "http3",
+            Scheme::Tls => "tls",
+            Scheme::Dtls => "dtls",
+            Scheme::Tcp => "tcp",
+            Scheme::Udp => "udp",
+            Scheme::Dns => "dns",
+            Scheme::Quic => "quic",
+        }
+    }
+
     fn default_port(self) -> Option<u16> {
         match self {
             Self::Http => Some(80),
+            Self::Socks5 | Self::Socks5h => Some(1080),
             Self::Https | Self::Http3 | Self::Quic => Some(443),
             Self::Dns => Some(53),
             Self::Tls | Self::Dtls | Self::Tcp | Self::Udp => None,
@@ -97,7 +123,7 @@ impl Scheme {
         match self {
             Self::Http3 | Self::Dtls | Self::Udp | Self::Quic => Transport::Udp,
             Self::Https | Self::Dns => Transport::Both,
-            Self::Http | Self::Tls | Self::Tcp => Transport::Tcp,
+            Self::Http | Self::Tls | Self::Tcp | Self::Socks5 | Self::Socks5h => Transport::Tcp,
         }
     }
 }
@@ -114,6 +140,29 @@ pub struct ServerSpec {
 }
 
 impl ServerSpec {
+    /// Parses an outgoing proxy endpoint, never a listener override or URL with user info.
+    pub fn upstream(spec: &str) -> Result<Self, ModeError> {
+        if spec.contains('@') {
+            return Err(ModeError::InvalidUpstreamAddress);
+        }
+        let server = Self::parse(spec, Scheme::Http)?;
+        server.validate_upstream()?;
+        Ok(server)
+    }
+
+    pub(crate) fn validate_upstream(&self) -> Result<(), ModeError> {
+        if !matches!(
+            self.scheme,
+            Scheme::Http | Scheme::Https | Scheme::Socks5 | Scheme::Socks5h
+        ) {
+            return Err(ModeError::InvalidUpstreamScheme);
+        }
+        if self.port == 0 || !is_valid_host(&self.host) || self.host.contains('@') {
+            return Err(ModeError::InvalidUpstreamAddress);
+        }
+        Ok(())
+    }
+
     /// Parses a server specification; `default_scheme` applies when it names none.
     pub fn parse(spec: &str, default_scheme: Scheme) -> Result<Self, ModeError> {
         let invalid = || ModeError::InvalidServerSpec(spec.to_owned());
@@ -142,6 +191,13 @@ impl ServerSpec {
             host: host.to_owned(),
             port,
         })
+    }
+}
+
+impl fmt::Display for ServerSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let scheme = self.scheme.as_str();
+        write!(f, "{scheme}://{}", host_port(b"", &self.host, self.port))
     }
 }
 
@@ -191,7 +247,7 @@ pub enum Mode {
     Regular,
     /// A transparent proxy (traffic redirected by the operating system).
     Transparent,
-    /// A regular proxy forwarding everything to another HTTP(S) proxy.
+    /// A regular proxy forwarding through a fixed HTTP(S) or SOCKS5 proxy.
     Upstream(ServerSpec),
     /// A reverse proxy sending every request to one server.
     Reverse(ServerSpec),
@@ -218,14 +274,16 @@ impl Mode {
             "transparent" => no_data(Self::Transparent),
             "socks5" => no_data(Self::Socks5),
             "dns" => no_data(Self::Dns),
-            "upstream" => {
-                let server = ServerSpec::parse(data, Scheme::Http)?;
-                match server.scheme {
-                    Scheme::Http | Scheme::Https => Ok(Self::Upstream(server)),
-                    _ => Err(ModeError::InvalidUpstreamScheme),
+            "upstream" => ServerSpec::upstream(data).map(Self::Upstream),
+            "reverse" => {
+                let target = ServerSpec::parse(data, Scheme::Https)?;
+                if matches!(target.scheme, Scheme::Socks5 | Scheme::Socks5h) {
+                    return Err(ModeError::InvalidServerScheme(
+                        target.scheme.as_str().to_owned(),
+                    ));
                 }
+                Ok(Self::Reverse(target))
             }
-            "reverse" => ServerSpec::parse(data, Scheme::Https).map(Self::Reverse),
             "wireguard" => Ok(Self::WireGuard(data.to_owned())),
             "local" => Ok(Self::Local(data.to_owned())),
             "tun" => Ok(Self::Tun(data.to_owned())),

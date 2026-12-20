@@ -17,10 +17,17 @@ use mitmora_proto::http2::{request_from_h2, response_to_h2};
 use super::announced;
 use super::body::{H2Body, H2Sink};
 use super::servers::{ResponseBody, Sent, Servers};
-use crate::body::{BodyLimits, BodySink, LiveResponse, PendingBody, Received, RelayError, receive};
+use crate::body::{BodyLimits, LiveResponse, PendingBody, Received, RelayError, receive};
 use crate::clock::now;
 use crate::http1::{Destination, Failure, SERVER_NAME};
+use crate::network::{self, ResponseSink};
 use crate::server::Context;
+
+fn delivery_failure(e: std::io::Error) -> Failure {
+    Failure::silent(
+        network::delivery_error(&e).unwrap_or_else(|| "Client disconnected.".to_owned()),
+    )
+}
 
 /// What the streams of one client connection share.
 pub(super) struct Connection {
@@ -94,6 +101,7 @@ impl Stream {
         }
         addons.request_headers(flow).await;
         Failure::unless_killed(flow)?;
+        network::before_forward(flow.network).await?;
         let limits = BodyLimits::new(&context.options);
         let streamed = if flow.response.is_some() {
             // An addon/rule already answered during `request_headers` (e.g. `block_list` or
@@ -115,7 +123,7 @@ impl Stream {
             let Some(response) = flow.response.as_ref() else {
                 return Err(Failure::respond(502, "An addon removed the response."));
             };
-            self.send_response(response).await?;
+            self.send_response(response, flow.network).await?;
         }
         Ok(())
     }
@@ -217,8 +225,14 @@ impl Stream {
             }
             Received::Streaming(pending) => {
                 response.stream = true;
-                let relayed =
-                    self.stream_response(response, pending, &mut body, limits, preview.as_ref());
+                let relayed = self.stream_response(
+                    response,
+                    pending,
+                    &mut body,
+                    limits,
+                    preview.as_ref(),
+                    flow.network,
+                );
                 let relayed = relayed.await?;
                 response.body = relayed.body;
                 response.trailers = relayed.trailers;
@@ -236,36 +250,41 @@ impl Stream {
         body: &mut ResponseBody,
         limits: BodyLimits,
         preview: Option<&LiveResponse<'_>>,
+        effects: mitmora_model::NetworkEffects,
     ) -> Result<crate::body::Relayed, Failure> {
         let stream = self.send_head(response, false)?;
         let relayed = pending
-            .relay_response(body, &mut H2Sink::new(stream), limits, preview)
+            .relay_response(
+                body,
+                &mut ResponseSink::new(H2Sink::new(stream), effects),
+                limits,
+                preview,
+            )
             .await;
         relayed.map_err(|error| match error {
             RelayError::Read(error) => {
                 Failure::silent(format!("Server connection failed: {error}"))
             }
-            RelayError::Write(_) => Failure::silent("Client disconnected."),
+            RelayError::Write(e) => delivery_failure(e),
         })
     }
 
     /// Sends a complete response.
-    async fn send_response(&mut self, response: &Response) -> Result<(), Failure> {
+    async fn send_response(
+        &mut self,
+        response: &Response,
+        effects: mitmora_model::NetworkEffects,
+    ) -> Result<(), Failure> {
         let body = response.body.to_bytes();
         let end = body.is_empty() && response.trailers.is_none();
         let stream = self.send_head(response, end)?;
         if end {
             return Ok(());
         }
-        let mut sink = H2Sink::new(stream);
-        let sent = async {
-            if !body.is_empty() {
-                sink.send_data(body).await?;
-            }
-            sink.finish(response.trailers.as_ref()).await
-        };
-        sent.await
-            .map_err(|_| Failure::silent("Client disconnected."))
+        ResponseSink::new(H2Sink::new(stream), effects)
+            .complete(body, response.trailers.as_ref())
+            .await
+            .map_err(delivery_failure)
     }
 
     fn send_head(
@@ -296,7 +315,11 @@ impl Stream {
         match failure.status {
             Some(status) if !self.responded => {
                 let response = make_error_response(status, &failure.message, SERVER_NAME);
-                if self.send_response(&response).await.is_err() {
+                if self
+                    .send_response(&response, Default::default())
+                    .await
+                    .is_err()
+                {
                     tracing::debug!("cannot send error response");
                 }
             }

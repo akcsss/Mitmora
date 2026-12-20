@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use mitmora_model::{HttpFlow, Request, Response};
+use mitmora_model::{Headers, HttpFlow, Request};
 
 use crate::Error;
 
@@ -71,35 +71,27 @@ pub fn export(
             .map(|response| response.body.as_bytes())
     });
 
+    let decoded = decoded_request_body.is_some();
     match format {
-        ExportFormat::Curl => curl_command(&flow.request, req_body),
-        ExportFormat::RawRequest => Ok(raw_request(&flow.request, req_body)),
-        ExportFormat::RawResponse => {
-            let response = flow
-                .response
-                .as_ref()
-                .ok_or_else(|| Error::Export("cannot export flow with no response".into()))?;
-            Ok(raw_response(response, resp_body.unwrap_or(&[])))
+        ExportFormat::Curl => curl_command(&flow.request, req_body, decoded),
+        ExportFormat::RawRequest | ExportFormat::RawResponse | ExportFormat::RawHttp => {
+            let bytes = raw_http(flow, format, req_body, resp_body)?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
         }
-        ExportFormat::RawHttp => {
-            let mut out = raw_request(&flow.request, req_body);
-            if let Some(response) = &flow.response {
-                out.push_str("\r\n\r\n");
-                out.push_str(&raw_response(response, resp_body.unwrap_or(&[])));
-            }
-            Ok(out)
-        }
-        ExportFormat::Fetch => fetch_snippet(&flow.request, req_body),
-        ExportFormat::PythonRequests => python_requests_snippet(&flow.request, req_body),
+        ExportFormat::Fetch => fetch_snippet(&flow.request, req_body, decoded),
+        ExportFormat::PythonRequests => python_requests_snippet(&flow.request, req_body, decoded),
     }
 }
 
-fn filtered_headers(request: &Request) -> Vec<(String, String)> {
+fn filtered_headers(request: &Request, decoded: bool) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (name, value) in request.headers.iter() {
         let name_str = String::from_utf8_lossy(name);
         let value_str = String::from_utf8_lossy(value);
-        if name_str.eq_ignore_ascii_case("content-length") {
+        if name_str.eq_ignore_ascii_case("content-length")
+            || name_str.eq_ignore_ascii_case("transfer-encoding")
+            || (decoded && name_str.eq_ignore_ascii_case("content-encoding"))
+        {
             continue;
         }
         if (name_str.eq_ignore_ascii_case("host") || name_str.eq_ignore_ascii_case(":authority"))
@@ -112,9 +104,9 @@ fn filtered_headers(request: &Request) -> Vec<(String, String)> {
     out
 }
 
-fn curl_command(request: &Request, body: &[u8]) -> Result<String, Error> {
+fn curl_command(request: &Request, body: &[u8], decoded: bool) -> Result<String, Error> {
     let mut args = vec!["curl".to_owned()];
-    for (name, value) in filtered_headers(request) {
+    for (name, value) in filtered_headers(request, decoded) {
         if name.eq_ignore_ascii_case("accept-encoding") {
             args.push("--compressed".to_owned());
         } else {
@@ -124,7 +116,7 @@ fn curl_command(request: &Request, body: &[u8]) -> Result<String, Error> {
     }
 
     let method = request.method_str();
-    if method != "GET" {
+    if method != "GET" || !body.is_empty() {
         if body.is_empty() {
             args.push("-H".to_owned());
             args.push("content-length: 0".to_owned());
@@ -154,8 +146,15 @@ fn curl_command(request: &Request, body: &[u8]) -> Result<String, Error> {
 fn body_for_shell(body: &[u8]) -> Result<(&'static str, String), Error> {
     let text = std::str::from_utf8(body)
         .map_err(|_| Error::Export("request body must be valid UTF-8 for shell export".into()))?;
+    if text.contains('\0') {
+        return Err(Error::Export(
+            "Shell arguments cannot contain NUL bytes".into(),
+        ));
+    }
+    // A leading @ must never turn captured text into an instruction to upload a file.
+    let literal = text.starts_with('@');
     if !text.bytes().any(|b| b < 32 || b == 127) {
-        return Ok(("-d", shell_quote(text)));
+        return Ok((if literal { "--data-raw" } else { "-d" }, shell_quote(text)));
     }
     let mut escaped = String::with_capacity(text.len() * 2 + 3);
     escaped.push_str("$'");
@@ -170,7 +169,14 @@ fn body_for_shell(body: &[u8]) -> Result<(&'static str, String), Error> {
         }
     }
     escaped.push('\'');
-    Ok(("--data-binary", escaped))
+    Ok((
+        if literal {
+            "--data-raw"
+        } else {
+            "--data-binary"
+        },
+        escaped,
+    ))
 }
 
 fn shell_quote(arg: &str) -> String {
@@ -191,65 +197,73 @@ fn shell_quote(arg: &str) -> String {
     }
 }
 
-fn raw_request(request: &Request, body: &[u8]) -> String {
-    let mut out = String::new();
-    let target = if request.path.is_empty() {
-        String::from_utf8_lossy(&request.authority).into_owned()
-    } else {
-        String::from_utf8_lossy(&request.path).into_owned()
+/// Reconstructs HTTP messages with CRLF boundaries, preserving non-UTF-8 fields and bodies.
+/// HTTP/2 frames, chunk sizes and other transport framing aren't part of a stored message.
+pub fn raw_http(
+    flow: &HttpFlow,
+    format: ExportFormat,
+    request_body: &[u8],
+    response_body: Option<&[u8]>,
+) -> Result<Vec<u8>, Error> {
+    let (request, response) = match format {
+        ExportFormat::RawRequest => (true, false),
+        ExportFormat::RawResponse => (false, true),
+        ExportFormat::RawHttp => (true, true),
+        _ => return Err(Error::Export("expected a raw HTTP format".into())),
     };
-    let _ = write!(
-        out,
-        "{} {} {}\r\n",
-        request.method_str(),
-        target,
-        String::from_utf8_lossy(&request.http_version)
-    );
-    for (name, value) in request.headers.iter() {
-        let _ = write!(
-            out,
-            "{}: {}\r\n",
-            String::from_utf8_lossy(name),
-            String::from_utf8_lossy(value)
+    let mut out = Vec::new();
+    if request {
+        let req = &flow.request;
+        let target = if req.path.is_empty() {
+            &req.authority
+        } else {
+            &req.path
+        };
+        append_message(
+            &mut out,
+            [&req.method, target, &req.http_version],
+            &req.headers,
+            request_body,
         );
     }
-    out.push_str("\r\n");
-    if !body.is_empty() {
-        out.push_str(&String::from_utf8_lossy(body));
+    if response {
+        if let Some(resp) = &flow.response {
+            if request {
+                out.extend_from_slice(b"\r\n\r\n");
+            }
+            let status = resp.status_code.to_string();
+            append_message(
+                &mut out,
+                [&resp.http_version, status.as_bytes(), &resp.reason],
+                &resp.headers,
+                response_body.unwrap_or_default(),
+            );
+        } else if !request {
+            return Err(Error::Export("cannot export flow with no response".into()));
+        }
     }
-    out
+    Ok(out)
 }
 
-fn raw_response(response: &Response, body: &[u8]) -> String {
-    let mut out = String::new();
-    let _ = write!(
-        out,
-        "{} {} {}\r\n",
-        String::from_utf8_lossy(&response.http_version),
-        response.status_code,
-        response.reason_str()
-    );
-    for (name, value) in response.headers.iter() {
-        let _ = write!(
-            out,
-            "{}: {}\r\n",
-            String::from_utf8_lossy(name),
-            String::from_utf8_lossy(value)
-        );
+fn append_message(out: &mut Vec<u8>, line: [&[u8]; 3], headers: &Headers, body: &[u8]) {
+    out.extend_from_slice(&line.join(&b' '));
+    out.extend_from_slice(b"\r\n");
+    for (name, value) in headers.iter() {
+        out.extend_from_slice(name);
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(value);
+        out.extend_from_slice(b"\r\n");
     }
-    out.push_str("\r\n");
-    if !body.is_empty() {
-        out.push_str(&String::from_utf8_lossy(body));
-    }
-    out
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(body);
 }
 
-fn fetch_snippet(request: &Request, body: &[u8]) -> Result<String, Error> {
+fn fetch_snippet(request: &Request, body: &[u8], decoded: bool) -> Result<String, Error> {
     let url = serde_json::to_string(&request.pretty_url())
         .map_err(|err| Error::Export(err.to_string()))?;
     let method = serde_json::to_string(request.method_str().as_ref())
         .map_err(|err| Error::Export(err.to_string()))?;
-    let headers = filtered_headers(request);
+    let headers = filtered_headers(request, decoded);
 
     let mut out = String::new();
     let _ = writeln!(out, "fetch({url}, {{");
@@ -264,21 +278,21 @@ fn fetch_snippet(request: &Request, body: &[u8]) -> Result<String, Error> {
         out.push_str("  },\n");
     }
     if !body.is_empty() {
-        let text = String::from_utf8_lossy(body);
-        let eb =
-            serde_json::to_string(text.as_ref()).map_err(|err| Error::Export(err.to_string()))?;
+        let text = std::str::from_utf8(body)
+            .map_err(|_| Error::Export("A text snippet needs a UTF-8 request body".into()))?;
+        let eb = serde_json::to_string(text).map_err(|err| Error::Export(err.to_string()))?;
         let _ = writeln!(out, "  body: {eb},");
     }
     out.push_str("});");
     Ok(out)
 }
 
-fn python_requests_snippet(request: &Request, body: &[u8]) -> Result<String, Error> {
+fn python_requests_snippet(request: &Request, body: &[u8], decoded: bool) -> Result<String, Error> {
     let url = serde_json::to_string(&request.pretty_url())
         .map_err(|err| Error::Export(err.to_string()))?;
     let method = serde_json::to_string(request.method_str().as_ref())
         .map_err(|err| Error::Export(err.to_string()))?;
-    let headers = filtered_headers(request);
+    let headers = filtered_headers(request, decoded);
 
     let mut out = String::from("import requests\n\nresponse = requests.request(\n");
     let _ = writeln!(out, "    {method},");
@@ -293,9 +307,9 @@ fn python_requests_snippet(request: &Request, body: &[u8]) -> Result<String, Err
         out.push_str("    },\n");
     }
     if !body.is_empty() {
-        let text = String::from_utf8_lossy(body);
-        let eb =
-            serde_json::to_string(text.as_ref()).map_err(|err| Error::Export(err.to_string()))?;
+        let text = std::str::from_utf8(body)
+            .map_err(|_| Error::Export("A text snippet needs a UTF-8 request body".into()))?;
+        let eb = serde_json::to_string(text).map_err(|err| Error::Export(err.to_string()))?;
         let _ = writeln!(out, "    data={eb}.encode(\"utf-8\"),");
     }
     out.push_str(")\nprint(response.status_code, response.text)");

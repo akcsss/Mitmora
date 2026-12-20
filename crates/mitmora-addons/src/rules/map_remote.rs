@@ -5,11 +5,11 @@
 //! parsed instead of when it first matches.
 
 use mitmora_filter::Filter;
-use mitmora_model::HttpFlow;
+use mitmora_model::{HttpFlow, RuleOutcome, RuleStage};
 use regex::Regex;
 
 use super::spec::{parse_spec, python_template};
-use super::{Guarded, matches};
+use super::{Guarded, request_stage};
 
 /// One `[/flow-filter]/url-regex/replacement` rule.
 #[derive(Debug)]
@@ -37,24 +37,36 @@ impl MapRemote {
             replacement,
         })
     }
+
+    fn rewrite(&self, flow: &mut HttpFlow) -> RuleOutcome {
+        let url = flow.request.pretty_url();
+        let mapped = self.url.replace_all(&url, self.replacement.as_str());
+        if matches!(mapped, std::borrow::Cow::Borrowed(_)) {
+            return RuleOutcome::PatternMismatch;
+        }
+        // Setting the URL also rewrites the Host header, so only do it on a change.
+        if mapped == url {
+            return RuleOutcome::Unchanged;
+        }
+        if let Err(error) = flow.request.set_url(&mapped) {
+            tracing::warn!(%error, "map_remote produced an invalid URL");
+            return RuleOutcome::InvalidUrl;
+        }
+        RuleOutcome::Applied
+    }
 }
 
 /// Rewrites the URL with every matching rule in turn.
-pub(crate) fn apply(rules: &[Guarded<MapRemote>], flow: &mut HttpFlow, body_stage: bool) {
-    for rule in rules.iter().filter_map(Guarded::active) {
-        if rule.filter.as_ref().is_some_and(Filter::inspects_body) != body_stage {
+pub(crate) fn apply(rules: &[Guarded<MapRemote>], flow: &mut HttpFlow, stage: RuleStage) {
+    for guarded in rules {
+        let rule = &guarded.rule;
+        if request_stage(rule.filter.as_ref()) != stage {
             continue;
         }
-        if !matches(rule.filter.as_ref(), flow) {
-            continue;
-        }
-        let url = flow.request.pretty_url();
-        let mapped = rule.url.replace_all(&url, rule.replacement.as_str());
-        // Setting the URL also rewrites the Host header, so only do it on a change.
-        if mapped != url
-            && let Err(error) = flow.request.set_url(&mapped)
-        {
-            tracing::warn!(%error, "map_remote produced an invalid URL");
-        }
+        let outcome = match guarded.meta.check(stage, rule.filter.as_ref(), flow) {
+            Ok(()) => rule.rewrite(flow),
+            Err(reason) => reason,
+        };
+        guarded.meta.record(flow, stage, outcome);
     }
 }

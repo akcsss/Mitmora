@@ -17,6 +17,8 @@ const ROW_HEIGHT: f32 = 26.0;
 
 /// Renders the host sidebar.
 pub(crate) fn show_host_list(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
+    super::recording::sources(ui, vm);
+    ui.add_space(6.0);
     show_header(ui, vm, tokens);
     ui.add_space(6.0);
     let mut search = vm.hosts.search().to_owned();

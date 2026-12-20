@@ -82,17 +82,21 @@ pub(crate) fn card_header(ui: &mut Ui, title: &str, subtitle: Option<&str>, toke
 
 /// Page heading (large title + muted description) used by full-page views.
 pub(crate) fn page_header(ui: &mut Ui, title: &str, subtitle: &str, tokens: &DesignTokens) {
+    page_title(ui, title, tokens);
+    if !subtitle.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(subtitle).size(13.0).color(tokens.text_muted));
+    }
+    ui.add_space(tokens.spacing_lg);
+}
+
+pub(crate) fn page_title(ui: &mut Ui, title: &str, tokens: &DesignTokens) {
     ui.label(
         RichText::new(title)
             .size(21.0)
             .strong()
             .color(tokens.text_primary),
     );
-    if !subtitle.is_empty() {
-        ui.add_space(4.0);
-        ui.label(RichText::new(subtitle).size(13.0).color(tokens.text_muted));
-    }
-    ui.add_space(tokens.spacing_lg);
 }
 
 /// Thin full-width divider between rows inside a card.

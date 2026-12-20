@@ -7,7 +7,7 @@
 //! its error messages. Unlike mitmproxy, a rejected method negotiation is answered with the
 //! two-byte method selection message RFC 1928 defines rather than a ten-byte reply.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::Error;
 
@@ -16,6 +16,8 @@ pub const VERSION: u8 = 0x05;
 
 /// Authentication method: none.
 pub const METHOD_NO_AUTHENTICATION: u8 = 0x00;
+/// RFC 1929 username/password negotiation.
+pub const METHOD_PASSWORD: u8 = 0x02;
 /// Method selection answer when the client offers no usable method.
 pub const METHOD_NO_ACCEPTABLE: u8 = 0xFF;
 
@@ -108,13 +110,48 @@ pub struct ConnectRequest {
     pub len: usize,
 }
 
-/// Parses a request (`VER CMD RSV ATYP DST.ADDR DST.PORT`); only `CONNECT` is accepted.
-pub fn parse_connect(buf: &[u8]) -> Result<Option<ConnectRequest>, Error> {
+fn push_field(out: &mut Vec<u8>, field: &'static str, value: &str) -> Result<(), Error> {
+    if !(1..=255).contains(&value.len()) {
+        return Err(Error::SocksFieldLength(field));
+    }
+    out.push(value.len() as u8);
+    out.extend_from_slice(value.as_bytes());
+    Ok(())
+}
+
+/// Encodes the RFC 1929 sub-negotiation without including credentials in error messages.
+pub fn password_request(user: &str, password: &str) -> Result<Vec<u8>, Error> {
+    let mut out = vec![1];
+    push_field(&mut out, "username", user)?;
+    push_field(&mut out, "password", password)?;
+    Ok(out)
+}
+
+/// Encodes a CONNECT destination. Names are passed to the upstream resolver as-is.
+pub fn connect_request(host: &str, port: u16) -> Result<Vec<u8>, Error> {
+    let mut out = vec![VERSION, COMMAND_CONNECT, 0];
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            out.push(ADDRESS_IPV4);
+            out.extend_from_slice(&ip.octets());
+        }
+        Ok(IpAddr::V6(ip)) => {
+            out.push(ADDRESS_IPV6);
+            out.extend_from_slice(&ip.octets());
+        }
+        Err(_) => {
+            out.push(ADDRESS_DOMAIN);
+            push_field(&mut out, "domain", host)?;
+        }
+    }
+    out.extend_from_slice(&port.to_be_bytes());
+    Ok(out)
+}
+
+/// Size of a complete address-bearing message, excluding any subsequent tunneled data.
+fn message_len(buf: &[u8]) -> Result<Option<usize>, Error> {
     if buf.len() < 5 {
         return Ok(None);
-    }
-    if buf[..3] != [VERSION, COMMAND_CONNECT, 0x00] {
-        return Err(Error::SocksUnsupportedRequest(escape(buf)));
     }
     let address_len = match buf[3] {
         ADDRESS_IPV4 => 4,
@@ -123,9 +160,44 @@ pub fn parse_connect(buf: &[u8]) -> Result<Option<ConnectRequest>, Error> {
         other => return Err(Error::SocksAddressType(other)),
     };
     let len = 4 + address_len + 2;
-    let Some(message) = buf.get(..len) else {
+    Ok((buf.len() >= len).then_some(len))
+}
+
+/// Checks the upstream reply and returns the number of bytes to consume when complete.
+pub fn parse_reply(buf: &[u8]) -> Result<Option<usize>, Error> {
+    if buf.len() < 4 {
+        return Ok(None);
+    }
+    if buf[0] != VERSION || buf[2] != 0 {
+        return Err(Error::SocksReply("invalid reply header"));
+    }
+    let reason = match buf[1] {
+        0 => return message_len(buf),
+        1 => "general failure",
+        2 => "connection denied",
+        3 => "network unreachable",
+        4 => "host unreachable",
+        5 => "connection refused",
+        6 => "TTL expired",
+        7 => "command not supported",
+        8 => "address type not supported",
+        _ => "unknown reply code",
+    };
+    Err(Error::SocksReply(reason))
+}
+
+/// Parses a request (`VER CMD RSV ATYP DST.ADDR DST.PORT`); only `CONNECT` is accepted.
+pub fn parse_connect(buf: &[u8]) -> Result<Option<ConnectRequest>, Error> {
+    if buf.len() < 5 {
+        return Ok(None);
+    }
+    if buf[..3] != [VERSION, COMMAND_CONNECT, 0x00] {
+        return Err(Error::SocksUnsupportedRequest(escape(buf)));
+    }
+    let Some(len) = message_len(buf)? else {
         return Ok(None);
     };
+    let message = &buf[..len];
     let address = &message[4..len - 2];
     let host = match (buf[3], address) {
         (ADDRESS_IPV4, &[a, b, c, d]) => Ipv4Addr::new(a, b, c, d).to_string(),
@@ -169,6 +241,35 @@ fn escape(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outbound_addresses_round_trip_and_leave_tunnel_data_alone() {
+        for host in ["127.0.0.1", "2001:db8::4", "target.test"] {
+            let mut packet = connect_request(host, 8443).unwrap();
+            let len = packet.len();
+            let parsed = parse_connect(&packet).unwrap().unwrap();
+            assert_eq!(
+                (parsed.host.as_str(), parsed.port, parsed.len),
+                (host, 8443, len)
+            );
+            packet[1] = 0;
+            for end in 0..len {
+                assert_eq!(parse_reply(&packet[..end]).unwrap(), None);
+            }
+            packet.extend_from_slice(b"payload");
+            assert_eq!(parse_reply(&packet).unwrap(), Some(len));
+        }
+        assert!(parse_reply(&[5, 5, 0, 1]).is_err());
+        assert!(parse_reply(&[4, 0, 0, 1]).is_err());
+        assert!(connect_request(&"a".repeat(256), 80).is_err());
+    }
+
+    #[test]
+    fn username_and_password_have_one_byte_lengths() {
+        assert_eq!(password_request("ab", "c:d").unwrap(), b"\x01\x02ab\x03c:d");
+        assert!(password_request("a", "").is_err());
+        assert!(password_request(&"a".repeat(256), "b").is_err());
+    }
 
     #[test]
     fn greetings_wait_for_all_methods() {

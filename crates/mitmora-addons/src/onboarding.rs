@@ -11,11 +11,15 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use mitmora_model::authority::{host_port, is_valid_host};
 use mitmora_model::{Headers, HttpFlow, Response};
 use mitmora_proxy::Addon;
 
 /// Default domain intercepted by the Mitmora onboarding addon.
 pub const DEFAULT_ONBOARDING_HOST: &str = "c.mitmora.com";
+
+/// A dedicated HTTPS navigation, separate from downloading the certificate.
+pub const HTTPS_CHECK_PATH: &str = "/check-https";
 
 /// Former and mitmproxy onboarding domains, accepted alongside the default host.
 const ONBOARDING_ALIASES: [&str; 2] = ["mitmora.local", "mitm.it"];
@@ -24,14 +28,26 @@ const ONBOARDING_ALIASES: [&str; 2] = ["mitmora.local", "mitm.it"];
 #[derive(Debug, Clone)]
 pub struct Onboarding {
     host: String,
+    index: Bytes,
     cert_pem: Bytes,
 }
 
 impl Onboarding {
     /// Creates an onboarding addon serving `cert_pem` on `host` (usually [`DEFAULT_ONBOARDING_HOST`]).
     pub fn new(host: impl Into<String>, cert_pem: impl Into<Bytes>) -> Self {
+        let host = host.into();
+        // Never interpolate a client's Host header into the page.
+        let check = if is_valid_host(&host) {
+            format!(
+                "https://{}{HTTPS_CHECK_PATH}",
+                host_port(b"https", &host, 443)
+            )
+        } else {
+            String::new()
+        };
         Self {
-            host: host.into(),
+            host,
+            index: ONBOARDING_HTML.replace("{check_url}", &check).into(),
             cert_pem: cert_pem.into(),
         }
     }
@@ -59,15 +75,11 @@ impl Onboarding {
                     .any(|alias| host.eq_ignore_ascii_case(alias)))
     }
 
-    fn build_response(&self, path: &str) -> Response {
+    fn build_response(&self, path: &str, secure: bool) -> Response {
         let route = path.split('?').next().unwrap_or(path);
         match route {
-            "" | "/" | "/index.html" => {
-                let mut headers = Headers::new();
-                headers.append("Content-Type", "text/html; charset=utf-8");
-                headers.append("Cache-Control", "no-store");
-                Response::new(200, headers, ONBOARDING_HTML)
-            }
+            "" | "/" | "/index.html" => html_response(self.index.clone()),
+            HTTPS_CHECK_PATH if secure => html_response(HTTPS_OK.into()),
             "/cert/pem" => cert_response("mitmora-ca-cert.pem", self.cert_pem.clone()),
             "/cert/cer" => cert_response("mitmora-ca-cert.cer", self.cert_pem.clone()),
             _ => {
@@ -77,6 +89,13 @@ impl Onboarding {
             }
         }
     }
+}
+
+fn html_response(page: Bytes) -> Response {
+    let mut headers = Headers::new();
+    headers.append("Content-Type", "text/html; charset=utf-8");
+    headers.append("Cache-Control", "no-store");
+    Response::new(200, headers, page)
 }
 
 fn cert_response(filename: &str, cert: Bytes) -> Response {
@@ -101,9 +120,24 @@ impl Addon for Onboarding {
             return;
         }
         let path = String::from_utf8_lossy(&flow.request.path);
-        flow.response = Some(self.build_response(&path));
+        let secure = flow
+            .client_conn
+            .tls
+            .as_ref()
+            .is_some_and(|tls| tls.timestamp_tls_setup.is_some());
+        flow.response = Some(self.build_response(&path, secure));
     }
 }
+
+const HTTPS_OK: &str = r#"<!DOCTYPE html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mitmora · HTTPS</title>
+<body style="font:16px/1.6 system-ui;max-width:36rem;margin:12vh auto;padding:0 20px">
+<h1>HTTPS 已连通 / Connected</h1>
+<p>当前浏览器已通过 Mitmora 访问测试页。请在目标应用中再发起一次请求，并在桌面查看设备诊断。</p>
+<p>This browser reached Mitmora over HTTPS. Retry in the app and check device diagnostics on the desktop.</p>
+</body></html>"#;
 
 const ONBOARDING_HTML: &str = r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -137,6 +171,9 @@ const ONBOARDING_HTML: &str = r#"<!DOCTYPE html>
       <li><strong>iOS</strong>：下载 <code>.pem</code> → 设置 → 已下载描述文件 → 安装 → 设置 → 通用 → 关于本机 → 证书信任设置 → 启用完全信任。</li>
       <li><strong>Android</strong>：下载 <code>.cer</code> → 设置 → 安全 → 加密与凭据 → 安装证书 → CA 证书。</li>
     </ul>
+    <a class="btn" href="{check_url}">测试 HTTPS / Test HTTPS</a>
+    <p>如果浏览器提示证书错误，请检查证书信任设置。请勿跳过警告。</p>
+    <p>If the browser warns about the certificate, check its trust settings. Do not bypass the warning.</p>
   </div>
 </body>
 </html>

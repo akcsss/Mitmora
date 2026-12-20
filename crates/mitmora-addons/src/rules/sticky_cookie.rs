@@ -22,7 +22,7 @@ use std::net::IpAddr;
 use std::sync::Mutex;
 
 use mitmora_filter::Filter;
-use mitmora_model::HttpFlow;
+use mitmora_model::{HttpFlow, RuleOutcome};
 
 use super::matches;
 
@@ -76,10 +76,11 @@ impl StickyCookie {
     }
 
     /// Records the cookies of the response.
-    pub(crate) fn response(&self, flow: &HttpFlow, now: f64) {
+    pub(crate) fn response(&self, flow: &HttpFlow, now: f64) -> RuleOutcome {
         let Some(response) = &flow.response else {
-            return;
+            return RuleOutcome::NoCookies;
         };
+        let mut outcome = RuleOutcome::NoCookies;
         let request = &flow.request;
         let req_host = request.pretty_host();
         let mut jar = self
@@ -108,13 +109,18 @@ impl StickyCookie {
             if cookie.expired {
                 if let Some(position) = position {
                     let cookies = &mut jar[position].1;
+                    let previous = cookies.len();
                     cookies.retain(|stored| stored.name != cookie.name);
+                    if cookies.len() != previous {
+                        outcome = RuleOutcome::Applied;
+                    }
                     if cookies.is_empty() {
                         jar.remove(position);
                     }
                 }
                 continue;
             }
+            outcome = RuleOutcome::Applied;
             let position = position.unwrap_or_else(|| {
                 jar.push((origin, Vec::new()));
                 jar.len() - 1
@@ -131,6 +137,7 @@ impl StickyCookie {
                 None => cookies.push(stored),
             }
         }
+        outcome
     }
 
     /// Whether the sticky-cookie filter requires the request body to decide.
@@ -140,9 +147,9 @@ impl StickyCookie {
 
     /// Replaces the `Cookie` header of a matching request with the remembered cookies that
     /// apply to it, if there are any.
-    pub(crate) fn request(&self, flow: &mut HttpFlow, now: f64) {
+    pub(crate) fn request(&self, flow: &mut HttpFlow, now: f64) -> RuleOutcome {
         if !matches(Some(&self.filter), flow) {
-            return;
+            return RuleOutcome::FilterMismatch;
         }
         let request = &flow.request;
         let req_host = request.pretty_host();
@@ -168,9 +175,11 @@ impl StickyCookie {
             })
             .collect();
         drop(jar);
-        if !cookies.is_empty() {
-            flow.request.headers.set("cookie", cookies.join("; "));
+        if cookies.is_empty() {
+            return RuleOutcome::NoCookies;
         }
+        flow.request.headers.set("cookie", cookies.join("; "));
+        RuleOutcome::Applied
     }
 }
 

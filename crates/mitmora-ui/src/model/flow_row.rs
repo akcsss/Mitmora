@@ -4,7 +4,10 @@
 use mitmora_model::{Flow, FlowId};
 
 /// Quick filter pill categories (FR-VIEW-006).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum QuickFilter {
     /// Show every flow.
     #[default]
@@ -100,6 +103,10 @@ pub struct FlowRow {
     pub has_error: bool,
     /// Whether this flow upgraded to WebSocket.
     pub is_websocket: bool,
+    /// The WebSocket is still connected to this running proxy.
+    pub websocket_active: bool,
+    /// Client address observed on the listener, without the ephemeral port.
+    pub source: Option<std::net::IpAddr>,
     /// Whether this flow is an HTTP flow (eligible for HAR export).
     pub is_http: bool,
     /// Message count for transport (TCP/UDP/DNS) or WebSocket flows, formatted via i18n in views.
@@ -172,6 +179,12 @@ impl FlowRow {
                     intercepted: http.intercepted,
                     has_error: http.error.is_some(),
                     is_websocket,
+                    websocket_active: http.live
+                        && http
+                            .websocket
+                            .as_ref()
+                            .is_some_and(|ws| ws.timestamp_end.is_none()),
+                    source: Some(flow.client_ip()),
                     is_http: true,
                     message_count,
                     search_haystack,
@@ -201,6 +214,8 @@ impl FlowRow {
                     intercepted: false,
                     has_error: tcp.error.is_some(),
                     is_websocket: false,
+                    websocket_active: false,
+                    source: Some(flow.client_ip()),
                     is_http: false,
                     message_count: Some(tcp.messages.len()),
                     search_haystack,
@@ -223,6 +238,8 @@ impl FlowRow {
                 intercepted: false,
                 has_error: false,
                 is_websocket: false,
+                websocket_active: false,
+                source: None,
                 is_http: false,
                 message_count: None,
                 search_haystack: String::new(),

@@ -165,6 +165,10 @@ pub trait FlowService: Send + Sync {
     /// Exports a flow as cURL, raw HTTP, JS `fetch`, or Python `requests` (FR-VIEW-010).
     fn export_flow(&self, id: FlowId, format: ExportFormat) -> Result<String, ServiceError>;
 
+    /// Freezes the requested snapshots for inspection and subsequent export.
+    /// `None` includes the whole store, even if a viewer has paused its list.
+    fn prepare_export(&self, ids: Option<&[FlowId]>) -> crate::FlowBatch;
+
     /// Writes the HTTP flows among `ids`, in that order, as a HAR 1.2 file at `path`
     /// (FR-FILE-002/003). Bodies are written decoded; other flows and unknown ids are left out.
     /// Returns the number of entries written. Blocking: call it off the UI thread.

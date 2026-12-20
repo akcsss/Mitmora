@@ -23,15 +23,10 @@ pub(crate) struct TlsFailureLog {
 impl TlsFailureLog {
     pub(crate) fn push(&self, record: TlsFailureRecord) {
         let mut guard = self.records.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(existing) = guard
-            .iter_mut()
-            .find(|item| item.host == record.host && item.port == record.port)
-        {
-            existing.error = record.error;
-            existing.timestamp = record.timestamp;
-            existing.sni = record.sni;
-            existing.ignored = false;
-            return;
+        if let Some(position) = guard.iter().position(|item| {
+            item.source == record.source && item.host == record.host && item.port == record.port
+        }) {
+            guard.remove(position);
         }
         guard.push(record);
         if guard.len() > MAX_TLS_FAILURES {
@@ -96,11 +91,39 @@ impl StoreRecorder {
         self
     }
 
+    fn http(&self, flow: &mut HttpFlow, finished: bool) {
+        if flow.record {
+            self.record(Flow::Http(flow.clone()), finished);
+        }
+        if flow.intercepted && (!flow.record || self.store.get(flow.id).is_none()) {
+            flow.intercepted = false;
+        }
+    }
+
+    fn tcp(&self, flow: &TcpFlow, finished: bool) {
+        if flow.record {
+            self.record(Flow::Tcp(flow.clone()), finished);
+        }
+    }
+
     fn record(&self, flow: Flow, finished: bool) {
         if let Some(recording) = self.recording.as_ref().filter(|_| finished) {
             recording.record(&self.store, &flow);
         }
-        self.store.upsert(flow);
+        // A kill only settles a previously recorded exchange. The store lock makes
+        // this atomic with deleting or clearing it while the proxy wakes up.
+        if finished
+            && let Flow::Http(http) = &flow
+            && let Some(error) = http.error.as_ref().filter(|err| err.is_kill())
+        {
+            self.store.update_runtime_state(http.id, |stored| {
+                if let Flow::Http(stored) = stored {
+                    stored.kill(error.timestamp);
+                }
+            });
+        } else {
+            self.store.upsert(flow);
+        }
     }
 }
 
@@ -113,6 +136,7 @@ impl Addon for StoreRecorder {
     async fn tls_failed_client(&self, data: &TlsFailedData) {
         let host = data.sni.clone().unwrap_or_else(|| data.host.clone());
         self.tls_failures.push(TlsFailureRecord {
+            source: Some(data.client.peername.ip().to_canonical()),
             host: host.clone(),
             port: data.port,
             sni: data.sni.clone(),
@@ -130,20 +154,23 @@ impl Addon for StoreRecorder {
     }
 
     async fn request_headers(&self, flow: &mut HttpFlow) {
-        self.record(Flow::Http(flow.clone()), false);
+        self.http(flow, false);
     }
 
     async fn request(&self, flow: &mut HttpFlow) {
-        self.record(Flow::Http(flow.clone()), false);
+        self.http(flow, false);
     }
 
     /// Recorded so a streamed download shows its status and headers while the body is
     /// still arriving, not only once it is complete.
     async fn response_headers(&self, flow: &mut HttpFlow) {
-        self.record(Flow::Http(flow.clone()), false);
+        self.http(flow, false);
     }
 
     fn response_body_progress(&self, flow: &HttpFlow, body: Body) {
+        if !flow.record {
+            return;
+        }
         let mut snapshot = flow.clone();
         if let Some(response) = &mut snapshot.response {
             response.stream = true;
@@ -153,35 +180,35 @@ impl Addon for StoreRecorder {
     }
 
     async fn response(&self, flow: &mut HttpFlow) {
-        self.record(Flow::Http(flow.clone()), flow.websocket.is_none());
+        self.http(flow, flow.websocket.is_none());
     }
 
     async fn error(&self, flow: &mut HttpFlow) {
-        self.record(Flow::Http(flow.clone()), true);
+        self.http(flow, true);
     }
 
     async fn websocket_message(&self, flow: &mut HttpFlow) {
-        self.record(Flow::Http(flow.clone()), false);
+        self.http(flow, false);
     }
 
     async fn websocket_end(&self, flow: &mut HttpFlow) {
-        self.record(Flow::Http(flow.clone()), true);
+        self.http(flow, true);
     }
 
     async fn tcp_start(&self, flow: &mut TcpFlow) {
-        self.record(Flow::Tcp(flow.clone()), false);
+        self.tcp(flow, false);
     }
 
     async fn tcp_message(&self, flow: &mut TcpFlow) {
-        self.record(Flow::Tcp(flow.clone()), false);
+        self.tcp(flow, false);
     }
 
     async fn tcp_end(&self, flow: &mut TcpFlow) {
-        self.record(Flow::Tcp(flow.clone()), true);
+        self.tcp(flow, true);
     }
 
     async fn tcp_error(&self, flow: &mut TcpFlow) {
-        self.record(Flow::Tcp(flow.clone()), true);
+        self.tcp(flow, true);
     }
 }
 

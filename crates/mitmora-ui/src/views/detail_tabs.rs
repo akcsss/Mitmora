@@ -8,13 +8,13 @@ use egui::{
     TextFormat, Ui,
 };
 use mitmora_model::{Body, Headers, HttpFlow};
-use mitmora_runtime::ContentViewOutput;
+use mitmora_runtime::{ContentViewOutput, HttpPart};
 
 use crate::extensions::DetailTabId;
 use crate::model::state::format_headers_text;
 use crate::model::{AppViewModel, PLUGIN_VIEW_PREFIX, format_duration, format_size};
 use crate::theme::DesignTokens;
-use crate::views::detail::{card, kv_row, kv_row_colored, mono_wrapped, muted};
+use crate::views::detail::{card, kv_row, kv_row_colored, muted};
 use crate::views::widgets::{split_row, subtle_button};
 
 pub(crate) fn show_http_detail(
@@ -31,7 +31,8 @@ pub(crate) fn show_http_detail(
         DetailTabId::Query => show_query(ui, vm, http, tokens),
         DetailTabId::Timeline => show_timeline(ui, vm, http, tokens),
         DetailTabId::Tls => show_tls(ui, vm, http, tokens),
-        DetailTabId::WebSocket => show_websocket(ui, vm, http, tokens),
+        DetailTabId::WebSocket => super::websocket::show(ui, vm, http, tokens),
+        DetailTabId::Rules => crate::views::rules::show_trace(ui, vm, &http.rule_trace, tokens),
         DetailTabId::Diff => show_diff(ui, vm, tokens),
         DetailTabId::Plugin(tab) => {
             crate::views::plugin_detail::show_plugin_tab(ui, vm, usize::from(tab), tokens);
@@ -57,6 +58,23 @@ fn show_overview(ui: &mut Ui, vm: &mut AppViewModel, http: &HttpFlow, tokens: &D
             vm.i18n.t("detail-pending")
         };
         kv_row(ui, &vm.i18n.t("ov-status"), status.trim(), tokens);
+        if http.is_replay == Some(mitmora_model::Replay::Response) {
+            kv_row(
+                ui,
+                &vm.i18n.t("ov-route"),
+                &vm.i18n.t("mock-response"),
+                tokens,
+            );
+        } else if let Some(via) = &http.server_conn.via {
+            kv_row(ui, &vm.i18n.t("ov-route"), via, tokens);
+        } else if http.server_conn.timestamp_tcp_setup.is_some() {
+            kv_row(
+                ui,
+                &vm.i18n.t("ov-route"),
+                &vm.i18n.t("route-direct"),
+                tokens,
+            );
+        }
         let resp_size = http.response.as_ref().map_or(0, |r| r.body.size());
         let size = format!(
             "{} {} · {} {}",
@@ -109,7 +127,7 @@ fn show_message(
     tokens: &DesignTokens,
 ) {
     if vm.editing_selected || http.intercepted {
-        show_message_editor(ui, vm, is_response, tokens);
+        super::editor::show(ui, vm, is_response, tokens);
         return;
     }
     let (headers, body) = if is_response {
@@ -140,6 +158,21 @@ fn show_message(
             ui.selectable_value(show_headers, true, title);
             let show_headers = *show_headers;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button(egui_phosphor::regular::DOWNLOAD_SIMPLE, |ui| {
+                    for (part, label) in [
+                        (HttpPart::Stored, "payload-stored"),
+                        (HttpPart::Decoded, "payload-decoded"),
+                        (HttpPart::Message, "payload-message"),
+                        (HttpPart::Exchange, "payload-exchange"),
+                    ] {
+                        if ui.button(vm.i18n.t(label)).clicked() {
+                            vm.save_http_part(is_response, part);
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(vm.i18n.t("payload-save"));
                 if show_headers {
                     let copy = ui.add_enabled_ui(!headers.is_empty(), |ui| {
                         subtle_button(ui, &vm.i18n.t("detail-copy-headers"), false, tokens)
@@ -155,28 +188,78 @@ fn show_message(
         })
         .inner;
     ui.add_space(4.0);
+    let jump = vm.detail_matches.row_to_reveal.take();
     if show_headers {
         ScrollArea::vertical()
             .id_salt(("message_headers", is_response))
             .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
-            .show(ui, |ui| show_message_headers(ui, vm, headers, tokens));
+            .show(ui, |ui| show_message_headers(ui, vm, headers, jump, tokens));
     } else {
-        show_body_preview(ui, vm, is_response, tokens);
+        let stream = if is_response {
+            http.response.as_ref().is_some_and(|r| r.stream)
+        } else {
+            http.request.stream
+        };
+        if body.is_truncated() {
+            ui.colored_label(
+                tokens.warning_fg,
+                vm.i18n.t_text(
+                    "payload-prefix",
+                    &[
+                        ("kept", &format_size(body.retained_size())),
+                        ("total", &format_size(body.size())),
+                    ],
+                ),
+            );
+        }
+        if stream
+            || headers
+                .get_str("content-type")
+                .is_some_and(|t| t.starts_with("text/event-stream"))
+        {
+            let label = if http.error.is_some() {
+                "payload-stream-error"
+            } else if http.saved_in_progress {
+                "payload-stream-snapshot"
+            } else if http.live {
+                "payload-stream"
+            } else {
+                "payload-stream-done"
+            };
+            muted(
+                ui,
+                &vm.i18n
+                    .t_text(label, &[("kept", &format_size(body.retained_size()))]),
+                tokens,
+            );
+        }
+        show_body_preview(ui, vm, is_response, jump, tokens);
     }
 }
 
-fn show_message_headers(ui: &mut Ui, vm: &AppViewModel, headers: &Headers, tokens: &DesignTokens) {
+fn show_message_headers(
+    ui: &mut Ui,
+    vm: &AppViewModel,
+    headers: &Headers,
+    jump: Option<usize>,
+    tokens: &DesignTokens,
+) {
     if headers.is_empty() {
         muted(ui, &vm.i18n.t("detail-none"), tokens);
     }
-    for (key, value) in headers.iter() {
-        kv_row_colored(
-            ui,
-            &String::from_utf8_lossy(key),
-            &String::from_utf8_lossy(value),
-            tokens.tok_key,
-            tokens,
-        );
+    for (index, (key, value)) in headers.iter().enumerate() {
+        let row = ui.scope(|ui| {
+            kv_row_colored(
+                ui,
+                &String::from_utf8_lossy(key),
+                &String::from_utf8_lossy(value),
+                tokens.tok_key,
+                tokens,
+            )
+        });
+        if jump == Some(index) {
+            row.response.scroll_to_me(Some(Align::Center));
+        }
     }
 }
 
@@ -229,7 +312,15 @@ fn show_body_controls(
     }
 }
 
-fn show_body_preview(ui: &mut Ui, vm: &AppViewModel, is_response: bool, tokens: &DesignTokens) {
+const PREVIEW_LINES: usize = 2_000;
+
+fn show_body_preview(
+    ui: &mut Ui,
+    vm: &mut AppViewModel,
+    is_response: bool,
+    jump: Option<usize>,
+    tokens: &DesignTokens,
+) {
     let rendered = if is_response {
         vm.detail_cache.resp_rendered.as_ref()
     } else {
@@ -251,11 +342,34 @@ fn show_body_preview(ui: &mut Ui, vm: &AppViewModel, is_response: bool, tokens: 
             ui.add_space(4.0);
             muted(ui, &view.description, tokens);
         }
+        Some((used_id, _)) if used_id == "image" && super::images::detail(ui, vm, is_response) => {}
+        Some((_, view)) if !view.source_rows.is_empty() => {
+            let offset = jump.and_then(|_| vm.detail_matches.current().map(|hit| hit.offset));
+            super::json_tree::show(
+                ui,
+                view,
+                &mut vm.json_trees[usize::from(is_response)],
+                offset,
+                is_response,
+                &vm.i18n,
+                tokens,
+            );
+        }
         Some((used_id, view)) if !view.lines.is_empty() => {
             if used_id.starts_with(PLUGIN_VIEW_PREFIX) && !view.description.is_empty() {
                 muted(ui, &view.description, tokens);
             }
-            code_frame(ui, is_response, view, tokens);
+            let raw = used_id == "raw";
+            if !raw && view.lines.len() > PREVIEW_LINES {
+                muted(
+                    ui,
+                    &vm.i18n
+                        .t_with("detail-preview-limit", &[("count", PREVIEW_LINES as i64)]),
+                    tokens,
+                );
+            }
+            let offset = jump.and_then(|_| vm.detail_matches.current().map(|hit| hit.offset));
+            code_frame(ui, is_response, used_id, view, jump, offset, tokens);
         }
         _ => {
             ui.add_space(4.0);
@@ -264,7 +378,15 @@ fn show_body_preview(ui: &mut Ui, vm: &AppViewModel, is_response: bool, tokens: 
     }
 }
 
-fn code_frame(ui: &mut Ui, is_response: bool, view: &ContentViewOutput, tokens: &DesignTokens) {
+fn code_frame(
+    ui: &mut Ui,
+    is_response: bool,
+    used_id: &str,
+    view: &ContentViewOutput,
+    jump: Option<usize>,
+    jump_offset: Option<usize>,
+    tokens: &DesignTokens,
+) {
     let width = ui.available_width();
     let frame = Frame::new()
         .fill(tokens.bg_canvas)
@@ -273,71 +395,53 @@ fn code_frame(ui: &mut Ui, is_response: bool, view: &ContentViewOutput, tokens: 
         .inner_margin(Margin::same(8));
     frame.show(ui, |ui| {
         ui.set_width((width - frame.total_margin().sum().x).max(0.0));
-        ScrollArea::both()
+        let mut scroll = ScrollArea::both()
             .id_salt(if is_response {
                 "resp_body_code"
             } else {
                 "req_body_code"
             })
             .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
-            .auto_shrink([false, true])
-            .show(ui, |ui| show_highlighted_view(ui, view, tokens));
-    });
-}
-
-fn show_message_editor(
-    ui: &mut Ui,
-    vm: &mut AppViewModel,
-    is_response: bool,
-    tokens: &DesignTokens,
-) {
-    let title = vm.i18n.t("edit-title");
-    let i18n = &vm.i18n;
-    let draft = &mut vm.draft;
-    card(ui, &title, tokens, |ui| {
-        let field = |ui: &mut Ui, key: &str| {
-            ui.label(
-                RichText::new(i18n.t(key))
-                    .color(tokens.text_muted)
-                    .size(12.0),
-            );
-        };
-        if is_response {
-            field(ui, "edit-status");
-            ui.add(TextEdit::singleline(&mut draft.status_code).desired_width(90.0));
-            ui.add_space(6.0);
-            field(ui, "edit-resp-headers");
-            ui.add(code_editor(&mut draft.resp_headers, 5));
-            ui.add_space(6.0);
-            field(ui, "edit-resp-body");
-            ui.add(code_editor(&mut draft.resp_body, 10));
+            .auto_shrink([false, true]);
+        let height = ui.fonts_mut(|fonts| fonts.row_height(&FontId::monospace(tokens.font_mono)));
+        if used_id == "raw" {
+            // Raw rows map exactly to decoded source lines. Render the viewport only,
+            // so a match beyond the formatted preview limit remains reachable.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(index) = jump {
+                scroll = scroll.vertical_scroll_offset(index.saturating_sub(2) as f32 * height);
+            }
+            scroll.show_rows(ui, height, view.lines.len(), |ui, range| {
+                show_highlighted_view(ui, view, range, tokens);
+            });
         } else {
-            field(ui, "edit-method");
-            ui.add(TextEdit::singleline(&mut draft.method).desired_width(90.0));
-            ui.add_space(6.0);
-            field(ui, "edit-url");
-            ui.add(TextEdit::singleline(&mut draft.url).desired_width(f32::INFINITY));
-            ui.add_space(6.0);
-            field(ui, "edit-req-headers");
-            ui.add(code_editor(&mut draft.req_headers, 5));
-            ui.add_space(6.0);
-            field(ui, "edit-req-body");
-            ui.add(code_editor(&mut draft.req_body, 10));
+            let visible_lines = view.lines.len().min(PREVIEW_LINES);
+            let target_row = if used_id == "hex" {
+                jump_offset.map(|off| off / 16)
+            } else {
+                jump
+            };
+            if let Some(row) = target_row
+                && visible_lines > 0
+            {
+                let clamped = row.min(visible_lines.saturating_sub(1));
+                scroll = scroll.vertical_scroll_offset(clamped.saturating_sub(2) as f32 * height);
+            }
+            let range = 0..visible_lines;
+            scroll.show(ui, |ui| show_highlighted_view(ui, view, range, tokens));
         }
     });
 }
 
-fn code_editor(text: &mut String, rows: usize) -> TextEdit<'_> {
-    TextEdit::multiline(text)
-        .code_editor()
-        .desired_rows(rows)
-        .desired_width(f32::INFINITY)
-}
-
-fn show_highlighted_view(ui: &mut Ui, view: &ContentViewOutput, tokens: &DesignTokens) {
+pub(super) fn show_highlighted_view(
+    ui: &mut Ui,
+    view: &ContentViewOutput,
+    range: std::ops::Range<usize>,
+    tokens: &DesignTokens,
+) {
     let mut job = LayoutJob::default();
     let font = FontId::monospace(tokens.font_mono);
-    for (idx, line) in view.lines.iter().take(2000).enumerate() {
+    for (idx, line) in view.lines[range].iter().enumerate() {
         if idx > 0 {
             job.append(
                 "\n",
@@ -362,6 +466,12 @@ fn show_highlighted_view(ui: &mut Ui, view: &ContentViewOutput, tokens: &DesignT
 }
 
 fn show_cookies(ui: &mut Ui, vm: &AppViewModel, http: &HttpFlow, tokens: &DesignTokens) {
+    if http.request.headers.contains("cookie")
+        && subtle_button(ui, &vm.i18n.t("cookie-copy"), false, tokens).clicked()
+    {
+        ui.ctx()
+            .copy_text(crate::model::payload::cookie_header(&http.request.headers));
+    }
     let req_cookies = http.request.cookies();
     kv_card(ui, vm, &vm.i18n.t("cookies-request"), &req_cookies, tokens);
     if let Some(resp) = &http.response {
@@ -520,121 +630,49 @@ fn show_tls(ui: &mut Ui, vm: &AppViewModel, http: &HttpFlow, tokens: &DesignToke
     });
 }
 
-fn show_websocket(ui: &mut Ui, vm: &AppViewModel, http: &HttpFlow, tokens: &DesignTokens) {
-    let Some(ws) = &http.websocket else {
-        muted(ui, &vm.i18n.t("ws-none"), tokens);
-        return;
-    };
-    let title = format!(
-        "{} {} · {} {}",
-        vm.i18n.t("ws-messages"),
-        ws.messages.len(),
-        vm.i18n.t("ws-omitted"),
-        ws.messages.omitted().messages
-    );
-    card(ui, &title, tokens, |ui| {
-        let messages: Vec<_> = ws.messages.iter().collect();
-        let (client, server) = (vm.i18n.t("ws-client"), vm.i18n.t("ws-server"));
-        // Virtualized: only visible messages are laid out.
-        crate::views::detail::virtual_lines(ui, "ws_messages", messages.len(), |idx| {
-            let msg = messages[idx];
-            let (dir, color) = if msg.from_client {
-                (&client, tokens.accent)
-            } else {
-                (&server, tokens.status_2xx)
-            };
-            let preview = if msg.is_text() {
-                crate::views::detail::one_line(&String::from_utf8_lossy(
-                    &msg.content[..msg.content.len().min(512)],
-                ))
-            } else {
-                let sample = &msg.content[..msg.content.len().min(32)];
-                let hex: String = sample
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if msg.content.len() > sample.len() {
-                    format!("[binary] {hex} ...")
-                } else {
-                    format!("[binary] {hex}")
-                }
-            };
-            let text = format!(
-                "#{idx} {dir} · {} · {preview}",
-                format_size(msg.content.len() as u64),
-            );
-            (text, color)
-        });
-    });
-}
-
-fn show_diff(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) {
-    let Some(diff) = &vm.diff_result else {
-        muted(ui, &vm.i18n.t("diff-hint"), tokens);
-        return;
-    };
-    let describe = |id: &str| -> String {
-        if let Ok(parsed) = id.parse::<mitmora_model::FlowId>()
-            && let Some(row) = vm.rows.iter().find(|r| r.id == parsed)
-        {
-            return format!("#{} {} {}{}", row.index, row.method, row.host, row.path);
-        }
-        id.to_owned()
-    };
-    let title = vm.i18n.t("detail-tab-diff");
-    card(ui, &title, tokens, |ui| {
-        kv_row(
-            ui,
-            &vm.i18n.t("diff-left"),
-            &describe(&diff.left_id),
-            tokens,
-        );
-        kv_row(
-            ui,
-            &vm.i18n.t("diff-right"),
-            &describe(&diff.right_id),
-            tokens,
-        );
-        if let Some((left, right)) = &diff.url {
-            mono_wrapped(ui, &format!("- {left}"), tokens.error_fg);
-            mono_wrapped(ui, &format!("+ {right}"), tokens.status_2xx);
-        }
-        if let Some((left, right)) = diff.status_code {
-            let none = vm.i18n.t("diff-none");
-            let show = |code: Option<u16>| code.map_or_else(|| none.clone(), |c| c.to_string());
-            let text = format!("{} → {}", show(left), show(right));
-            kv_row(ui, &vm.i18n.t("ov-status"), &text, tokens);
-        }
-        if !diff.response_headers.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new(vm.i18n.t("diff-resp-headers")).strong());
-            for h in &diff.response_headers {
-                let none = vm.i18n.t("diff-none");
-                let show = |values: &Vec<String>| {
-                    if values.is_empty() {
-                        none.clone()
-                    } else {
-                        values.join(", ")
-                    }
-                };
-                let text = format!("{}: {} → {}", h.name, show(&h.left), show(&h.right));
-                mono_wrapped(ui, &text, tokens.text_primary);
+fn show_diff(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
+    let mut clear_baseline = false;
+    if let Some(diff) = &vm.diff_result {
+        let describe = |id: &str| -> String {
+            if let Ok(parsed) = id.parse::<mitmora_model::FlowId>()
+                && let Some(row) = vm.rows.iter().find(|r| r.id == parsed)
+            {
+                return format!("#{} {} {}{}", row.index, row.method, row.host, row.path);
             }
-        }
-        if !diff.response_body_diff.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new(vm.i18n.t("diff-resp-body")).strong());
-            let lines = &diff.response_body_diff;
-            crate::views::detail::virtual_lines(ui, "diff_body", lines.len(), |index| {
-                let line = &lines[index];
-                let color = if line.starts_with('-') {
-                    tokens.error_fg
-                } else {
-                    tokens.status_2xx
-                };
-                (line.clone(), color)
+            id.to_owned()
+        };
+        let title = vm.i18n.t("detail-tab-diff");
+        card(ui, &title, tokens, |ui| {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if subtle_button(ui, &vm.i18n.t("diff-clear"), false, tokens).clicked() {
+                        clear_baseline = true;
+                    }
+                });
             });
+            kv_row(
+                ui,
+                &vm.i18n.t("diff-left"),
+                &describe(&diff.left_id),
+                tokens,
+            );
+            kv_row(
+                ui,
+                &vm.i18n.t("diff-right"),
+                &describe(&diff.right_id),
+                tokens,
+            );
+            super::diff::show(ui, vm, diff, tokens);
+        });
+    } else {
+        if vm.diff_left.is_some()
+            && subtle_button(ui, &vm.i18n.t("diff-clear"), false, tokens).clicked()
+        {
+            clear_baseline = true;
         }
-    });
+        muted(ui, &vm.i18n.t("diff-hint"), tokens);
+    }
+    if clear_baseline {
+        vm.clear_diff_baseline();
+    }
 }

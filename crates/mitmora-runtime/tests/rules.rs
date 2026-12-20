@@ -8,6 +8,9 @@ use mitmora_runtime::{BuiltinPlugin, Error, Options, RuleOptions, Runtime, Runti
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "rules/groups.rs"]
+mod groups;
+
 /// A server answering each connection's request with its head as the body.
 async fn echo_server() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -95,6 +98,17 @@ async fn rules_rewrite_proxied_flows() {
     let echoed = get(proxy.local_addr(), &format!("http://127.0.0.1:{port}/ok")).await;
     assert!(echoed.contains("\r\nX-Rule: added\r\n"), "{echoed}");
     assert!(!echoed.contains("Server: echo"), "{echoed}");
+    let definitions = runtime.rule_definitions();
+    let stored = runtime.store().list(0, 1);
+    let Flow::Http(stored) = stored[0].as_ref() else {
+        unreachable!()
+    };
+    let steps = stored.rule_trace.steps();
+    assert_eq!(steps.len(), 5);
+    assert_eq!(steps[0].key, definitions[0].key);
+    assert_eq!(steps[0].outcome, mitmora_model::RuleOutcome::Applied);
+    assert_eq!(steps[4].stage, mitmora_model::RuleStage::ResponseHeaders);
+    assert_eq!(steps[4].outcome, mitmora_model::RuleOutcome::Applied);
     let blocked = get(
         proxy.local_addr(),
         &format!("http://127.0.0.1:{port}/blocked"),

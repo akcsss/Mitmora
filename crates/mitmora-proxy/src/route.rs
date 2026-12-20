@@ -1,11 +1,12 @@
-//! How the proxy reaches servers: directly, or through an upstream HTTP(S) proxy (upstream
-//! mode, FR-MODE-003).
+//! Direct, HTTP(S) forward proxy, and SOCKS5 tunnel routes for live traffic and replay.
 //!
 //! Behaviour ported from mitmproxy `proxy/layers/http/_upstream_proxy.py` and
 //! `addons/upstream_auth.py` (v12.2.3, MIT). TLS destinations and tunnels are reached with
 //! `CONNECT` through the upstream proxy; plain HTTP requests are sent to it in absolute form,
 //! all on one connection. Unlike mitmproxy, the `upstream_auth` credentials are added on the
 //! wire only and never show up in recorded flows.
+
+mod socks5;
 
 use std::sync::Arc;
 
@@ -17,20 +18,28 @@ use rustls_pki_types::ServerName;
 
 use crate::http1::Upstream;
 use crate::mode::{Mode, Scheme, ServerSpec};
+use crate::options::Options;
 use crate::server::Context;
 
 /// How connections to servers are opened.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(crate) enum Route {
     /// Straight to the server.
     #[default]
     Direct,
-    /// Through an upstream proxy.
-    Via(Arc<UpstreamProxy>),
+    /// Plain HTTP uses absolute-form requests. Other destinations use HTTP CONNECT.
+    Http(Arc<UpstreamProxy>),
+    /// Every destination uses a separate SOCKS5 CONNECT tunnel.
+    Socks(Arc<SocksProxy>),
+}
+
+/// An upstream SOCKS5 / SOCKS5h proxy with credentials bound to this endpoint.
+pub(crate) struct SocksProxy {
+    server: ServerSpec,
+    credentials: Option<String>,
 }
 
 /// An upstream HTTP(S) proxy.
-#[derive(Debug)]
 pub(crate) struct UpstreamProxy {
     server: ServerSpec,
     /// The `Proxy-Authorization` value from the `upstream_auth` option.
@@ -61,11 +70,7 @@ impl UpstreamProxy {
 
     /// A connection to the proxy itself, with TLS for an `https` proxy.
     async fn connect(&self, context: &Context) -> Result<Upstream, String> {
-        let upstream = Upstream::connect_checked(
-            &(self.server.host.clone(), self.server.port),
-            Some(&context.listeners),
-        )
-        .await?;
+        let upstream = connect_proxy(context, &self.server).await?;
         if self.server.scheme != Scheme::Https {
             return Ok(upstream);
         }
@@ -112,29 +117,48 @@ impl UpstreamProxy {
     }
 }
 
+/// Records the socket peer independently of the logical target of a tunnel.
+async fn connect_proxy(context: &Context, server: &ServerSpec) -> Result<Upstream, String> {
+    let mut upstream = Upstream::connect_checked(
+        &(server.host.clone(), server.port),
+        Some(&context.listeners),
+    )
+    .await
+    .map_err(|err| format!("Upstream proxy {server} connection failed: {err}"))?;
+    upstream.info.via = Some(server.to_string().into());
+    Ok(upstream)
+}
+
 impl Route {
-    /// The route of a server running `mode`.
-    pub(crate) fn for_mode(mode: &Mode, upstream_auth: Option<&str>) -> Self {
-        match mode {
-            Mode::Upstream(server) => Self::Via(Arc::new(UpstreamProxy {
+    pub(crate) fn for_mode(mode: &Mode, options: &Options) -> Self {
+        let server = match mode {
+            Mode::Upstream(server) => Some(server),
+            Mode::Regular | Mode::Socks5 => options.upstream_proxy.as_ref(),
+            _ => None,
+        };
+        match server {
+            Some(server) if matches!(server.scheme, Scheme::Socks5 | Scheme::Socks5h) => {
+                Self::Socks(Arc::new(SocksProxy {
+                    server: server.clone(),
+                    credentials: options.credentials_for(server).map(str::to_owned),
+                }))
+            }
+            Some(server) => Self::Http(Arc::new(UpstreamProxy {
                 server: server.clone(),
-                authorization: upstream_auth.map(basic_authorization),
+                authorization: options.credentials_for(server).map(basic_authorization),
             })),
-            _ => Self::Direct,
+            None => Self::Direct,
         }
     }
 
-    /// Resolves the outbound route from active proxy `options` (used by replay so replayed
-    /// requests follow the same upstream proxy & authentication policy as live traffic).
-    pub(crate) fn for_options(options: &crate::options::Options) -> Self {
-        for raw in &options.mode {
-            if let Ok(spec) = crate::mode::ModeSpec::parse(raw)
-                && matches!(spec.mode(), Mode::Upstream(_))
-            {
-                return Self::for_mode(spec.mode(), options.upstream_auth.as_deref());
-            }
+    /// Use the current listener policy, including dynamically started proxy chains. Never
+    /// use a proxy URL from an imported or previously recorded flow for routing, and never
+    /// fall back to an unrelated upstream listener whose credentials differ.
+    pub(crate) fn for_replay(context: &Context, local: std::net::SocketAddr) -> Self {
+        if let Some(mode) = context.listeners.replay_mode(local) {
+            return Self::for_mode(&mode, &context.options);
         }
-        Self::Direct
+        Self::for_mode(&Mode::Regular, &context.options)
     }
 
     /// A connection carrying bytes to `address`: TCP, or a tunnel through the upstream proxy.
@@ -145,7 +169,16 @@ impl Route {
     ) -> Result<Upstream, String> {
         match self {
             Self::Direct => Upstream::connect_checked(address, Some(&context.listeners)).await,
-            Self::Via(proxy) => proxy.tunnel(context, address).await,
+            Self::Http(proxy) => proxy.tunnel(context, address).await,
+            Self::Socks(proxy) => {
+                socks5::tunnel(
+                    context,
+                    &proxy.server,
+                    proxy.credentials.as_deref(),
+                    address,
+                )
+                .await
+            }
         }
     }
 
@@ -157,8 +190,8 @@ impl Route {
         address: &(String, u16),
     ) -> Result<Upstream, String> {
         match self {
-            Self::Direct => Upstream::connect_checked(address, Some(&context.listeners)).await,
-            Self::Via(proxy) => {
+            Self::Direct | Self::Socks(_) => self.tunnel(context, address).await,
+            Self::Http(proxy) => {
                 let mut upstream = proxy.connect(context).await?;
                 upstream.forwarding = Some(Arc::clone(proxy));
                 Ok(upstream)

@@ -51,6 +51,14 @@ pub(super) fn entry(
         comment: (!flow.comment.is_empty()).then(|| flow.comment.clone()),
         resource_type,
         web_socket_messages,
+        in_progress: flow.in_progress_at_capture().then_some(true),
+        omitted: flow.websocket.as_ref().and_then(|ws| {
+            let omitted = ws.messages.omitted();
+            (omitted.messages > 0).then_some(super::types::OmittedMessages {
+                messages: omitted.messages,
+                bytes: omitted.bytes,
+            })
+        }),
     }
 }
 

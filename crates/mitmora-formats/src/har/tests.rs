@@ -189,10 +189,21 @@ fn websocket_messages_round_trip() {
     let text = WebSocketMessage::new(MessageKind::Text, true, Bytes::from_static(b"hi"), T0);
     let binary = WebSocketMessage::new(MessageKind::Binary, false, Bytes::from_static(&[1, 2]), T0);
     websocket.messages.push(text);
+    websocket.messages.push(binary.clone());
     websocket.messages.push(binary);
+    websocket.messages.omit_last();
     flow.websocket = Some(websocket);
+    flow.live = true;
     let bytes = to_har([&flow], ("Mitmora", "test"), &RawBodies).unwrap();
     let imported = from_har(&bytes).unwrap().flows.remove(0);
+    assert!(imported.saved_in_progress && !imported.live);
+    assert_eq!(
+        imported.websocket.as_ref().unwrap().messages.omitted(),
+        mitmora_model::Omitted {
+            messages: 1,
+            bytes: 2,
+        }
+    );
     let messages: Vec<_> = imported
         .websocket
         .unwrap()

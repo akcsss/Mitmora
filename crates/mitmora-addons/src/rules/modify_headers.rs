@@ -4,10 +4,10 @@
 //! Behaviour ported from mitmproxy `addons/modifyheaders.py` (v12.2.3, MIT).
 
 use mitmora_filter::Filter;
-use mitmora_model::{Headers, HttpFlow};
+use mitmora_model::{Headers, HttpFlow, RuleOutcome, RuleStage};
 
+use super::Guarded;
 use super::spec::{Replacement, parse_spec, unescape};
-use super::{Guarded, matches};
 
 /// One `[/flow-filter]/name/[@]value` rule; an empty value only removes the header.
 #[derive(Debug)]
@@ -52,29 +52,48 @@ pub(crate) enum Side {
 /// Every rule's filter sees the unmodified flow; then the headers of the matching rules are
 /// removed, then their non-empty values added in rule order.
 pub(crate) async fn apply(rules: &[Guarded<ModifyHeaders>], flow: &mut HttpFlow, side: Side) {
-    let matching: Vec<_> = rules
-        .iter()
-        .filter_map(|guarded| Some((guarded, guarded.active()?)))
-        .filter(|(_, rule)| matches(rule.filter.as_ref(), flow))
-        .collect();
-    if matching.is_empty() {
-        return;
+    let stage = match side {
+        Side::Request => RuleStage::RequestHeaders,
+        Side::Response => RuleStage::ResponseHeaders,
+    };
+    // Resolve every filter against the same input. Keep decisions in definition order,
+    // including skipped rules, while waiting for replacement files.
+    let mut decisions = Vec::with_capacity(rules.len());
+    for guarded in rules {
+        let rule = &guarded.rule;
+        let value = match guarded.meta.check(stage, rule.filter.as_ref(), flow) {
+            Ok(()) => rule.value.read().await.ok_or(RuleOutcome::FileUnavailable),
+            Err(reason) => Err(reason),
+        };
+        decisions.push((guarded, value));
     }
-    let mut values = Vec::with_capacity(matching.len());
-    for (guarded, rule) in matching {
-        values.push((guarded, rule, rule.value.read().await));
-    }
-    values.retain(|(guarded, _, _)| guarded.is_active());
-    let Some(headers) = headers(flow, side) else {
+    let Some(target) = headers(flow, side) else {
         return;
     };
-    for (_, rule, _) in &values {
-        headers.remove(&rule.name);
-    }
-    for (_, rule, value) in values {
-        if let Some(value) = value.filter(|value| !value.is_empty()) {
-            headers.append(rule.name.clone(), value);
+    for (guarded, value) in &mut decisions {
+        if value.is_ok() && !guarded.meta.is_active() {
+            *value = Err(RuleOutcome::Disabled);
         }
+        if let Ok(bytes) = value {
+            let removed = target.remove(&guarded.rule.name);
+            if removed == 0 && bytes.is_empty() {
+                *value = Err(RuleOutcome::Unchanged);
+            }
+        }
+    }
+    for (guarded, value) in decisions {
+        let outcome = match value {
+            Err(reason) => reason,
+            Ok(bytes) => {
+                if !bytes.is_empty()
+                    && let Some(headers) = headers(flow, side)
+                {
+                    headers.append(guarded.rule.name.clone(), bytes);
+                }
+                RuleOutcome::Applied
+            }
+        };
+        guarded.meta.record(flow, stage, outcome);
     }
 }
 

@@ -344,6 +344,7 @@ impl AppViewModel {
     /// Re-reads plugin summaries, repositories and plugin language packs / themes.
     pub fn refresh_plugins(&mut self) {
         self.plugins = self.runtime().plugins();
+        self.refresh_rules();
         self.plugin_page.repositories = self.runtime().plugin_repositories();
         self.plugin_page.official_repository = self
             .runtime()

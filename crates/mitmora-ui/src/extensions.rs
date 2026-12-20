@@ -11,7 +11,9 @@ pub enum UiActionId {
     ToggleIntercept,
     /// Resume every paused flow.
     ResumeAll,
-    /// Pause or resume recording new flows (`Ctrl+P`).
+    /// Start or stop recording new flows (`Ctrl+B`).
+    ToggleRecording,
+    /// Freeze or resume additions to the list (`Ctrl+P`).
     TogglePauseCapture,
     /// Clear all stored flows (`Ctrl+K`).
     ClearFlows,
@@ -64,6 +66,8 @@ pub enum FlowColumnId {
     Status,
     /// Client process (local process capture).
     Process,
+    /// Client address or user-defined source alias.
+    Source,
     /// Host and path.
     Url,
     /// Content MIME type.
@@ -83,6 +87,7 @@ impl FlowColumnId {
         Self::Method,
         Self::Status,
         Self::Process,
+        Self::Source,
         Self::Url,
         Self::ContentType,
         Self::Size,
@@ -93,6 +98,39 @@ impl FlowColumnId {
     /// The default table reserves most of its width for URLs.
     pub const DEFAULT: &'static [Self] = &[Self::Method, Self::Status, Self::Url];
 
+    /// Stable serialization key for UI preferences.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Index => "index",
+            Self::Method => "method",
+            Self::Status => "status",
+            Self::Process => "process",
+            Self::Source => "source",
+            Self::Url => "url",
+            Self::ContentType => "content_type",
+            Self::Size => "size",
+            Self::Duration => "duration",
+            Self::Time => "time",
+        }
+    }
+
+    /// Parses a serialized column key.
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "index" => Some(Self::Index),
+            "method" => Some(Self::Method),
+            "status" => Some(Self::Status),
+            "process" => Some(Self::Process),
+            "source" => Some(Self::Source),
+            "url" => Some(Self::Url),
+            "content_type" => Some(Self::ContentType),
+            "size" => Some(Self::Size),
+            "duration" => Some(Self::Duration),
+            "time" => Some(Self::Time),
+            _ => None,
+        }
+    }
+
     /// Fluent i18n header key.
     pub fn label_key(self) -> &'static str {
         match self {
@@ -100,6 +138,7 @@ impl FlowColumnId {
             Self::Method => "col-method",
             Self::Status => "col-status",
             Self::Process => "col-process",
+            Self::Source => "col-source",
             Self::Url => "col-url",
             Self::ContentType => "col-type",
             Self::Size => "col-size",
@@ -115,6 +154,7 @@ impl FlowColumnId {
             Self::Method => 62.0,
             Self::Status => 50.0,
             Self::Process => 110.0,
+            Self::Source => 124.0,
             Self::Url => 320.0,
             Self::ContentType => 96.0,
             Self::Size => 64.0,
@@ -144,6 +184,8 @@ pub enum DetailTabId {
     Tls,
     /// WebSocket / TCP messages.
     WebSocket,
+    /// Rule decisions in hook order.
+    Rules,
     /// Side-by-side flow diff.
     Diff,
     /// A plugin tab (`mitmora.flowDetailTab`): index into the plugin contributions.
@@ -160,6 +202,7 @@ impl DetailTabId {
         Self::Query,
         Self::Timeline,
         Self::Tls,
+        Self::Rules,
         Self::Diff,
         Self::Overview,
     ];
@@ -175,6 +218,7 @@ impl DetailTabId {
             Self::Timeline => "detail-tab-timeline",
             Self::Tls => "detail-tab-tls",
             Self::WebSocket => "detail-tab-websocket",
+            Self::Rules => "detail-tab-rules",
             Self::Diff => "detail-tab-diff",
             // Plugin tabs carry their own title.
             Self::Plugin(_) => "",
@@ -218,6 +262,12 @@ impl UiExtensionRegistry {
                 id: UiActionId::ResumeAll,
                 label_key: "toolbar-resume-all",
                 shortcut: None,
+                group: "MainToolbar",
+            },
+            ActionEntry {
+                id: UiActionId::ToggleRecording,
+                label_key: "record-toggle",
+                shortcut: Some(egui::Key::B),
                 group: "MainToolbar",
             },
             ActionEntry {

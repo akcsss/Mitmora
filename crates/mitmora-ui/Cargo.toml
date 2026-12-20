@@ -11,19 +11,21 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+bytes.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui-phosphor.workspace = true
 egui_extras.workspace = true
 fluent-bundle.workspace = true
+image.workspace = true
 mitmora-model.workspace = true
 mitmora-runtime.workspace = true
 pulldown-cmark.workspace = true
 qrcode = { version = "0.14", default-features = false }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
-time = { workspace = true, features = ["local-offset"] }
+time = { workspace = true, features = ["local-offset", "parsing"] }
 tokio = { workspace = true, features = ["rt", "sync"] }
 tracing.workspace = true
 unic-langid.workspace = true
@@ -37,7 +39,6 @@ wgpu = { version = "27.0.1", default-features = false, features = ["dx12"] }
 winit = { version = "0.30.13", default-features = false }
 
 [dev-dependencies]
-bytes.workspace = true
 egui_kittest.workspace = true
 png = "0.18"
 tempfile.workspace = true

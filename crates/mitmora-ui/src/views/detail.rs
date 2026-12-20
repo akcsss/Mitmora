@@ -30,12 +30,13 @@ pub(crate) fn show_detail(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTok
         show_intercept_banner(ui, vm, tokens);
         ui.add_space(8.0);
     }
-    show_action_bar(ui, vm, flow.id(), tokens);
+    show_action_bar(ui, vm, &flow, tokens);
     ui.add_space(6.0);
     if let Flow::Http(http) = flow.as_ref() {
         show_tabs(ui, vm, http, tokens);
     }
     ui.add_space(6.0);
+    crate::views::search::matches(ui, vm, tokens);
 
     if let Flow::Http(http) = flow.as_ref()
         && !http.intercepted
@@ -70,30 +71,36 @@ pub(crate) fn show_detail(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTok
                     let messages: Vec<_> = tcp.messages.iter().collect();
                     // Only the visible rows are laid out (and DNS-decoded), so a connection
                     // with tens of thousands of messages stays fast.
-                    virtual_lines(ui, "tcp_messages", messages.len(), |index| {
-                        let msg = messages[index];
-                        let dir = if msg.from_client { "→" } else { "←" };
-                        let preview = if is_dns {
-                            mitmora_runtime::decode_dns(&msg.content).map(|packet| {
-                                let answers = packet.answers.iter().map(|answer| {
-                                    format!("; {} {}", answer.record_type, answer.data)
-                                });
-                                packet.summary() + &answers.collect::<String>()
-                            })
-                        } else {
-                            None
-                        };
-                        let preview = preview.unwrap_or_else(|| {
-                            String::from_utf8_lossy(&msg.content[..msg.content.len().min(256)])
-                                .into_owned()
-                        });
-                        let text = format!(
-                            "{dir} [{}] {}",
-                            format_size(msg.content.len() as u64),
-                            one_line(&preview)
-                        );
-                        (text, tokens.text_primary)
-                    });
+                    virtual_lines(
+                        ui,
+                        "tcp_messages",
+                        messages.len(),
+                        vm.detail_matches.row_to_reveal.take(),
+                        |index| {
+                            let msg = messages[index];
+                            let dir = if msg.from_client { "→" } else { "←" };
+                            let preview = if is_dns {
+                                mitmora_runtime::decode_dns(&msg.content).map(|packet| {
+                                    let answers = packet.answers.iter().map(|answer| {
+                                        format!("; {} {}", answer.record_type, answer.data)
+                                    });
+                                    packet.summary() + &answers.collect::<String>()
+                                })
+                            } else {
+                                None
+                            };
+                            let preview = preview.unwrap_or_else(|| {
+                                String::from_utf8_lossy(&msg.content[..msg.content.len().min(256)])
+                                    .into_owned()
+                            });
+                            let text = format!(
+                                "{dir} [{}] {}",
+                                format_size(msg.content.len() as u64),
+                                one_line(&preview)
+                            );
+                            (text, tokens.text_primary)
+                        },
+                    );
                 });
             }
             _ => {}
@@ -248,12 +255,9 @@ fn total_millis(http: &HttpFlow) -> Option<u64> {
     }
 }
 
-fn show_action_bar(
-    ui: &mut Ui,
-    vm: &mut AppViewModel,
-    flow_id: mitmora_model::FlowId,
-    tokens: &DesignTokens,
-) {
+fn show_action_bar(ui: &mut Ui, vm: &mut AppViewModel, flow: &Flow, tokens: &DesignTokens) {
+    let flow_id = flow.id();
+    let intercepted = matches!(flow, Flow::Http(http) if http.intercepted);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
         let replay = format!("{} {}", icons::ARROW_CLOCKWISE, vm.i18n.t("detail-replay"));
@@ -288,7 +292,15 @@ fn show_action_bar(
         }
         crate::views::plugin_detail::detail_action_buttons(ui, vm, flow_id, tokens);
         ui.menu_button(
-            format!("{} {}", icons::EXPORT, vm.i18n.t("detail-copy-as")),
+            format!(
+                "{} {}",
+                icons::EXPORT,
+                vm.i18n.t(if vm.editing_selected || intercepted {
+                    "edit-copy-original"
+                } else {
+                    "detail-copy-as"
+                })
+            ),
             |ui| {
                 for &fmt in ExportFormat::ALL {
                     if ui.button(fmt.id()).clicked() {
@@ -317,6 +329,7 @@ fn show_tabs(ui: &mut Ui, vm: &mut AppViewModel, http: &HttpFlow, tokens: &Desig
             }
             let relevant = match tab {
                 DetailTabId::WebSocket => http.websocket.is_some(),
+                DetailTabId::Rules => !http.rule_trace.steps().is_empty(),
                 DetailTabId::Diff => vm.diff_left.is_some(),
                 _ => true,
             };
@@ -403,21 +416,25 @@ pub(crate) fn virtual_lines(
     ui: &mut Ui,
     id: &str,
     count: usize,
+    jump: Option<usize>,
     mut row: impl FnMut(usize) -> (String, egui::Color32),
 ) {
-    let row_height =
-        ui.text_style_height(&egui::TextStyle::Monospace) + ui.spacing().item_spacing.y;
-    ScrollArea::vertical()
+    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    let mut scroll = ScrollArea::vertical()
         .id_salt(id)
         .max_height(MESSAGE_LIST_HEIGHT)
-        .auto_shrink([false, true])
-        .show_rows(ui, row_height, count, |ui, range| {
-            for index in range {
-                let (text, color) = row(index);
-                let label = egui::Label::new(RichText::new(text).monospace().color(color));
-                ui.add(label.truncate().selectable(true));
-            }
-        });
+        .auto_shrink([false, true]);
+    if let Some(index) = jump {
+        let stride = row_height + ui.spacing().item_spacing.y;
+        scroll = scroll.vertical_scroll_offset(index.saturating_sub(1) as f32 * stride);
+    }
+    scroll.show_rows(ui, row_height, count, |ui, range| {
+        for index in range {
+            let (text, color) = row(index);
+            let label = egui::Label::new(RichText::new(text).monospace().color(color));
+            ui.add(label.truncate().selectable(true));
+        }
+    });
 }
 
 /// `text` on one line: line breaks become visible markers.
@@ -471,7 +488,7 @@ mod virtual_lines_tests {
         let mut built = 0;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                virtual_lines(ui, "test", 100_000, |index| {
+                virtual_lines(ui, "test", 100_000, None, |index| {
                     built += 1;
                     (format!("row {index}"), egui::Color32::WHITE)
                 });

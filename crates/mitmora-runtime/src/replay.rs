@@ -5,6 +5,8 @@
 //! many flows does not flood their servers. Unlike mitmproxy there is no global queue task: a
 //! replay is a future the caller runs, and the futures take turns.
 
+pub(crate) mod batch;
+
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, PoisonError};
@@ -67,16 +69,29 @@ impl Replayer {
         &self,
         id: FlowId,
     ) -> Result<impl Future<Output = HttpFlow> + Send + 'static, ReplayError> {
-        let mut claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
-        if claims.contains(&id) {
-            return Err(ReplayError::Live);
-        }
-        let stored = self.store.get(id).ok_or(ReplayError::NotFound)?;
+        self.start(id, None)
+    }
+
+    /// A batch supplies a frozen snapshot and fresh id, otherwise claim the live store entry.
+    fn start(
+        &self,
+        id: FlowId,
+        snapshot: Option<Arc<Flow>>,
+    ) -> Result<impl Future<Output = HttpFlow> + Send + 'static + use<>, ReplayError> {
+        let live_in_place = snapshot.is_none();
+        // Materialize any spilled request body before taking the global claims lock.
+        let stored = snapshot
+            .or_else(|| self.store.get(id))
+            .ok_or(ReplayError::NotFound)?;
         let Flow::Http(flow) = stored.as_ref() else {
             return Err(ReplayError::NotHttp);
         };
         check(flow)?;
         let mut flow = flow.clone();
+        if flow.id != id {
+            flow.id = id;
+            flow.timestamp_created = now();
+        }
         if matches!(flow.request.body, mitmora_model::Body::Spilled { .. }) {
             let bytes = self
                 .store
@@ -84,10 +99,22 @@ impl Replayer {
                 .map_err(|_| ReplayError::MissingContent)?;
             flow.request.body = mitmora_model::Body::from(bytes);
         }
-        flow.start_replay(now());
-        claims.insert(id);
-        self.store.upsert(Flow::Http(flow.clone()));
-        drop(claims);
+        {
+            let mut claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
+            if claims.contains(&id) {
+                return Err(ReplayError::Live);
+            }
+            // Re-check store state under the lock for live in-place replays.
+            if live_in_place
+                && let Some(current) = self.store.get(id)
+                && let Flow::Http(current) = current.as_ref()
+            {
+                check(current)?;
+            }
+            flow.start_replay(now());
+            claims.insert(id);
+            self.store.upsert(Flow::Http(flow.clone()));
+        }
         let claim = Claim {
             id,
             store: Arc::clone(&self.store),

@@ -40,6 +40,19 @@ fn specs_split_into_mode_data_and_listen_address() {
 }
 
 #[test]
+fn socks_proxy_endpoints_are_valid_only_as_upstreams() {
+    let endpoint = ServerSpec::upstream("socks5h://[::1]").unwrap();
+    assert_eq!(endpoint.to_string(), "socks5h://[::1]:1080");
+    assert_eq!(
+        parse("upstream:socks5h://[::1]@8100").mode(),
+        &Mode::Upstream(endpoint)
+    );
+    assert!(ServerSpec::upstream("socks5://u:p@host").is_err());
+    assert!(ServerSpec::upstream("socks5://host:0").is_err());
+    assert!(ModeSpec::parse("reverse:socks5://host").is_err());
+}
+
+#[test]
 fn invalid_specs_are_rejected_with_mitmproxy_messages() {
     assert_eq!(error("flibbel"), "unknown mode");
     assert_eq!(error("regular@invalid-port"), "invalid port: invalid-port");

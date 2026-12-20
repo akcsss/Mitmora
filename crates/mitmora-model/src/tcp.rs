@@ -44,6 +44,8 @@ pub struct TransportFlow {
     pub comment: String,
     /// Whether the connection is still open.
     pub live: bool,
+    /// Whether the connection was admitted by the recording policy when it started.
+    pub record: bool,
     /// When the flow was created (seconds since the Unix epoch).
     pub timestamp_created: f64,
 }
@@ -60,6 +62,7 @@ impl TransportFlow {
             marked: String::new(),
             comment: String::new(),
             live: true,
+            record: true,
             timestamp_created,
         }
     }

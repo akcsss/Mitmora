@@ -8,7 +8,6 @@ use std::sync::{Mutex, PoisonError};
 use bytes::Bytes;
 use mitmora_formats::mitm::{read_flow, write_flow};
 use mitmora_model::{Body, Flow, FlowId};
-use mitmora_plugins::MessageBus;
 use mitmora_store::FlowStore;
 
 use crate::{FlowFileImportSummary, ServiceError};
@@ -30,16 +29,29 @@ pub(crate) fn write(
 
 pub(crate) fn read(
     store: &FlowStore,
-    bus: &MessageBus,
     input: &mut dyn Read,
 ) -> Result<FlowFileImportSummary, ServiceError> {
-    const MAX_BYTES: u64 = 512 * 1024 * 1024;
+    let flows = snapshots(input)?;
+    let imported = flows.len();
+    for flow in flows {
+        store.upsert(flow);
+    }
+    Ok(FlowFileImportSummary {
+        imported,
+        skipped: 0,
+    })
+}
+
+pub(crate) const MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Collect and validate the whole file before the first insertion into the live store.
+pub(crate) fn snapshots(input: &mut dyn Read) -> Result<Vec<Flow>, ServiceError> {
     let mut input = BufReader::new(input.take(MAX_BYTES + 1));
     let mut flows = Vec::new();
     while let Some(mut flow) = read_flow(&mut input)
         .map_err(|error| ServiceError::new("mitm_read_failed", error.to_string()))?
     {
-        // Importing creates independent snapshots even when a file contains a current flow ID.
+        // Each open yields independent, inactive snapshots, even if the originals still exist.
         match &mut flow {
             Flow::Http(flow) => flow.id = FlowId::new(),
             Flow::Tcp(flow) | Flow::Udp(flow) | Flow::Dns(flow) => flow.id = FlowId::new(),
@@ -53,15 +65,7 @@ pub(crate) fn read(
             "flow files must be at most 512 MiB",
         ));
     }
-    let _ = bus;
-    let imported = flows.len();
-    for flow in flows {
-        store.upsert(flow);
-    }
-    Ok(FlowFileImportSummary {
-        imported,
-        skipped: 0,
-    })
+    Ok(flows)
 }
 
 /// Incrementally writes completed flows to a new mitmproxy file.

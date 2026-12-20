@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use crate::error::Error;
-use crate::mode::{Mode, ModeSpec, Transport};
+use crate::mode::{Mode, ModeSpec, ServerSpec, Transport};
 
 /// Options understood by the engine.
 ///
@@ -43,9 +43,14 @@ pub struct Options {
     /// Record connections that are not HTTP as TCP flows; when disabled, they are passed through
     /// unrecorded.
     pub rawtcp: bool,
-    /// `username:password` for HTTP Basic authentication to the upstream proxy (upstream mode).
-    /// Sent as `Proxy-Authorization` on the wire only; recorded flows do not contain it.
+    /// Default outbound proxy for regular and SOCKS5 listeners. A fixed upstream mode wins.
+    pub upstream_proxy: Option<ServerSpec>,
+    /// `username:password` for HTTP Basic or SOCKS5 username/password authentication.
+    /// Applied only to the upstream handshake, never to recorded client requests.
     pub upstream_auth: Option<String>,
+    /// Upstream proxy endpoint that [`Self::upstream_auth`] is bound to. When set, credentials
+    /// are sent only to this exact proxy and never leaked to another listener's upstream.
+    pub upstream_auth_server: Option<ServerSpec>,
     /// Do not verify upstream server certificates.
     pub ssl_insecure: bool,
     /// Connect to the server before answering the client's TLS handshake, so the generated
@@ -78,7 +83,9 @@ impl Default for Options {
             client_process: false,
             tcp_hosts: Vec::new(),
             rawtcp: true,
+            upstream_proxy: None,
             upstream_auth: None,
+            upstream_auth_server: None,
             ssl_insecure: false,
             upstream_cert: true,
             websocket: true,
@@ -108,7 +115,10 @@ impl Options {
             "tcp_hosts" => self.tcp_hosts = list(values),
             _ => {
                 let [value] = values else {
-                    return Err(invalid(name, format!("expected one value, got {values:?}")));
+                    return Err(invalid(
+                        name,
+                        format!("expected one value, got {}", values.len()),
+                    ));
                 };
                 self.set_scalar(name, value)?;
             }
@@ -128,12 +138,29 @@ impl Options {
             }
             "validate_inbound_headers" => self.validate_inbound_headers = boolean()?,
             "ssl_insecure" => self.ssl_insecure = boolean()?,
+            "upstream_proxy" => {
+                let next = (!value.is_empty())
+                    .then(|| {
+                        ServerSpec::upstream(value).map_err(|err| invalid(name, err.to_string()))
+                    })
+                    .transpose()?;
+                if self.upstream_proxy != next {
+                    self.upstream_auth = None;
+                    self.upstream_auth_server = None;
+                }
+                self.upstream_proxy = next;
+            }
+            "upstream_auth" if value.is_empty() => {
+                self.upstream_auth = None;
+                self.upstream_auth_server = None;
+            }
             "upstream_auth" => {
                 // mitmproxy requires at least one character before a colon.
                 if value.find(':').is_none_or(|colon| colon == 0) {
                     return Err(invalid(name, "expected username:password"));
                 }
                 self.upstream_auth = Some(value.to_owned());
+                self.upstream_auth_server = self.default_auth_target();
             }
             "upstream_cert" => self.upstream_cert = boolean()?,
             "store_streamed_bodies" => self.store_streamed_bodies = boolean()?,
@@ -150,8 +177,57 @@ impl Options {
         Ok(())
     }
 
+    /// Returns credentials only when they are unambiguously bound to `server`.
+    pub(crate) fn credentials_for(&self, server: &ServerSpec) -> Option<&str> {
+        let auth = self.upstream_auth.as_deref()?;
+        if let Some(bound) = &self.upstream_auth_server {
+            return (bound == server).then_some(auth);
+        }
+        if self.upstream_proxy.as_ref() == Some(server) {
+            return Some(auth);
+        }
+        // Unbound CLI/test credentials apply only when a single unique upstream endpoint exists.
+        let mut unique: Option<ServerSpec> = self.upstream_proxy.clone();
+        for raw in &self.mode {
+            if let Ok(spec) = ModeSpec::parse(raw)
+                && let Mode::Upstream(target) = spec.mode()
+            {
+                match &unique {
+                    None => unique = Some(target.clone()),
+                    Some(existing) if existing == target => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        (unique.as_ref() == Some(server)).then_some(auth)
+    }
+
+    fn default_auth_target(&self) -> Option<ServerSpec> {
+        if let Some(server) = &self.upstream_proxy {
+            return Some(server.clone());
+        }
+        let mut unique: Option<ServerSpec> = None;
+        for raw in &self.mode {
+            if let Ok(spec) = ModeSpec::parse(raw)
+                && let Mode::Upstream(target) = spec.mode()
+            {
+                match &unique {
+                    None => unique = Some(target.clone()),
+                    Some(existing) if existing == target => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        unique
+    }
+
     /// Checks that the options describe something the engine can run.
     pub fn validate(&self) -> Result<(), Error> {
+        if let Some(server) = &self.upstream_proxy {
+            server
+                .validate_upstream()
+                .map_err(|err| invalid("upstream_proxy", err.to_string()))?;
+        }
         let modes = self.modes()?;
         if let Some(spec) = modes.iter().find(|spec| !is_supported(spec.mode())) {
             return Err(Error::UnsupportedMode(spec.to_string()));
@@ -370,5 +446,23 @@ mod tests {
             options.listen_address(&specs[1]),
             Some(("127.0.0.1".into(), 9000))
         );
+    }
+
+    #[test]
+    fn credentials_stay_bound_to_their_target_proxy() {
+        let mut options = Options::default();
+        options
+            .set("upstream_proxy", &["http://proxy-a.test:8080"])
+            .unwrap();
+        options.set("upstream_auth", &["alice:secret"]).unwrap();
+        let a = ServerSpec::upstream("http://proxy-a.test:8080").unwrap();
+        let b = ServerSpec::upstream("http://proxy-b.test:8080").unwrap();
+        assert_eq!(options.credentials_for(&a), Some("alice:secret"));
+        assert_eq!(options.credentials_for(&b), None);
+        options
+            .set("upstream_proxy", &["http://proxy-b.test:8080"])
+            .unwrap();
+        assert_eq!(options.upstream_auth, None);
+        assert_eq!(options.credentials_for(&b), None);
     }
 }

@@ -98,3 +98,23 @@ fn native_reader_distinguishes_eof_from_truncated_or_oversize_records() {
         assert!(read_flow(&mut Cursor::new(malformed)).is_err());
     }
 }
+
+#[test]
+fn saved_live_websocket_keeps_loss_counters_but_does_not_reopen_the_connection() {
+    let mut flow = load(MITMPROXY_CAPTURE).unwrap().remove(2);
+    let Flow::Http(http) = &mut flow else {
+        unreachable!()
+    };
+    http.live = true;
+    let messages = &mut http.websocket.as_mut().unwrap().messages;
+    messages.omit_last();
+    let omitted = messages.omitted();
+    assert_eq!(omitted.messages, 1);
+    let mut output = Vec::new();
+    write_flow(&mut output, &flow, |body| Ok(body.to_bytes())).unwrap();
+    let Flow::Http(snapshot) = load(&output).unwrap().remove(0) else {
+        unreachable!()
+    };
+    assert!(!snapshot.live && snapshot.saved_in_progress);
+    assert_eq!(snapshot.websocket.unwrap().messages.omitted(), omitted);
+}

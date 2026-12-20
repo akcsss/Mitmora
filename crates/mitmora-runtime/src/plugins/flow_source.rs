@@ -83,6 +83,7 @@ fn summary(flow: &Flow) -> Value {
             let response = http.response.as_ref();
             json!({
                 "id": http.id.to_string(),
+                "clientIp": flow.client_ip(),
                 "type": "http",
                 "method": http.request.method_str(),
                 "url": http.request.pretty_url(),
@@ -100,6 +101,7 @@ fn summary(flow: &Flow) -> Value {
         }
         other => json!({
             "id": other.id().to_string(),
+            "clientIp": other.client_ip(),
             "type": other.protocol(),
         }),
     }

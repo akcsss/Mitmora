@@ -6,11 +6,11 @@
 //! not modified.
 
 use mitmora_filter::Filter;
-use mitmora_model::{Body, HttpFlow};
+use mitmora_model::{HttpFlow, RuleOutcome, RuleStage};
 use regex::bytes::{NoExpand, Regex, RegexBuilder};
 
+use super::Guarded;
 use super::spec::{Replacement, bytes_pattern, parse_spec, unescape};
-use super::{Guarded, matches};
 
 /// The largest decoded body that is modified.
 const DECODE_LIMIT: usize = 64 << 20;
@@ -49,62 +49,63 @@ impl ModifyBody {
     }
 }
 
-/// Applies the matching rules to the response body if there is a response, else to the
-/// request body.
-pub(crate) async fn apply(rules: &[Guarded<ModifyBody>], flow: &mut HttpFlow) {
+/// Each pattern sees the previous replacement, including any encoding changes.
+pub(crate) async fn apply(rules: &[Guarded<ModifyBody>], flow: &mut HttpFlow, stage: RuleStage) {
     for guarded in rules {
-        let Some(rule) = guarded.active() else {
-            continue;
-        };
-        if !matches(rule.filter.as_ref(), flow) {
-            continue;
-        }
-        let Some(replacement) = rule.replacement.read().await else {
-            continue;
-        };
-        if !guarded.is_active() {
-            continue;
-        }
-        match flow.response.as_mut() {
-            Some(response) if !response.stream => {
-                let encoding = response.headers.get_str("content-encoding");
-                if let Some(body) = replace(&response.body, encoding, &rule.pattern, &replacement) {
-                    response.set_body(body);
-                }
-            }
-            Some(_) => {}
-            None if !flow.request.stream => {
-                let request = &mut flow.request;
-                let encoding = request.headers.get_str("content-encoding");
-                if let Some(body) = replace(&request.body, encoding, &rule.pattern, &replacement) {
-                    request.set_body(body);
-                }
-            }
-            None => {}
-        }
+        let outcome = apply_one(guarded, flow, stage)
+            .await
+            .err()
+            .unwrap_or(RuleOutcome::Applied);
+        guarded.meta.record(flow, stage, outcome);
     }
 }
 
-/// The body with every match replaced, encoded like the original; `None` if nothing changed
-/// or the body cannot be decoded.
-fn replace(
-    body: &Body,
-    encoding: Option<&str>,
-    pattern: &Regex,
-    replacement: &[u8],
-) -> Option<Vec<u8>> {
-    if body.is_truncated() {
-        return None;
+async fn apply_one(
+    guarded: &Guarded<ModifyBody>,
+    flow: &mut HttpFlow,
+    stage: RuleStage,
+) -> Result<(), RuleOutcome> {
+    let rule = &guarded.rule;
+    guarded.meta.check(stage, rule.filter.as_ref(), flow)?;
+    let (body, headers, stream) = match &flow.response {
+        Some(response) => (&response.body, &response.headers, response.stream),
+        None => (
+            &flow.request.body,
+            &flow.request.headers,
+            flow.request.stream,
+        ),
+    };
+    if stream {
+        return Err(RuleOutcome::Streamed);
     }
-    let encoding = encoding.unwrap_or_default();
+    if body.is_truncated() {
+        return Err(RuleOutcome::Truncated);
+    }
+    let replacement = rule
+        .replacement
+        .read()
+        .await
+        .ok_or(RuleOutcome::FileUnavailable)?;
+    if !guarded.meta.is_active() {
+        return Err(RuleOutcome::Disabled);
+    }
+    let encoding = headers.get_str("content-encoding").unwrap_or_default();
     let content = mitmora_proto::encoding::decode(body.as_bytes(), encoding, DECODE_LIMIT)
         .inspect_err(|error| tracing::warn!(%error, "cannot decode body for modify_body"))
-        .ok()?;
-    let modified = pattern.replace_all(&content, NoExpand(replacement));
-    if modified[..] == content[..] {
-        return None;
+        .map_err(|_| RuleOutcome::EncodingFailed)?;
+    let modified = rule.pattern.replace_all(&content, NoExpand(&replacement));
+    if matches!(modified, std::borrow::Cow::Borrowed(_)) {
+        return Err(RuleOutcome::PatternMismatch);
     }
-    mitmora_proto::encoding::encode(&modified, encoding)
+    if modified[..] == content[..] {
+        return Err(RuleOutcome::Unchanged);
+    }
+    let bytes = mitmora_proto::encoding::encode(&modified, encoding)
         .inspect_err(|error| tracing::warn!(%error, "cannot encode body for modify_body"))
-        .ok()
+        .map_err(|_| RuleOutcome::EncodingFailed)?;
+    match &mut flow.response {
+        Some(response) => response.set_body(bytes),
+        None => flow.request.set_body(bytes),
+    }
+    Ok(())
 }

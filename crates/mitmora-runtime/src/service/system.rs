@@ -19,6 +19,9 @@ use crate::service::ServiceError;
 /// Record of a client TLS handshake failure shown by the UI for one-click ignore (FR-TLS-006).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TlsFailureRecord {
+    /// Source IP of the client. Older records did not include a source.
+    #[serde(default)]
+    pub source: Option<std::net::IpAddr>,
     /// Target destination host.
     pub host: String,
     /// Target destination port.

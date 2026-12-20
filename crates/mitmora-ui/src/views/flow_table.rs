@@ -23,12 +23,13 @@ const URL_MIN_WIDTH: f32 = 180.0;
 const PLUGIN_COLUMN_WIDTH: f32 = 134.0;
 
 /// Columns hidden first (left to right) when the table is too narrow to show them all.
-const DROP_PRIORITY: [FlowColumnId; 8] = [
+const DROP_PRIORITY: [FlowColumnId; 9] = [
     FlowColumnId::Process,
     FlowColumnId::ContentType,
     FlowColumnId::Time,
     FlowColumnId::Duration,
     FlowColumnId::Size,
+    FlowColumnId::Source,
     FlowColumnId::Index,
     FlowColumnId::Method,
     FlowColumnId::Status,
@@ -258,6 +259,12 @@ pub(crate) fn show_flow_table(ui: &mut Ui, vm: &mut AppViewModel, tokens: &Desig
                             pill_badge(ui, &label, fg, tokens.soft_tint(fg));
                         }
                         FlowColumnId::Process => process_cell(ui, row, tokens),
+                        FlowColumnId::Source => {
+                            if let Some(ip) = row.source {
+                                ui.add(egui::Label::new(vm.sources.label(ip)).truncate())
+                                    .on_hover_text(ip.to_string());
+                            }
+                        }
                         FlowColumnId::ContentType => {
                             ui.label(
                                 RichText::new(&row.content_type)
@@ -376,6 +383,9 @@ fn url_cell(ui: &mut Ui, row: &FlowRow, i18n: &crate::i18n::I18n, tokens: &Desig
     let font = egui::FontId::proportional(13.0);
     let mut job = egui::text::LayoutJob::default();
     let format = |color| egui::TextFormat::simple(font.clone(), color);
+    if row.websocket_active {
+        job.append("● ", 0.0, format(tokens.status_2xx));
+    }
     job.append(&row.host, 0.0, format(tokens.text_primary));
     job.append(&row.path, 0.0, format(tokens.text_muted));
     let suffix = row.message_count.map(|count| {

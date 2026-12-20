@@ -44,11 +44,11 @@ impl Node {
         }
     }
 
-    pub(crate) fn inspects_body(&self) -> bool {
+    pub(crate) fn any(&self, test: fn(&Predicate) -> bool) -> bool {
         match self {
-            Node::And(nodes) | Node::Or(nodes) => nodes.iter().any(Node::inspects_body),
-            Node::Not(node) => node.inspects_body(),
-            Node::Test(predicate) => matches!(predicate, Predicate::Body(_, _)),
+            Node::And(nodes) | Node::Or(nodes) => nodes.iter().any(|node| node.any(test)),
+            Node::Not(node) => node.any(test),
+            Node::Test(predicate) => test(predicate),
         }
     }
 }

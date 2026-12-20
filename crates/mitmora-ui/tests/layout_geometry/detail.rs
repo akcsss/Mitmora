@@ -53,6 +53,119 @@ fn copy_body(harness: &mut Harness<'static, MitmoraApp>) -> String {
 }
 
 #[test]
+fn recorded_rule_opens_the_exact_settings_row_and_search_keeps_its_number() {
+    use mitmora_model::{RuleOutcome, RuleStage};
+    use mitmora_runtime::OptionService;
+
+    let runtime = build_runtime();
+    let lines = (1..=32)
+        .map(|n| format!("|/source/{n}|/Target-{n}"))
+        .collect::<Vec<_>>();
+    runtime
+        .set_option("map_remote", lines.clone(), false)
+        .unwrap();
+    let target = Arc::clone(&runtime.rule_definitions()[31].key);
+    let Flow::Http(mut http) = sample_flow() else {
+        unreachable!()
+    };
+    http.rule_trace
+        .record(&target, RuleStage::RequestHeaders, RuleOutcome::Applied);
+    let id = http.id;
+    runtime.store().upsert(Flow::Http(http));
+    let mut app = MitmoraApp::new(runtime, Arc::new(NoopMcpController));
+    app.vm.select_flow(Some(id));
+    app.vm.detail_tab = DetailTabId::Rules;
+    app.vm.settings_search = "previous filter".into();
+    let locate = app.vm.i18n.t("rule-locate");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(940.0, 700.0))
+        .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+    harness.run_steps(4);
+    let items = collect_items(&harness);
+    find(&items, &harness.state().vm.i18n.t("rule-request-headers"));
+    find(&items, &harness.state().vm.i18n.t("rule-applied"));
+    assert_inside_window(&items, (940.0, 700.0));
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, &locate)
+        .click();
+    harness.run_steps(20);
+    let vm = &harness.state().vm;
+    assert_eq!(vm.active_page, ActivePage::Settings);
+    assert_eq!(vm.settings_category, SettingsCategory::Rules);
+    assert_eq!(vm.rules.focused(), Some(target.as_ref()));
+    assert!(vm.settings_search.is_empty());
+    let items = collect_items(&harness);
+    let row = find(&items, &lines[31]);
+    assert!(
+        (0.0..700.0).contains(&row.rect.center().y),
+        "{:?}",
+        row.rect
+    );
+    assert_inside_window(&items, (940.0, 700.0));
+
+    harness.state_mut().vm.settings_search = "target-32".into();
+    harness.run_steps(4);
+    let items = collect_items(&harness);
+    find(&items, "#32");
+    find(&items, &lines[31]);
+    assert!(find_all(&items, &lines[0]).is_empty());
+
+    let vm = &mut harness.state_mut().vm;
+    vm.set_active_page(ActivePage::Flows);
+    let mut changed = lines;
+    changed[31] = "|/other|/revision".into();
+    vm.set_option_from_ui("map_remote", changed);
+    vm.open_rule(&target);
+    assert_eq!(vm.active_page, ActivePage::Flows);
+    assert!(vm.rules.focused().is_none());
+    harness.run_steps(4);
+    find(
+        &collect_items(&harness),
+        &harness.state().vm.i18n.t("rule-changed"),
+    );
+}
+
+#[test]
+fn search_reaches_the_source_beyond_the_pretty_preview_and_f3_cycles() {
+    let Flow::Http(mut http) = sample_flow() else {
+        unreachable!()
+    };
+    for index in 0..60 {
+        http.request
+            .headers
+            .append(format!("X-Row-{index}"), "preceding");
+    }
+    http.request.headers.append("X-Result", "late-match");
+    let response = http.response.as_mut().unwrap();
+    response.headers.set("Content-Type", "text/plain");
+    response.body =
+        mitmora_model::Body::from(("line\n".repeat(2000) + "正文 late-MATCH 结尾").into_bytes());
+    let mut harness = message_harness((940.0, 700.0), Flow::Http(http), DetailTabId::Overview);
+    harness.state_mut().vm.set_query("late-match".into());
+    harness.run_steps(20);
+    assert_eq!(harness.state().vm.detail_tab, DetailTabId::Request);
+    let header = find(&collect_items(&harness), "X-Result").rect;
+    assert!((0.0..700.0).contains(&header.center().y), "{header:?}");
+    harness.key_press(egui::Key::F3);
+    harness.run_steps(3);
+    assert_eq!(harness.state().vm.detail_tab, DetailTabId::Response);
+    let items = collect_items(&harness);
+    find(&items, "2 / 2");
+    find(&items, "正文 late-MATCH 结尾");
+    assert!(
+        harness.output().shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+            if text.galley.text().contains("line\n正文 late-MATCH 结尾"))
+        }),
+        "the raw viewport must reach the match, too"
+    );
+    assert_inside_window(&items, (940.0, 700.0));
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F3);
+    harness.run_steps(3);
+    assert_eq!(harness.state().vm.detail_tab, DetailTabId::Request);
+}
+
+#[test]
 fn request_and_response_copy_body_without_preview_formatting_or_line_limit() {
     let Flow::Http(mut http) = sample_flow() else {
         unreachable!()

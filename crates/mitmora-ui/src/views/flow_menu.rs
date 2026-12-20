@@ -6,7 +6,7 @@ use mitmora_model::FlowId;
 use mitmora_runtime::ExportFormat;
 
 use crate::extensions::UiActionId;
-use crate::model::{AppViewModel, HarScope};
+use crate::model::{AppViewModel, FlowScope};
 use crate::views::plugin_detail;
 
 /// What a row's context menu asked for.
@@ -14,8 +14,10 @@ use crate::views::plugin_detail;
 pub(crate) enum RowAction {
     /// A single-flow action on the clicked row.
     Flow(UiActionId),
-    /// Export the selected rows as HAR.
+    /// Review the selected rows and choose a capture or command format.
     ExportSelected,
+    /// Review a sequential queue of replay copies.
+    ReplaySelected,
     /// Delete the selected rows.
     DeleteSelected,
     /// Run a plugin action (index into the plugin contributions) on the row or selection.
@@ -30,10 +32,13 @@ pub(crate) fn row_context_menu(
     bulk: Option<usize>,
 ) -> Option<RowAction> {
     let mut action = None;
-    let export_enabled = vm.files.dialogs_available;
+    let export_enabled = vm.files.dialogs_available && !vm.files.busy();
+    if ui.button(vm.i18n.t("queue-title")).clicked() {
+        action = Some(RowAction::ReplaySelected);
+    }
     if let Some(count) = bulk {
         let count = count as i64;
-        let export = vm.i18n.t_with("har-export-selected", &[("count", count)]);
+        let export = vm.export_menu_label(FlowScope::Selected);
         if ui
             .add_enabled(export_enabled, egui::Button::new(export))
             .clicked()
@@ -97,11 +102,17 @@ pub(crate) fn apply_row_action(ui: &Ui, vm: &mut AppViewModel, id: FlowId, actio
                 ui.ctx().copy_text(exported);
             }
         }
+        RowAction::ReplaySelected => {
+            if !vm.selection.contains(id) {
+                vm.select_flow(Some(id));
+            }
+            vm.review_replay(FlowScope::Selected);
+        }
         RowAction::ExportSelected => {
             if !vm.selection.contains(id) {
                 vm.select_flow(Some(id));
             }
-            vm.request_har_export(HarScope::Selected);
+            vm.request_export(FlowScope::Selected);
         }
         RowAction::DeleteSelected => vm.delete_selected(),
         RowAction::Plugin(index) => {

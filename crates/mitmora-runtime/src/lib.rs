@@ -13,14 +13,21 @@ mod application_update;
 mod backend;
 mod ca;
 mod capture;
+mod diagnostics;
 mod dns;
 mod flow_file;
 mod intercept;
+mod local_pages;
 mod plugins;
 mod recorder;
+mod recording;
 mod replay;
+mod rule_groups;
+mod search;
 mod selftest;
+pub use rule_groups::RulePreview;
 pub mod service;
+pub mod sessions;
 mod settings;
 
 use std::future::Future;
@@ -33,9 +40,13 @@ pub use application_update::{
     ApplicationUpdate, PROJECT_URL, UpdateDownload, UpdatePackage, WindowsPackage,
     verify_update_digest,
 };
+pub use diagnostics::{ConnectionOutcome, ConnectionReport, DeviceReport};
 pub use dns::{DnsAnswer, DnsPacket, decode_dns, dns_message_summary};
 pub use flow_file::FlowRecording;
-pub use mitmora_addons::rules::Error as RuleError;
+pub use mitmora_addons::rules::{
+    Error as RuleError, FieldKind, FieldRule, GroupAction, JsonCondition, MessageSide, NamedRule,
+    NetworkAction, NetworkRule, RuleDefinition, RuleGroup,
+};
 pub use mitmora_addons::{
     ConsoleDump, DEFAULT_ONBOARDING_HOST, DumpOptions, Onboarding, RuleOptions, Rules,
 };
@@ -65,13 +76,19 @@ pub use mitmora_plugins::{
     install_from_archive, install_from_dir, pack_plugin, uninstall_plugin,
 };
 pub use mitmora_proxy::{Options, RunningProxy};
-pub use mitmora_store::{FlowStore, SpillConfig, StoreEvent, StoreLimits};
+pub use mitmora_store::{FlowStore, SpillConfig, StoreEvent, StoreLimits, StoreUsage};
 
+pub use crate::backend::batch::{BatchFormat, BatchReport, FlowBatch, HarSummary};
+pub use crate::backend::flows::InspectedBody;
+pub use crate::backend::payload::{HttpPart, save_bytes};
 pub use crate::ca::CaSource;
 pub use crate::intercept::Interception;
 pub use crate::plugins::session::PluginSession;
 pub use crate::plugins::{INTERCEPT_PLUGIN_ID, ONBOARDING_PLUGIN_ID, RULES_PLUGIN_ID};
+pub use crate::recording::RecordingOptions;
 pub use crate::replay::ReplayError;
+pub use crate::replay::batch::{ReplayEvent, ReplayQueue, ReplaySchedule, ReplayStep};
+pub use crate::search::{SearchHit, SearchMatches, SearchPart};
 pub use crate::selftest::{SelftestCheck, SelftestReport, run_selftest};
 pub use crate::service::{
     Action, ActionGroup, BusEvent, CORE_ACTION_GROUPS, CORE_EXTENSION_POINTS, ContentLine,
@@ -86,6 +103,7 @@ pub use crate::service::{
     ServiceError, Shortcut, SystemProxyStatus, SystemService, Text, TextTone, ThemeDecl,
     TlsFailureRecord, UiNode,
 };
+pub use mitmora_contentview::multipart_header_ranges;
 
 use crate::backend::ModeTracker;
 use crate::plugins::{PluginManager, PluginManagerConfig};
@@ -274,11 +292,14 @@ pub struct Runtime {
     proxy: Proxy,
     store: Arc<FlowStore>,
     recording: Option<Arc<FlowRecording>>,
+    admission: Arc<recording::Admission>,
+    mock_responses: Arc<sessions::mock::MockResponses>,
     interception: Interception,
     replayer: Replayer,
     plugins: Arc<PluginManager>,
     bus: MessageBus,
     tls_failures: Arc<TlsFailureLog>,
+    devices: Arc<diagnostics::DeviceLog>,
     content_views: Arc<ContentViewRegistry>,
     options_state: Mutex<Options>,
     modes: Mutex<ModeTracker>,
@@ -290,8 +311,8 @@ pub struct Runtime {
     ca_p12: Result<Vec<u8>, String>,
     ca_dir: Option<PathBuf>,
     onboarding_host: String,
-    /// Names the WireGuard resolver answers with the proxy's virtual host address.
-    virtual_hosts: Arc<[String]>,
+    /// Certificate page names and their live plugin state.
+    local_pages: local_pages::LocalPages,
     fonts: Arc<dyn FontDiscovery>,
     system_proxy: Option<ManagedSystemProxy<Box<dyn SystemProxy>>>,
     /// The exact proxy listener address currently wired into the OS system proxy, if any.
@@ -356,11 +377,19 @@ impl Runtime {
     /// and reads the operating system's root certificates.
     pub fn build(config: RuntimeConfig) -> Result<Self, Error> {
         // Validate base rule options upfront before wiring the dynamic plugin manager.
-        let _ = Rules::new(&config.rules)?;
+        let mut rules = config.rules;
+        let _ = Rules::new(&rules)?;
         let intercept_filter = config.intercept.as_deref().map(Filter::parse).transpose()?;
         let intercept = Arc::new(Intercept::new(intercept_filter));
         let settings = settings::SettingsFile::load(config.settings_file);
         let saved = settings.snapshot();
+        if rules.groups.is_empty() {
+            rules.groups = rule_groups::restored(saved.rule_groups);
+            if let Err(error) = Rules::new(&rules) {
+                tracing::error!(%error, "restored rule groups failed combined validation; dropping groups");
+                rules.groups.clear();
+            }
+        }
         let options = settings::with_saved_options(config.options, &saved.options);
         let ca_dir = match &config.ca {
             CaSource::Directory { dir, .. } => Some(dir.clone()),
@@ -371,15 +400,22 @@ impl Runtime {
         let ca_der = ca.certificate_der().as_ref().to_vec();
         let ca_p12 = ca.certificate_pkcs12("").map_err(|e| e.to_string());
         let onboarding = Onboarding::new(config.onboarding_host.clone(), ca_pem.clone());
-        let virtual_hosts = onboarding.hosts().into();
+        let virtual_hosts: Arc<[String]> = onboarding.hosts().into();
         let tls = TlsSettings {
             certificates: Arc::new(CertStore::new(ca)),
             trusted_roots: mitmora_tls::trusted_roots(),
         };
         let bus = MessageBus::new();
         let store_bus = bus.clone();
+        let admission = Arc::new(recording::Admission::new(
+            saved.recording,
+            config.store_limits.max_flows,
+        ));
         let store = Arc::new(FlowStore::with_spill_and_sink(
-            config.store_limits,
+            StoreLimits {
+                max_flows: admission.options().max_flows,
+                ..config.store_limits
+            },
             config.spill,
             Some(Arc::new(move |event| {
                 recorder::publish_store_event(&store_bus, event);
@@ -388,7 +424,7 @@ impl Runtime {
         let tls_failures = Arc::new(TlsFailureLog::default());
         let plugins = Arc::new(PluginManager::new(PluginManagerConfig {
             onboarding,
-            rule_options: config.rules,
+            rule_options: rules,
             intercept: Arc::clone(&intercept),
             bundled_extras: config.plugins,
             plugins_dir: config.plugins_dir,
@@ -402,8 +438,16 @@ impl Runtime {
                 store: Arc::clone(&store),
             }),
         }));
+        let local_pages = local_pages::LocalPages::new(virtual_hosts, Arc::clone(&plugins));
+        let devices = Arc::new(diagnostics::DeviceLog::new(local_pages.clone()));
         // Plugins change flows before the console and the store see them.
-        let mut addons: Vec<Arc<dyn Addon>> = vec![plugins.flow_hooks()];
+        let mock_responses = Arc::new(sessions::mock::MockResponses::default());
+        let mut addons: Vec<Arc<dyn Addon>> = vec![
+            admission.clone(),
+            devices.clone(),
+            plugins.flow_hooks(),
+            mock_responses.clone(),
+        ];
         if let Some(console) = config.console {
             addons.push(Arc::new(ConsoleDump::new(console.options, console.output)));
         }
@@ -413,7 +457,9 @@ impl Runtime {
         ));
         let initial_modes = ModeTracker::with_configured(&options.mode);
         let options_state = Mutex::new(options.clone());
-        let proxy = Proxy::new(options, AddonChain::new(addons), tls)?;
+        let pages = local_pages.clone();
+        let chain = AddonChain::new(addons).with_virtual_hosts(move |host| pages.serves(host));
+        let proxy = Proxy::new(options, chain, tls)?;
         // Only Windows can tell which process opened a connection; the `client_process` option
         // switches the lookup on.
         #[cfg(windows)]
@@ -453,11 +499,14 @@ impl Runtime {
             proxy,
             store,
             recording: config.recording,
+            admission,
+            mock_responses,
             interception,
             replayer,
             plugins,
             bus,
             tls_failures,
+            devices,
             content_views: Arc::new(ContentViewRegistry::builtin()),
             options_state,
             modes: Mutex::new(initial_modes),
@@ -468,7 +517,7 @@ impl Runtime {
             ca_p12,
             ca_dir,
             onboarding_host: config.onboarding_host,
-            virtual_hosts,
+            local_pages,
             fonts: config.fonts,
             system_proxy,
             system_proxy_target_addr: Mutex::new(None),

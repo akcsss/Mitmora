@@ -33,6 +33,19 @@ impl Default for StoreLimits {
     }
 }
 
+/// One consistent snapshot of current capacity and losses since the last clear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreUsage {
+    /// Capacity applied to subsequent inserts.
+    pub limits: StoreLimits,
+    /// Currently retained flows.
+    pub flows: usize,
+    /// Resident body bytes, including undo snapshots.
+    pub body_bytes: usize,
+    /// Flows removed by the count or memory budget, excluding user deletes.
+    pub evicted: u64,
+}
+
 /// An accepted edit: the new snapshot and the events published for it.
 type Committed = (Arc<Flow>, Vec<StoreEvent>);
 
@@ -60,6 +73,8 @@ pub enum StoreEvent {
 
 #[derive(Debug, Default)]
 struct Inner {
+    limits: StoreLimits,
+    evicted: u64,
     /// Creation order: sequence number → id.
     order: BTreeMap<u64, FlowId>,
     /// id → (sequence number, snapshot).
@@ -77,7 +92,6 @@ pub type EventSink = Arc<dyn Fn(StoreEvent) + Send + Sync>;
 
 /// Thread-safe flow store. Share it with `Arc`.
 pub struct FlowStore {
-    limits: StoreLimits,
     spill: Option<SpillConfig>,
     next_spill_id: AtomicU64,
     inner: Mutex<Inner>,
@@ -88,7 +102,7 @@ pub struct FlowStore {
 impl std::fmt::Debug for FlowStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FlowStore")
-            .field("limits", &self.limits)
+            .field("limits", &self.usage().limits)
             .field("spill", &self.spill)
             .field("has_sink", &self.sink.is_some())
             .finish()
@@ -136,10 +150,12 @@ impl FlowStore {
     ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         Self {
-            limits,
             spill,
             next_spill_id: AtomicU64::new(1),
-            inner: Mutex::new(Inner::default()),
+            inner: Mutex::new(Inner {
+                limits,
+                ..Inner::default()
+            }),
             events,
             sink,
         }
@@ -180,10 +196,11 @@ impl FlowStore {
                 .originals
                 .get(&id)
                 .map_or(0, |original| original.body_size());
-            if self.limits.max_flows == 0
-                || flow.body_size().saturating_add(original_bytes) > self.limits.max_body_bytes
+            if inner.limits.max_flows == 0
+                || flow.body_size().saturating_add(original_bytes) > inner.limits.max_body_bytes
             {
                 if Self::remove_locked(&mut inner, id, &mut to_delete) {
+                    inner.evicted += 1;
                     events.push(StoreEvent::Removed(id));
                 }
                 release_spills(&mut inner, &flow, &mut to_delete);
@@ -201,7 +218,7 @@ impl FlowStore {
                     inner.flows.insert(id, (seq, Arc::clone(&flow)));
                     events.push(StoreEvent::Added(flow));
                 }
-                self.evict(&mut inner, &mut events, &mut to_delete);
+                Self::evict(&mut inner, &mut events, &mut to_delete);
             }
         }
         delete_files(to_delete);
@@ -306,7 +323,7 @@ impl FlowStore {
                 } else {
                     let original = inner.originals.get(&id).unwrap_or(&old);
                     if original.body_size().saturating_add(updated.body_size())
-                        > self.limits.max_body_bytes
+                        > inner.limits.max_body_bytes
                     {
                         CommitOutcome::Rejected
                     } else {
@@ -320,7 +337,7 @@ impl FlowStore {
                         release_spills(&mut inner, &old, &mut to_delete);
                         inner.flows.insert(id, (seq, Arc::clone(&updated)));
                         events.push(StoreEvent::Updated(Arc::clone(&updated)));
-                        self.evict(&mut inner, &mut events, &mut to_delete);
+                        Self::evict(&mut inner, &mut events, &mut to_delete);
                         CommitOutcome::Committed((Arc::clone(&updated), events.clone()))
                     }
                 }
@@ -402,7 +419,7 @@ impl FlowStore {
             inner.order.insert(seq, new_id);
             inner.flows.insert(new_id, (seq, Arc::clone(&copy)));
             events.push(StoreEvent::Added(Arc::clone(&copy)));
-            self.evict(&mut inner, &mut events, &mut to_delete);
+            Self::evict(&mut inner, &mut events, &mut to_delete);
         }
         delete_files(to_delete);
         self.publish(events.clone());
@@ -412,6 +429,14 @@ impl FlowStore {
     /// The flow with the given id.
     pub fn get(&self, id: FlowId) -> Option<Arc<Flow>> {
         self.lock().flows.get(&id).map(|(_, flow)| Arc::clone(flow))
+    }
+
+    /// Snapshot a selection under one lock, in the requested order, skipping missing ids.
+    pub fn get_many(&self, ids: &[FlowId]) -> Vec<Arc<Flow>> {
+        let inner = self.lock();
+        ids.iter()
+            .filter_map(|id| inner.flows.get(id).map(|(_, flow)| Arc::clone(flow)))
+            .collect()
     }
 
     /// Up to `limit` flows in creation order, skipping the first `offset`.
@@ -470,7 +495,10 @@ impl FlowStore {
         let to_delete = {
             let mut inner = self.lock();
             let paths: Vec<PathBuf> = inner.spill_refs.keys().cloned().collect();
-            *inner = Inner::default();
+            *inner = Inner {
+                limits: inner.limits,
+                ..Inner::default()
+            };
             paths
         };
         delete_files(to_delete);
@@ -510,14 +538,46 @@ impl FlowStore {
         }
     }
 
-    fn evict(&self, inner: &mut Inner, events: &mut Vec<StoreEvent>, to_delete: &mut Vec<PathBuf>) {
-        while inner.flows.len() > self.limits.max_flows
-            || inner.body_bytes > self.limits.max_body_bytes
+    /// Reads all counters under a single lock.
+    pub fn usage(&self) -> StoreUsage {
+        let inner = self.lock();
+        StoreUsage {
+            limits: inner.limits,
+            flows: inner.flows.len(),
+            body_bytes: inner.body_bytes,
+            evicted: inner.evicted,
+        }
+    }
+
+    /// Applies a new count limit immediately. File removal and notifications run after unlock.
+    pub fn set_max_flows(&self, max_flows: usize) {
+        let mut events = Vec::new();
+        let mut to_delete = Vec::new();
         {
-            let Some((_, id)) = inner.order.first_key_value().map(|(seq, id)| (*seq, *id)) else {
+            let mut inner = self.lock();
+            inner.limits.max_flows = max_flows;
+            Self::evict(&mut inner, &mut events, &mut to_delete);
+        }
+        delete_files(to_delete);
+        self.publish(events);
+    }
+
+    fn evict(inner: &mut Inner, events: &mut Vec<StoreEvent>, to_delete: &mut Vec<PathBuf>) {
+        while inner.flows.len() > inner.limits.max_flows
+            || inner.body_bytes > inner.limits.max_body_bytes
+        {
+            // A held request must remain actionable; never evict intercepted flows even if
+            // all retained entries are currently held. A later resume/kill releases them.
+            let Some(id) = inner.order.values().copied().find(|id| {
+                !inner
+                    .flows
+                    .get(id)
+                    .is_some_and(|(_, f)| matches!(f.as_ref(), Flow::Http(h) if h.intercepted))
+            }) else {
                 break;
             };
             Self::remove_locked(inner, id, to_delete);
+            inner.evicted += 1;
             events.push(StoreEvent::Removed(id));
         }
     }
@@ -663,6 +723,27 @@ mod tests {
             request,
             0.0,
         ))
+    }
+
+    #[test]
+    fn resizing_protects_held_flows_and_preserves_the_limit_across_clear() {
+        let store = FlowStore::default();
+        let Flow::Http(mut first) = flow("held") else {
+            unreachable!()
+        };
+        first.intercept();
+        let id = first.id;
+        store.upsert(Flow::Http(first));
+        store.upsert(flow("second"));
+        store.upsert(flow("third"));
+        store.set_max_flows(1);
+        assert_eq!(store.usage().evicted, 2);
+        assert!(store.get(id).is_some());
+        store.clear();
+        assert_eq!(store.usage().limits.max_flows, 1);
+        assert_eq!(store.usage().evicted, 0);
+        store.upsert(flow("next"));
+        assert_eq!(store.usage().body_bytes, 4);
     }
 
     #[test]

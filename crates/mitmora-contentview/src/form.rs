@@ -85,7 +85,7 @@ impl ContentView for MultipartView {
         }
         let delimiter = format!("--{boundary}");
         let delim = delimiter.as_bytes();
-        let parts = split_multipart(data, delim);
+        let parts = multipart_ranges(data, delim);
         if parts.is_empty() {
             return Err(Error::Decode(
                 "multipart body contains no boundary parts".into(),
@@ -97,7 +97,7 @@ impl ContentView for MultipartView {
             if index > 0 {
                 lines.push(Line::plain(""));
             }
-            let (headers, body) = split_part_headers(part);
+            let (headers, body) = split_part_headers(&data[part.clone()]);
             let name = extract_disposition_field(&headers, "name");
             let filename = extract_disposition_field(&headers, "filename");
             let title = match (name, filename) {
@@ -144,31 +144,73 @@ impl ContentView for MultipartView {
 /// The longest boundary RFC 2046 allows.
 const MAX_BOUNDARY_LEN: usize = 70;
 
-fn split_multipart<'a>(data: &'a [u8], delim: &[u8]) -> Vec<&'a [u8]> {
-    // One linear-time searcher for the whole body (a naive window scan is O(n·m)).
-    let positions: Vec<usize> = memchr::memmem::find_iter(data, delim).collect();
+/// Header byte ranges for the editor, excluding the blank line and all file data.
+pub fn multipart_header_ranges(data: &[u8], content_type: &str) -> Vec<std::ops::Range<usize>> {
+    let Some(boundary) = Metadata::with_content_type(content_type)
+        .param("boundary")
+        .filter(|b| !b.is_empty() && b.len() <= MAX_BOUNDARY_LEN)
+    else {
+        return Vec::new();
+    };
+    multipart_ranges(data, format!("--{boundary}").as_bytes())
+        .into_iter()
+        .filter_map(|span| {
+            let bytes = &data[span.clone()];
+            let n = header_end(bytes)?.0;
+            Some(span.start..span.start + n)
+        })
+        .collect()
+}
+
+fn multipart_ranges(data: &[u8], delim: &[u8]) -> Vec<std::ops::Range<usize>> {
     let mut parts = Vec::new();
-    for pair in positions.windows(2) {
-        let mut start = pair[0] + delim.len();
-        if data[start..].starts_with(b"--") {
+    let mut start = None;
+    for pos in memchr::memmem::find_iter(data, delim) {
+        // A matching substring inside a file must not expose file bytes as editable headers.
+        if pos != 0 && data[pos - 1] != b'\n' {
+            continue;
+        }
+        let after = pos + delim.len();
+        let tail = &data[after..];
+        let close = tail.starts_with(b"--");
+        let ending = if close { &tail[2..] } else { tail };
+        let line = if ending.starts_with(b"\r\n") {
+            2
+        } else if ending.starts_with(b"\n") {
+            1
+        } else if close && ending.is_empty() {
+            0
+        } else {
+            continue;
+        };
+        if let Some(begin) = start {
+            let mut end = pos;
+            if end > begin && data[end - 1] == b'\n' {
+                end -= 1;
+            }
+            if end > begin && data[end - 1] == b'\r' {
+                end -= 1;
+            }
+            parts.push(begin..end);
+        }
+        if close {
             break;
         }
-        if data[start..].starts_with(b"\r\n") {
-            start += 2;
-        } else if data[start..].starts_with(b"\n") {
-            start += 1;
-        }
-        let mut end = pair[1];
-        if end >= start + 2 && &data[end - 2..end] == b"\r\n" {
-            end -= 2;
-        } else if end > start && data[end - 1] == b'\n' {
-            end -= 1;
-        }
-        if start <= end {
-            parts.push(&data[start..end]);
-        }
+        start = Some(after + line);
     }
     parts
+}
+
+fn header_end(part: &[u8]) -> Option<(usize, usize)> {
+    match (
+        find_subslice(part, b"\r\n\r\n"),
+        find_subslice(part, b"\n\n"),
+    ) {
+        (Some(a), Some(b)) if b < a => Some((b, 2)),
+        (Some(n), _) => Some((n, 4)),
+        (_, Some(n)) => Some((n, 2)),
+        _ => None,
+    }
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -176,13 +218,10 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn split_part_headers(part: &[u8]) -> (Vec<(String, String)>, &[u8]) {
-    let (head_bytes, body) = if let Some(pos) = find_subslice(part, b"\r\n\r\n") {
-        (&part[..pos], &part[pos + 4..])
-    } else if let Some(pos) = find_subslice(part, b"\n\n") {
-        (&part[..pos], &part[pos + 2..])
-    } else {
+    let Some((pos, sep)) = header_end(part) else {
         return (Vec::new(), part);
     };
+    let (head_bytes, body) = (&part[..pos], &part[pos + sep..]);
     let head_str = String::from_utf8_lossy(head_bytes);
     let headers = head_str
         .lines()

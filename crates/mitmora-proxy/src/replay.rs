@@ -67,7 +67,8 @@ async fn exchange(context: &Context, flow: &mut HttpFlow) -> Result<(), String> 
     addons.request(flow).await;
     unless_killed(flow)?;
     if flow.response.is_none() {
-        let mut upstream = connect(context, &flow.request).await?;
+        let route = Route::for_replay(context, flow.client_conn.sockname);
+        let mut upstream = connect(context, &route, &flow.request).await?;
         flow.server_conn = upstream.info.clone();
         let request = downgrade_request(&flow.request, Some(flow.request.body.size()));
         upstream
@@ -88,9 +89,8 @@ async fn exchange(context: &Context, flow: &mut HttpFlow) -> Result<(), String> 
 
 /// A connection to the server the request names, obeying active upstream proxy routing and
 /// self-connect loop protection.
-async fn connect(context: &Context, request: &Request) -> Result<Upstream, String> {
+async fn connect(context: &Context, route: &Route, request: &Request) -> Result<Upstream, String> {
     let destination = Destination::for_request(request, None).map_err(|failure| failure.message)?;
-    let route = Route::for_options(&context.options);
     let upstream = match destination.server_name {
         None => route.plain_http(context, &destination.address).await?,
         Some(_) => route.tunnel(context, &destination.address).await?,

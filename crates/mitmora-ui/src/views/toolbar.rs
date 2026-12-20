@@ -9,7 +9,7 @@ use egui_phosphor::regular as icons;
 use mitmora_runtime::FlowService;
 
 use crate::extensions::UiActionId;
-use crate::model::{AppViewModel, HarScope, QuickFilter};
+use crate::model::{AppViewModel, FlowScope, QuickFilter};
 use crate::theme::DesignTokens;
 use crate::views::widgets::{CONTROL_HEIGHT, capture_pill_button, subtle_button};
 use crate::views::{notices, system};
@@ -19,7 +19,7 @@ const ONE_ROW_WIDTH: f32 = 1320.0;
 /// Width of the intercept filter field, shown while interception is on.
 const INTERCEPT_FIELD_WIDTH: f32 = 180.0;
 /// Narrowest the search box gets.
-const QUERY_MIN_WIDTH: f32 = 200.0;
+const QUERY_MIN_WIDTH: f32 = 80.0;
 
 /// Renders the toolbar above the traffic split view.
 pub(crate) fn show_toolbar(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
@@ -72,7 +72,7 @@ pub(crate) fn show_toolbar(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTo
 }
 
 fn show_capture_controls(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
-    let capturing = !vm.capture_paused;
+    let capturing = vm.runtime().recording_options().enabled;
     let cap_label = vm.i18n.t(if capturing {
         "toolbar-capturing"
     } else {
@@ -80,6 +80,24 @@ fn show_capture_controls(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignToke
     });
     if capture_pill_button(ui, capturing, &cap_label, tokens)
         .on_hover_text(vm.i18n.t("toolbar-capture-tip"))
+        .clicked()
+    {
+        vm.dispatch_action(UiActionId::ToggleRecording);
+    }
+    if let Some((_, name, _)) = vm.mock_session()
+        && subtle_button(ui, "Mock ×", true, tokens)
+            .on_hover_text(format!("{} · {name}", vm.i18n.t("mock-stop")))
+            .clicked()
+    {
+        vm.stop_mock_session();
+    }
+    let freeze = if vm.capture_paused {
+        icons::PLAY
+    } else {
+        icons::PAUSE
+    };
+    if subtle_button(ui, freeze, vm.capture_paused, tokens)
+        .on_hover_text(vm.i18n.t("record-freeze-tip"))
         .clicked()
     {
         vm.dispatch_action(UiActionId::TogglePauseCapture);
@@ -179,23 +197,20 @@ fn show_more_menu(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
         .min_size(vec2(0.0, CONTROL_HEIGHT));
     let enabled = vm.files.dialogs_available && !busy;
     egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-        for scope in HarScope::ALL {
-            let count = vm.har_scope_count(scope);
-            let text = vm
-                .i18n
-                .t_with(scope.label_key(), &[("count", count as i64)]);
+        for scope in FlowScope::ALL {
+            let text = vm.export_menu_label(scope);
             if ui
-                .add_enabled(enabled && count > 0, egui::Button::new(text))
+                .add_enabled(enabled && vm.has_scope_rows(scope), egui::Button::new(text))
                 .clicked()
             {
-                vm.request_har_export(scope);
+                vm.request_export(scope);
                 ui.close();
             }
         }
         ui.separator();
         let import = format!("{} {}", icons::FILE_ARROW_UP, vm.i18n.t("har-import"));
         if ui.add_enabled(enabled, egui::Button::new(import)).clicked() {
-            vm.request_har_import();
+            vm.request_capture_import();
             ui.close();
         }
         ui.label(
@@ -204,6 +219,27 @@ fn show_more_menu(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
                 .color(tokens.text_muted),
         );
         ui.separator();
+        if ui.button(vm.i18n.t("queue-title")).clicked() {
+            if vm.replay_queue.running() {
+                vm.replay_queue.visible = true;
+            } else {
+                vm.review_replay(FlowScope::Selected);
+            }
+            ui.close();
+        }
+        if ui.button(vm.i18n.t("sessions-title")).clicked() {
+            vm.open_session_library();
+            ui.close();
+        }
+        if ui.button(vm.i18n.t("record-settings")).clicked() {
+            vm.open_recording_settings();
+            ui.close();
+        }
+        if ui.button(vm.i18n.t("images-gallery")).clicked() {
+            vm.set_quick_filter(QuickFilter::Image);
+            vm.image_gallery = true;
+            ui.close();
+        }
         ui.menu_button(vm.i18n.t("flow-table-columns"), |ui| {
             crate::views::flow_table::show_column_choices(ui, vm);
         });
@@ -233,6 +269,14 @@ fn show_proxy_address(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens)
 /// The search box; fills the width the other controls leave. Text starting with `~`, `!` or
 /// `(` is a filter expression, shown monospaced (red when invalid).
 fn show_query_field(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
+    crate::views::search::saved_filters(ui, vm, tokens);
+    if !vm.query_text.is_empty()
+        && subtle_button(ui, icons::X, false, tokens)
+            .on_hover_text(vm.i18n.t("flows-clear-query"))
+            .clicked()
+    {
+        vm.set_query(String::new());
+    }
     let mut buf = vm.query_text.clone();
     let expression = vm.query_is_expression();
     let icon = if expression {

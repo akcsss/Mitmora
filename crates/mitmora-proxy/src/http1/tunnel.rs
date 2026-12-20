@@ -23,6 +23,7 @@ use super::upstream::Upstream;
 use super::wire::Conn;
 use super::{Destination, Next, Session};
 use crate::clock::now;
+use crate::hooks::TunnelEvent;
 use crate::stream::{BoxStream, Prefixed};
 use crate::tcp;
 
@@ -60,26 +61,48 @@ const MAX_METHOD: usize = 20;
 /// Maximum time allowed for initial protocol sniffing, ClientHello, or Host peeking.
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// An established tunnel. Virtual hosts have no upstream socket.
+pub(super) struct Tunnel {
+    address: (String, u16),
+    upstream: Option<Upstream>,
+}
+
 impl Session {
+    pub(super) fn report_tunnel(&self, host: &str, port: u16, event: TunnelEvent<'_>) {
+        self.context
+            .addons
+            .tunnel_event(&self.client_info, host, port, event);
+    }
+
+    /// The HTTP, SOCKS and transparent entry points share transport policy and reporting.
+    pub(super) async fn open_tunnel(&mut self, address: (String, u16)) -> Result<Tunnel, String> {
+        let (host, port) = &address;
+        self.report_tunnel(host, *port, TunnelEvent::Requested);
+        let upstream = if *port == 443 && self.context.addons.is_virtual_host(host) {
+            None
+        } else {
+            Some(
+                self.route
+                    .tunnel(&self.context, &address)
+                    .await
+                    .inspect_err(|err| {
+                        self.report_tunnel(host, *port, TunnelEvent::UpstreamFailed(err));
+                    })?,
+            )
+        };
+        Ok(Tunnel { address, upstream })
+    }
+
     /// Runs the normal tunnel protocol detection for a captured connection without CONNECT.
     pub(super) async fn serve_transparent(&mut self, target: std::net::SocketAddr) -> Next {
         if target.ip() == crate::VIRTUAL_HOST_IP {
-            // Nothing listens there and nothing is dialed: only addons answer, by the `Host`
-            // header (plain HTTP, checked per request) or SNI (TLS). Hosts the rules would pass
-            // through are refused, not decrypted.
-            self.virtual_target = Some(target);
-            return match self.sniff(None).await {
-                Sniffed::Http => Next::KeepAlive,
-                Sniffed::Tls => match self.read_client_hello().await {
-                    Hello::Parsed(hello) => self.intercept_virtual_tls(target.port(), hello).await,
-                    Hello::Unparsable | Hello::Closed => Next::Close,
-                },
-                Sniffed::Raw | Sniffed::Closed => Next::Close,
-            };
+            return self.serve_virtual(target.port(), None).await;
         }
-        let address = (target.ip().to_string(), target.port());
-        match self.route.tunnel(&self.context, &address).await {
-            Ok(upstream) => self.serve_tunnel(address, upstream).await,
+        match self
+            .open_tunnel((target.ip().to_string(), target.port()))
+            .await
+        {
+            Ok(tunnel) => self.serve_tunnel(tunnel).await,
             Err(message) => {
                 tracing::debug!(%message, %target, "cannot connect to captured destination");
                 Next::Close
@@ -87,12 +110,36 @@ impl Session {
         }
     }
 
-    /// Serves what the client sends through an established tunnel to `address`.
-    pub(super) async fn serve_tunnel(
-        &mut self,
-        address: (String, u16),
-        mut upstream: Upstream,
-    ) -> Next {
+    /// A DNS-routed virtual host can serve HTTP or TLS. An explicit HTTPS tunnel must
+    /// negotiate TLS with the name it requested and can never fall back to a network dial.
+    async fn serve_virtual(&mut self, port: u16, expected: Option<&str>) -> Next {
+        self.virtual_target = Some((crate::VIRTUAL_HOST_IP, port).into());
+        match self.sniff(None).await {
+            Sniffed::Http if expected.is_none() => Next::KeepAlive,
+            Sniffed::Tls => {
+                let Hello::Parsed(hello) = self.read_client_hello().await else {
+                    return Next::Close;
+                };
+                if let Some(host) = expected
+                    && !hello
+                        .server_name
+                        .as_deref()
+                        .is_some_and(|sni| host.eq_ignore_ascii_case(sni))
+                {
+                    return Next::Close;
+                }
+                self.intercept_virtual_tls(port, hello).await
+            }
+            _ => Next::Close,
+        }
+    }
+
+    /// Serves what the client sends through an established tunnel.
+    pub(super) async fn serve_tunnel(&mut self, tunnel: Tunnel) -> Next {
+        let Tunnel { address, upstream } = tunnel;
+        let Some(mut upstream) = upstream else {
+            return self.serve_virtual(address.1, Some(&address.0)).await;
+        };
         let sniffed = self.sniff(Some(&mut upstream.conn)).await;
         let raw = match sniffed {
             Sniffed::Closed => return Next::Close,
@@ -205,6 +252,17 @@ impl Session {
     /// say otherwise.
     pub(super) async fn relay_raw(&mut self, upstream: Upstream, raw: Raw) {
         let options = &self.context.options;
+        if matches!(raw, Raw::Ignored | Raw::Tcp)
+            && let Some((host, port)) = &upstream.info.address
+        {
+            let name = self
+                .client_info
+                .tls
+                .as_ref()
+                .and_then(|tls| tls.sni.as_deref())
+                .unwrap_or(host);
+            self.report_tunnel(name, *port, TunnelEvent::PassedThrough);
+        }
         let record = match raw {
             Raw::Ignored => options.show_ignored_hosts,
             Raw::Unknown => options.rawtcp,

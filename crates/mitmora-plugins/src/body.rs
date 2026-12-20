@@ -50,6 +50,28 @@ impl ScriptBody {
     }
 }
 
+/// Validates a script mutation before any of its fields are applied.
+pub(crate) fn replacement(
+    text: Option<String>,
+    base64: Option<String>,
+) -> Result<Option<Vec<u8>>, &'static str> {
+    let bytes = match (text, base64) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => return Err("provide only one of bodyText or bodyBase64"),
+        (Some(text), None) => text.into_bytes(),
+        (None, Some(encoded)) => {
+            if encoded.len() > MAX_SCRIPT_BODY_BYTES.div_ceil(3) * 4 {
+                return Err("body exceeds the script body limit");
+            }
+            STANDARD.decode(encoded).map_err(|_| "invalid bodyBase64")?
+        }
+    };
+    if bytes.len() > MAX_SCRIPT_BODY_BYTES {
+        return Err("body exceeds the script body limit");
+    }
+    Ok(Some(bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

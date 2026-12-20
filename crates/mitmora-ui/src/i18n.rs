@@ -332,14 +332,80 @@ mod tests {
             .collect()
     }
 
+    fn message_variables(ftl: &str) -> std::collections::BTreeMap<&str, BTreeSet<&str>> {
+        let mut out: std::collections::BTreeMap<&str, BTreeSet<&str>> =
+            std::collections::BTreeMap::new();
+        let mut current: Option<&str> = None;
+        for line in ftl.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') || trimmed.is_empty() {
+                continue;
+            }
+            if line.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && let Some((key, _)) = line.split_once('=')
+            {
+                current = Some(key.trim());
+                out.entry(key.trim()).or_default();
+            }
+            if let Some(key) = current {
+                let vars = out.entry(key).or_default();
+                let mut rest = line;
+                while let Some(pos) = rest.find('$') {
+                    rest = &rest[pos + 1..];
+                    if rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                        let end = rest
+                            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                            .unwrap_or(rest.len());
+                        if end > 0 {
+                            vars.insert(&rest[..end]);
+                        }
+                        rest = &rest[end..];
+                    }
+                }
+            }
+        }
+        out
+    }
+
     #[test]
     fn resolves_zh_cn_and_en_and_supports_plugin_overrides() {
         let mut i18n = I18n::new(Locale::ZhCn);
-        assert_eq!(i18n.t("toolbar-clear"), "清空");
+        assert_eq!(i18n.t("toolbar-clear"), "清空全部");
         i18n.set_locale(Locale::En);
-        assert_eq!(i18n.t("toolbar-clear"), "Clear");
+        assert_eq!(i18n.t("toolbar-clear"), "Clear all");
+        assert_ne!(i18n.t("har-busy"), "har-busy");
         i18n.add_override(Locale::En, "toolbar-clear = Wipe All\n");
         assert_eq!(i18n.t("toolbar-clear"), "Wipe All");
+    }
+
+    #[test]
+    fn builtin_language_packs_parse_cleanly_with_matching_variables() {
+        for (code, ftl) in [("zh-CN", ZH_CN_FTL), ("en", EN_FTL)] {
+            let resource = match FluentResource::try_new(ftl.to_owned()) {
+                Ok(res) => res,
+                Err((_, errors)) => panic!("{code} FTL has syntax errors: {errors:?}"),
+            };
+            let mut bundle = new_bundle(code);
+            if let Err(errors) = bundle.add_resource(resource) {
+                panic!("{code} FTL has duplicate message ids: {errors:?}");
+            }
+            for key in keys(ftl) {
+                assert!(
+                    bundle.get_message(key).is_some(),
+                    "{code} FTL failed to register message `{key}`"
+                );
+            }
+        }
+        let zh_vars = message_variables(ZH_CN_FTL);
+        let en_vars = message_variables(EN_FTL);
+        for (key, zh) in &zh_vars {
+            let en = en_vars.get(key);
+            assert_eq!(
+                Some(zh),
+                en,
+                "placeholder variables mismatch for key `{key}`: zh-CN={zh:?}, en={en:?}"
+            );
+        }
     }
 
     #[test]
@@ -418,7 +484,7 @@ mod tests {
         assert_eq!(i18n.language_name(), "ja");
         i18n.clear_language_packs();
         assert_eq!(i18n.locale(), Locale::ZhCn);
-        assert_eq!(i18n.t("toolbar-clear"), "清空");
+        assert_eq!(i18n.t("toolbar-clear"), "清空全部");
         assert_eq!(i18n.languages().len(), 2);
     }
 

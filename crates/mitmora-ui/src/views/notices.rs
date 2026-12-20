@@ -91,10 +91,10 @@ enum TlsAction {
 /// opens the list with per-host "ignore host" and "dismiss" buttons and "dismiss all". It
 /// stays out of the way of the flow list instead of taking a row above it.
 pub(crate) fn show_tls_failure_badge(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
-    let active: Vec<TlsFailureRecord> = vm.active_tls_failures().into_iter().cloned().collect();
-    if active.is_empty() {
+    if !vm.tls_failures.iter().any(|r| !r.ignored) {
         return;
     }
+    let active: Vec<TlsFailureRecord> = vm.active_tls_failures().into_iter().cloned().collect();
     let summary = vm
         .i18n
         .t_with("tls-fail-summary", &[("count", active.len() as i64)]);
@@ -156,6 +156,9 @@ fn failure_row(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let host = format!("{}:{}", record.host, record.port);
+        if let Some(source) = record.source {
+            ui.monospace(source.to_string());
+        }
         ui.add(
             egui::Label::new(RichText::new(host).color(tokens.error_fg).strong()).selectable(true),
         );

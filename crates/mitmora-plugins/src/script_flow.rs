@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use mitmora_model::{Body, FlowError, Headers, HttpFlow, Response, TcpFlow};
+use mitmora_model::{FlowError, Headers, HttpFlow, Response, TcpFlow};
 use mitmora_plugin_api::{FlowAccess, HookName, LocalId};
 use mitmora_proxy::ClientHelloData;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ pub(crate) struct ScriptFlowHook {
 struct HttpFlowSnapshot {
     stage: String,
     id: String,
+    client_ip: String,
     request: RequestSnapshot,
     response: Option<ResponseSnapshot>,
     mark: String,
@@ -75,6 +76,7 @@ struct MessageSnapshot {
 struct TcpFlowSnapshot {
     stage: String,
     id: String,
+    client_ip: String,
     server_host: Option<String>,
     server_port: Option<u16>,
     message: Option<MessageSnapshot>,
@@ -115,6 +117,7 @@ struct RequestPatch {
     #[serde(default)]
     remove_headers: Vec<String>,
     body_text: Option<String>,
+    body_base64: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -127,6 +130,7 @@ struct ResponsePatch {
     #[serde(default)]
     remove_headers: Vec<String>,
     body_text: Option<String>,
+    body_base64: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,7 +142,8 @@ struct SyntheticResponse {
     #[serde(default)]
     headers: Vec<(String, String)>,
     #[serde(default)]
-    body_text: String,
+    body_text: Option<String>,
+    body_base64: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -190,7 +195,12 @@ impl FlowHookHandler for ScriptFlowHook {
                     tracing::warn!(hook = %self.id, "{msg}");
                     self.runtime.logs().push(PluginLogLevel::Warn, msg);
                 }
-                apply_http_patch(flow, patch);
+                if let Err(reason) = apply_http_patch(flow, patch) {
+                    self.runtime.logs().push(
+                        PluginLogLevel::Warn,
+                        format!("flow hook `{}` rejected body: {reason}", self.id),
+                    );
+                }
             }
             Err(err) => {
                 let msg = format!("flow hook `{}` returned invalid patch: {err}", self.id);
@@ -214,6 +224,7 @@ impl FlowHookHandler for ScriptFlowHook {
         let snapshot = TcpFlowSnapshot {
             stage: stage_name(stage).to_owned(),
             id: flow.id.to_string(),
+            client_ip: flow.client_conn.peername.ip().to_canonical().to_string(),
             server_host: flow.server_conn.address.as_ref().map(|(h, _)| h.clone()),
             server_port: flow.server_conn.address.as_ref().map(|(_, p)| *p),
             message: last_msg,
@@ -296,6 +307,7 @@ fn snapshot_http(stage: HookName, flow: &HttpFlow) -> HttpFlowSnapshot {
     HttpFlowSnapshot {
         stage: stage_name(stage).to_owned(),
         id: flow.id.to_string(),
+        client_ip: flow.client_conn.peername.ip().to_canonical().to_string(),
         request: RequestSnapshot {
             method: flow.request.method_str().into_owned(),
             scheme: String::from_utf8_lossy(&flow.request.scheme).into_owned(),
@@ -315,12 +327,38 @@ fn snapshot_http(stage: HookName, flow: &HttpFlow) -> HttpFlowSnapshot {
     }
 }
 
-fn apply_http_patch(flow: &mut HttpFlow, patch: FlowHookPatch) {
+fn apply_http_patch(flow: &mut HttpFlow, mut patch: FlowHookPatch) -> Result<(), &'static str> {
+    use crate::body::replacement;
+    // Decode first: an invalid response must not leave an already modified request behind.
+    let request = if let Some(req) = &mut patch.request {
+        replacement(req.body_text.take(), req.body_base64.take())?
+    } else {
+        None
+    };
+    let synth_body = match &mut patch.respond {
+        Some(synth) => replacement(synth.body_text.take(), synth.body_base64.take())?,
+        None => None,
+    };
+    let response = match &mut patch.response {
+        Some(resp) if patch.respond.is_none() => {
+            replacement(resp.body_text.take(), resp.body_base64.take())?
+        }
+        _ => None,
+    };
+    if request.is_some() && (flow.request.stream || flow.request.body.is_truncated())
+        || response.is_some()
+            && flow
+                .response
+                .as_ref()
+                .is_some_and(|r| r.stream || r.body.is_truncated())
+    {
+        return Err("a streamed or partial body cannot be replaced");
+    }
     if patch.kill {
         flow.error = Some(FlowError::killed(now_secs()));
     }
     if patch.intercept {
-        flow.intercepted = true;
+        flow.intercept();
     }
     if let Some(mark) = patch.mark {
         flow.marked = mark;
@@ -341,19 +379,10 @@ fn apply_http_patch(flow: &mut HttpFlow, patch: FlowHookPatch) {
         for (k, v) in req.set_headers {
             flow.request.headers.set(&k, v.into_bytes());
         }
-        if let Some(text) = req.body_text {
-            let bytes = Bytes::from(text.into_bytes());
-            let len = bytes.len();
-            flow.request.body = if len == 0 {
-                Body::Empty
-            } else {
-                Body::Bytes(bytes)
-            };
-            flow.request
-                .headers
-                .set("Content-Length", len.to_string().into_bytes());
+        if let Some(bytes) = request {
             flow.request.headers.remove("Transfer-Encoding");
             flow.request.headers.remove("Content-Encoding");
+            flow.request.set_body(bytes);
         }
     }
     if let Some(synth) = patch.respond {
@@ -361,11 +390,8 @@ fn apply_http_patch(flow: &mut HttpFlow, patch: FlowHookPatch) {
         for (k, v) in synth.headers {
             headers.append(k.into_bytes(), v.into_bytes());
         }
-        let body = Bytes::from(synth.body_text.into_bytes());
-        if headers.get("content-length").is_none() {
-            headers.set("Content-Length", body.len().to_string().into_bytes());
-        }
-        let mut resp = Response::new(synth.status_code, headers, body);
+        headers.remove("Transfer-Encoding");
+        let mut resp = Response::new(synth.status_code, headers, synth_body.unwrap_or_default());
         if let Some(reason) = synth.reason {
             resp.reason = Bytes::from(reason.into_bytes());
         }
@@ -385,18 +411,10 @@ fn apply_http_patch(flow: &mut HttpFlow, patch: FlowHookPatch) {
         for (k, v) in resp_patch.set_headers {
             resp.headers.set(&k, v.into_bytes());
         }
-        if let Some(text) = resp_patch.body_text {
-            let bytes = Bytes::from(text.into_bytes());
-            let len = bytes.len();
-            resp.body = if len == 0 {
-                Body::Empty
-            } else {
-                Body::Bytes(bytes)
-            };
-            resp.headers
-                .set("Content-Length", len.to_string().into_bytes());
+        if let Some(bytes) = response {
             resp.headers.remove("Transfer-Encoding");
             resp.headers.remove("Content-Encoding");
+            resp.set_body(bytes);
         }
     }
     if let Some(ws) = flow.websocket.as_mut()
@@ -408,6 +426,7 @@ fn apply_http_patch(flow: &mut HttpFlow, patch: FlowHookPatch) {
             last.content = Bytes::from(text.into_bytes());
         }
     }
+    Ok(())
 }
 
 fn now_secs() -> f64 {
@@ -473,6 +492,7 @@ mod sdk_contract {
         let tcp = TcpFlowSnapshot {
             stage: "tcpMessage".into(),
             id: "1".into(),
+            client_ip: "192.0.2.1".into(),
             server_host: Some("h".into()),
             server_port: Some(1),
             message: Some(MessageSnapshot {

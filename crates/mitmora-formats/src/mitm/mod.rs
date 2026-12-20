@@ -30,6 +30,24 @@ pub fn write_flow(
     let state = match flow {
         Flow::Http(http) => {
             let mut state = Common::from_http(http).state("http");
+            let mut metadata = Map::new();
+            if http.in_progress_at_capture() {
+                metadata.insert("mitmora.in_progress".into(), true.into());
+            }
+            if let Some(ws) = &http.websocket {
+                let omitted = ws.messages.omitted();
+                if omitted.messages > 0 {
+                    for (key, counter) in [
+                        ("mitmora.ws_omitted", omitted.messages),
+                        ("mitmora.ws_omitted_bytes", omitted.bytes),
+                    ] {
+                        let count = i64::try_from(counter)
+                            .map_err(|_| invalid("WebSocket omission count too large"))?;
+                        metadata.insert(key.into(), count.into());
+                    }
+                }
+            }
+            state.insert("metadata".into(), metadata.into());
             let time = http.timestamp_created;
             let response = http
                 .response
@@ -120,6 +138,21 @@ fn decode_flow(value: Value) -> io::Result<Flow> {
             flow.comment = common.comment;
             flow.response = state.optional("response", http::read_response)?;
             flow.websocket = state.optional("websocket", http::read_websocket)?;
+            if let Some(mut metadata) = state.optional("metadata", Value::map)? {
+                flow.saved_in_progress = metadata
+                    .optional("mitmora.in_progress", Value::boolean)?
+                    .unwrap_or(false);
+                if let Some(ws) = &mut flow.websocket {
+                    ws.messages.restore_omitted(mitmora_model::Omitted {
+                        messages: metadata
+                            .optional("mitmora.ws_omitted", Value::integer)?
+                            .unwrap_or(0),
+                        bytes: metadata
+                            .optional("mitmora.ws_omitted_bytes", Value::integer)?
+                            .unwrap_or(0),
+                    });
+                }
+            }
             flow.is_replay = match state.optional("is_replay", Value::text)?.as_deref() {
                 Some("request") => Some(Replay::Request),
                 Some("response") => Some(Replay::Response),

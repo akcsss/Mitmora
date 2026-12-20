@@ -5,10 +5,10 @@
 
 use bytes::Bytes;
 use mitmora_filter::Filter;
-use mitmora_model::{Headers, HttpFlow, Response};
+use mitmora_model::{Headers, HttpFlow, Response, RuleOutcome, RuleStage};
 
 use super::spec::{parse_filter, split};
-use super::{Guarded, SERVER, matches, now};
+use super::{Guarded, SERVER, now, request_stage};
 
 /// The status that closes the connection without a response (nginx's 444).
 const NO_RESPONSE: u16 = 444;
@@ -43,22 +43,31 @@ impl Block {
 
 /// Blocks the request if a rule matches. As in mitmproxy, where every matching rule is
 /// applied in turn, the last matching rule decides the status, but a 444 rule always kills.
-pub(crate) fn apply(rules: &[Guarded<Block>], flow: &mut HttpFlow, body_stage: bool) {
-    let mut matching = rules
-        .iter()
-        .filter_map(Guarded::active)
-        .filter(|rule| rule.filter.as_ref().is_some_and(Filter::inspects_body) == body_stage)
-        .filter(|rule| matches(rule.filter.as_ref(), flow))
-        .map(|rule| rule.status);
-    let Some(last) = matching.next() else {
+pub(crate) fn apply(rules: &[Guarded<Block>], flow: &mut HttpFlow, stage: RuleStage) {
+    let mut decisions = Vec::new();
+    let mut winner = None;
+    for guarded in rules {
+        let rule = &guarded.rule;
+        if request_stage(rule.filter.as_ref()) != stage {
+            continue;
+        }
+        let decision = guarded.meta.check(stage, rule.filter.as_ref(), flow);
+        if decision.is_ok() && !matches!(winner, Some((_, NO_RESPONSE))) {
+            winner = Some((decisions.len(), rule.status));
+        }
+        decisions.push((&guarded.meta, decision));
+    }
+    for (index, (meta, decision)) in decisions.into_iter().enumerate() {
+        let outcome = match decision {
+            Err(reason) => reason,
+            Ok(()) if winner.is_some_and(|(i, _)| i == index) => RuleOutcome::Applied,
+            Ok(()) => RuleOutcome::Superseded,
+        };
+        meta.record(flow, stage, outcome);
+    }
+    let Some((_, status)) = winner else {
         return;
     };
-    let mut status = last;
-    for next in matching {
-        if status != NO_RESPONSE {
-            status = next;
-        }
-    }
     if status == NO_RESPONSE {
         flow.kill(now());
     } else {

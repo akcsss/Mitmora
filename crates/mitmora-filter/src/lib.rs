@@ -88,7 +88,46 @@ impl Filter {
 
     /// Whether evaluating this filter inspects request/response bodies (`~b`, `~bq`, `~bs`).
     pub fn inspects_body(&self) -> bool {
-        self.root.inspects_body()
+        self.root
+            .any(|predicate| matches!(predicate, predicate::Predicate::Body(_, _)))
+    }
+
+    /// Explicit references to a response cannot be evaluated by a request rewrite.
+    pub fn references_response(&self) -> bool {
+        use predicate::{Part, Predicate::*};
+        self.root.any(|p| {
+            matches!(
+                p,
+                Asset
+                    | Response
+                    | Code(_)
+                    | Body(Part::Response, _)
+                    | Header(Part::Response, _)
+                    | ContentType(Part::Response, _)
+            )
+        })
+    }
+
+    /// Whether this expression needs fields unavailable at request header time.
+    pub fn needs_late_fields(&self) -> bool {
+        use predicate::{Part, Predicate::*};
+        self.root.any(|predicate| {
+            matches!(
+                predicate,
+                Body(..)
+                    | Asset
+                    | Error
+                    | WebSocket
+                    | Response
+                    | Code(_)
+                    | Header(Part::Response, _)
+                    | ContentType(Part::Response, _)
+                    | Marked
+                    | Marker(_)
+                    | Comment(_)
+                    | Never
+            )
+        })
     }
 
     /// Whether `flow` matches, searching bodies as transferred.

@@ -8,7 +8,9 @@ use std::sync::{Arc, mpsc};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mitmora_model::{Body, Flow, FlowId, Headers};
-use mitmora_runtime::{ContentViewOutput, FlowService, Runtime, ServiceError};
+use mitmora_runtime::{
+    ContentViewOutput, FlowService, InspectedBody, Runtime, SearchMatches, ServiceError,
+};
 
 use crate::model::state::AppViewModel;
 
@@ -23,8 +25,9 @@ pub(crate) type Rendered = Option<(String, ContentViewOutput)>;
 pub(crate) struct DetailResult {
     generation: u64,
     flow: Arc<Flow>,
-    req: Vec<u8>,
-    resp: Option<Vec<u8>>,
+    query: String,
+    matches: SearchMatches,
+    bodies: [InspectedBody; 2],
     /// Built-in renderings, `None` for a side left to a plugin view.
     rendered: [Option<Rendered>; 2],
 }
@@ -90,8 +93,15 @@ impl DetailJobs {
 
 /// Whether the bodies of `http` are large enough to render in the background.
 pub(crate) fn is_large(http: &mitmora_model::HttpFlow) -> bool {
-    let resp = http.response.as_ref().map_or(0, |r| r.body.len());
-    http.request.body.len().saturating_add(resp) > BACKGROUND_RENDER_BYTES
+    let resp = http.response.as_ref().map(|r| &r.body);
+    http.request.body.is_spilled()
+        || resp.is_some_and(Body::is_spilled)
+        || http
+            .request
+            .body
+            .len()
+            .saturating_add(resp.map_or(0, Body::len))
+            > BACKGROUND_RENDER_BYTES
 }
 
 impl AppViewModel {
@@ -175,11 +185,12 @@ impl AppViewModel {
         let generation = self.detail_jobs.generation;
         let runtime = Arc::clone(self.runtime());
         let tx = self.detail_jobs.tx.clone();
+        let query = self.search_text.clone();
         let job_flow = Arc::clone(&flow);
         let spawned = std::thread::Builder::new()
             .name("mitmora-detail-render".into())
             .spawn(move || {
-                let result = run(&runtime, generation, job_flow, &views);
+                let result = run(&runtime, generation, job_flow, &views, query);
                 // The UI is gone if this fails; nothing left to do.
                 let _ = tx.send(result);
             });
@@ -200,14 +211,41 @@ impl AppViewModel {
                 continue; // superseded
             }
             self.detail_jobs.pending = None;
+            if result.query != self.search_text
+                || self
+                    .runtime()
+                    .get(result.flow.id())
+                    .is_none_or(|current| !Arc::ptr_eq(&current, &result.flow))
+            {
+                self.refresh_selected_detail();
+                continue;
+            }
+            self.set_matches(result.matches);
             let Flow::Http(http) = result.flow.as_ref() else {
                 continue;
             };
-            self.apply_detail(http, &result.req, result.resp.as_deref(), result.rendered);
+            self.apply_detail(http, result.bodies, result.rendered);
             changed = true;
         }
         changed
     }
+}
+
+pub(super) fn inspect(runtime: &Runtime, http: &mitmora_model::HttpFlow) -> [InspectedBody; 2] {
+    let req = &http.request;
+    [
+        runtime
+            .inspect_body(&req.headers, &req.body)
+            .unwrap_or_default(),
+        http.response
+            .as_ref()
+            .map(|r| {
+                runtime
+                    .inspect_body(&r.headers, &r.body)
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default(),
+    ]
 }
 
 fn run(
@@ -215,26 +253,21 @@ fn run(
     generation: u64,
     flow: Arc<Flow>,
     views: &[Option<String>; 2],
+    query: String,
 ) -> DetailResult {
     let Flow::Http(http) = flow.as_ref() else {
         return DetailResult {
             generation,
             flow,
-            req: Vec::new(),
-            resp: None,
+            query,
+            matches: SearchMatches::default(),
+            bodies: Default::default(),
             rendered: [None, None],
         };
     };
-    let req = runtime
-        .decode_body(&http.request.headers, &http.request.body)
-        .unwrap_or_default()
-        .to_vec();
-    let resp = http.response.as_ref().map(|resp| {
-        runtime
-            .decode_body(&resp.headers, &resp.body)
-            .unwrap_or_default()
-            .to_vec()
-    });
+    let bodies = inspect(runtime, http);
+    let req = &bodies[0].bytes;
+    let resp = &bodies[1].bytes;
     let render = |view: &Option<String>, bytes: &[u8], headers: &mitmora_model::Headers| {
         view.as_ref().map(|view| {
             runtime
@@ -247,17 +280,18 @@ fn run(
                 .ok()
         })
     };
-    let req_rendered = render(&views[0], &req, &http.request.headers);
-    let resp_rendered = match (&http.response, &resp) {
-        (Some(response), Some(bytes)) => render(&views[1], bytes, &response.headers),
-        _ => None,
-    };
-    let flow_clone = Arc::clone(&flow);
+    let req_rendered = render(&views[0], req, &http.request.headers);
+    let resp_rendered = http
+        .response
+        .as_ref()
+        .and_then(|r| render(&views[1], resp, &r.headers));
+    let matches = SearchMatches::collect(&flow, &query, req, resp);
     DetailResult {
         generation,
-        flow: flow_clone,
-        req,
-        resp,
+        flow,
+        query,
+        matches,
+        bodies,
         rendered: [req_rendered, resp_rendered],
     }
 }

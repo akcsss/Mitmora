@@ -121,8 +121,16 @@ struct ModeTask {
     rx: oneshot::Receiver<ModeTaskResult>,
 }
 
+/// Stable choices while new destinations arrive in the diagnostic dialog.
+#[derive(Debug, Default)]
+pub(crate) struct DeviceSelection {
+    pub(crate) source: Option<std::net::IpAddr>,
+    pub(crate) target: Option<(String, u16)>,
+}
+
 /// Settings → Capture state.
 pub struct CaptureState {
+    pub(crate) diagnostics: Option<DeviceSelection>,
     /// Selected WireGuard listen address; `None` until LAN addresses are known.
     pub wg_bind: Option<WireGuardBind>,
     /// Editable WireGuard port.
@@ -162,6 +170,7 @@ impl CaptureState {
     /// Initial state for `runtime`.
     pub fn new(runtime: &Runtime) -> Self {
         Self {
+            diagnostics: None,
             wg_bind: None,
             wg_port: DEFAULT_WIREGUARD_PORT.to_string(),
             picker: ProcessPicker::default(),

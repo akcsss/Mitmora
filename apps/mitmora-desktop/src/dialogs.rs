@@ -59,7 +59,11 @@ fn show(request: FileDialogRequest) -> Vec<PathBuf> {
                 .into_iter()
                 .collect()
         }
-        FileDialogRequest::OpenHar => har().pick_files().unwrap_or_default(),
+        FileDialogRequest::OpenFile => base_dialog().pick_file().into_iter().collect(),
+        FileDialogRequest::OpenCapture => base_dialog()
+            .add_filter("HAR / mitmproxy", &["har", "mitm"])
+            .pick_files()
+            .unwrap_or_default(),
         FileDialogRequest::OpenPluginArchive => base_dialog()
             .add_filter("Mitmora plugin", &["mitmora-plugin"])
             .pick_file()

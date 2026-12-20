@@ -1,6 +1,8 @@
 //! MCP tool definitions, plugin extension bridging and `ServerHandler` dispatch
 //! (FR-MCP-002, FR-MCP-003, FR-MCP-004, FR-PLUG-009).
 
+mod history;
+
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -26,17 +28,23 @@ use crate::flow_json::{detail_flow, summarize_flow};
 use crate::patch::{flow_patch_schema, invalid, parse_patch, validate_plugin_tool_args};
 
 const MAX_FLOW_FILE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CONCURRENT_HISTORY_QUERIES: usize = 4;
 
 /// `rmcp::ServerHandler` wired directly to the in-process Mitmora service layer.
 #[derive(Clone)]
 pub(crate) struct MitmoraMcpHandler {
     runtime: Arc<Runtime>,
     read_only: bool,
+    history_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl MitmoraMcpHandler {
     pub(crate) fn new(runtime: Arc<Runtime>, read_only: bool) -> Self {
-        Self { runtime, read_only }
+        Self {
+            runtime,
+            read_only,
+            history_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HISTORY_QUERIES)),
+        }
     }
 
     fn builtin_tools(&self) -> Vec<Tool> {
@@ -153,6 +161,7 @@ impl MitmoraMcpHandler {
             ),
         ];
 
+        tools.extend(history::tools());
         if !self.read_only {
             tools.extend([
                 rw_tool(
@@ -384,6 +393,21 @@ impl MitmoraMcpHandler {
         }
 
         match name {
+            "list_saved_sessions" | "search_saved_sessions" | "get_saved_flow" => {
+                let _permit = self
+                    .history_slots
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| {
+                        ServiceError::new("session_task_failed", "MCP server shutting down")
+                    })?;
+                let runtime = Arc::clone(&self.runtime);
+                let tool = name.to_owned();
+                tokio::task::spawn_blocking(move || history::run(&runtime, &tool, &args))
+                    .await
+                    .map_err(|e| ServiceError::new("session_task_failed", e.to_string()))?
+            }
             "export_flows" | "import_flows" => {
                 let runtime = Arc::clone(&self.runtime);
                 let importing = name == "import_flows";

@@ -50,6 +50,15 @@ impl Body {
         }
     }
 
+    /// Bytes available for offline inspection, including any bytes spilled to disk.
+    pub fn retained_size(&self) -> u64 {
+        if self.is_truncated() {
+            self.len() as u64
+        } else {
+            self.size()
+        }
+    }
+
     /// Whether only the beginning of the body was kept.
     pub fn is_truncated(&self) -> bool {
         matches!(self, Body::Truncated { .. })

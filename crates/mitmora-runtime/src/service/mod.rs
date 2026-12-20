@@ -6,7 +6,7 @@
 
 mod flows;
 mod modes;
-mod options;
+pub(crate) mod options;
 mod system;
 
 pub use flows::{

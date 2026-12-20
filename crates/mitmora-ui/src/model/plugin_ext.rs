@@ -494,10 +494,7 @@ impl AppViewModel {
                 }
                 let rendered = match result {
                     Ok(view) => view,
-                    Err(error) => ContentViewOutput {
-                        description: error.message,
-                        lines: Vec::new(),
-                    },
+                    Err(error) => ContentViewOutput::new(error.message, Vec::new()),
                 };
                 let slot = if for_response {
                     &mut self.detail_cache.resp_rendered

@@ -15,6 +15,11 @@ use mitmora_filter::Filter;
 use mitmora_model::{Body, ClientConn, Headers, HttpFlow, Request, Response, ServerConn};
 use mitmora_proxy::Addon;
 
+#[path = "rules/groups.rs"]
+mod groups;
+#[path = "rules/trace.rs"]
+mod trace;
+
 fn flow(url: &str) -> HttpFlow {
     let peer = "127.0.0.1:50000".parse().unwrap();
     let mut request = Request {

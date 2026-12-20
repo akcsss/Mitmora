@@ -7,6 +7,7 @@ use super::*;
 
 fn failure(host: &str, timestamp: f64) -> TlsFailureRecord {
     TlsFailureRecord {
+        source: Some([192, 0, 2, 5].into()),
         host: host.into(),
         port: 443,
         sni: Some(host.into()),

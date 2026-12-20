@@ -26,7 +26,7 @@ mod xml;
 
 use std::sync::Arc;
 
-pub use form::{MultipartView, UrlEncodedView};
+pub use form::{MultipartView, UrlEncodedView, multipart_header_ranges};
 pub use image::ImageView;
 pub use json::JsonView;
 pub use msgpack::MsgPackView;
@@ -136,6 +136,15 @@ impl Line {
     }
 }
 
+/// Position of one formatted row in the decoded source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceRow {
+    /// Byte offset of the row's first token before reformatting.
+    pub offset: usize,
+    /// Index of the closing delimiter for a non-empty collapsible node.
+    pub end: Option<usize>,
+}
+
 /// Structured output of a [`ContentView`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
@@ -143,6 +152,8 @@ pub struct View {
     pub description: String,
     /// Rendered lines.
     pub lines: Vec<Line>,
+    /// Optional source mapping. Empty for renderers without a structured outline.
+    pub source_rows: Vec<SourceRow>,
 }
 
 impl View {
@@ -151,6 +162,7 @@ impl View {
         Self {
             description: description.into(),
             lines,
+            source_rows: Vec::new(),
         }
     }
 
@@ -342,6 +354,7 @@ fn finish(mut view: View, total: Option<usize>) -> View {
     if view.lines.len() > MAX_RENDER_LINES {
         let dropped = view.lines.len() - MAX_RENDER_LINES;
         view.lines.truncate(MAX_RENDER_LINES);
+        view.source_rows.truncate(MAX_RENDER_LINES);
         view.lines.push(Line::new(vec![Span::new(
             TokenKind::Comment,
             format!("… {dropped} more lines not shown"),

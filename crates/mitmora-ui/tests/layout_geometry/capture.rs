@@ -662,6 +662,57 @@ fn wireguard_bind_reopened_after_addresses_grow_lists_every_address() {
 }
 
 #[test]
+fn device_diagnostics_reveal_a_filtered_or_paused_request_without_losing_the_query() {
+    use mitmora_runtime::OptionService;
+    use std::io::{Read, Write};
+
+    for paused in [false, true] {
+        let (mut app, fx) = capture_app();
+        app.vm.capture_paused = paused;
+        app.vm.set_query("unrelated-search".into());
+        fx.runtime
+            .set_option("block_list", vec!["/~u blocked/403".into()], false)
+            .unwrap();
+        let mut client =
+            std::net::TcpStream::connect(app.vm.running_proxy_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        client.write_all(b"GET http://blocked.invalid/ HTTP/1.1\r\nHost: blocked.invalid\r\nConnection: close\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        assert!(reply.contains("403"));
+        let report = fx.runtime.device_reports();
+        let id = report[0].targets[0].flow.unwrap();
+        let launch = app.vm.i18n.t("diagnostics-title");
+        let open = app.vm.i18n.t("diagnostics-open");
+        let state = app.vm.i18n.t(if paused {
+            "diagnostics-paused"
+        } else {
+            "diagnostics-filtered"
+        });
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(760.0, 600.0))
+            .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+        harness.run_steps(4);
+        assert!(harness.state().vm.visible.is_empty());
+        let button = find(&collect_items(&harness), &launch).rect;
+        click_at(&mut harness, button.center());
+        harness.run_steps(4);
+        let items = collect_items(&harness);
+        assert_inside_window(&items, (760.0, 600.0));
+        find(&items, &state);
+        click_at(&mut harness, find(&items, &open).rect.center());
+        harness.run_steps(3);
+        let vm = &harness.state().vm;
+        assert_eq!(vm.active_page, ActivePage::Flows);
+        assert_eq!(vm.selected_flow, Some(id));
+        assert_eq!(vm.query_text, "unrelated-search");
+        assert_eq!(vm.capture_paused, paused);
+    }
+}
+
+#[test]
 fn clicking_the_certificate_page_link_opens_it_in_the_browser() {
     let (app, _fx) = capture_app();
     let url = app.vm.system.onboarding_url.clone();

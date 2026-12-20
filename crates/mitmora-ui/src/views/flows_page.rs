@@ -81,6 +81,17 @@ pub(crate) fn show_flows_page(ctx: &egui::Context, vm: &mut AppViewModel, tokens
             bottom: 0,
         }))
         .show(ctx, |ui| {
+            if vm.quick_filter == crate::model::QuickFilter::Image && views::images::gallery(ui, vm)
+            {
+                return;
+            }
+            if vm.quick_filter == crate::model::QuickFilter::WebSocket
+                && ui
+                    .checkbox(&mut vm.active_sockets_only, vm.i18n.t("ws-active-only"))
+                    .changed()
+            {
+                vm.rebuild_visible();
+            }
             views::flow_table::show_flow_table(ui, vm, tokens);
         });
 }

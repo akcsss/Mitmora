@@ -60,6 +60,7 @@ http = "1.4"
 http-body-util = "0.1.5"
 hyper = { version = "1.13", features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 memchr = "2.8"
 p12-keystore = "0.4.2"
 pem = "4"

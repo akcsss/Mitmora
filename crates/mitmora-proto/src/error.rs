@@ -31,6 +31,12 @@ pub enum Error {
     /// A SOCKS request with an unknown address type.
     #[error("Unknown address type: {0}")]
     SocksAddressType(u8),
+    /// The peer's CONNECT reply was malformed or rejected the request.
+    #[error("SOCKS5 CONNECT failed: {0}")]
+    SocksReply(&'static str),
+    /// A SOCKS5 field cannot fit in its one-octet length prefix.
+    #[error("SOCKS5 {0} must contain 1 to 255 bytes")]
+    SocksFieldLength(&'static str),
     /// The request line is malformed.
     #[error("bad HTTP request line: {0:?}")]
     BadRequestLine(String),

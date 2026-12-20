@@ -1,4 +1,4 @@
-//! HAR export and import from the Flows page (FR-FILE-002, FR-FILE-003).
+//! Capture export and import from the Flows page (FR-FILE-002, FR-FILE-003).
 //!
 //! The view-model never opens a dialog itself: it queues a [`FileDialogRequest`] that the
 //! app shell hands to the desktop host, and receives the chosen path back through a
@@ -9,17 +9,21 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
 
-use mitmora_model::FlowId;
-use mitmora_runtime::{FlowFileImportSummary, FlowService, ServiceError};
+use super::payload::SaveData;
+use mitmora_runtime::{
+    BatchFormat, BatchReport, FlowBatch, FlowFileFormat, FlowFileImportSummary, FlowService,
+    ServiceError,
+};
 use tokio::sync::oneshot;
 
 use crate::model::clock::file_stamp;
+use crate::model::review::FlowReview;
 use crate::model::toast::ToastLevel;
 use crate::model::{ActivePage, AppViewModel, PluginTab};
 
-/// Which flows a HAR export contains.
+/// Which rows are included in a capture operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HarScope {
+pub enum FlowScope {
     /// The selected rows.
     Selected,
     /// Every row passing the current filters.
@@ -28,7 +32,7 @@ pub enum HarScope {
     All,
 }
 
-impl HarScope {
+impl FlowScope {
     /// Export scopes in menu order.
     pub const ALL: [Self; 3] = [Self::Selected, Self::Filtered, Self::All];
 
@@ -50,13 +54,15 @@ pub enum FileDialogRequest {
         /// Suggested file name.
         file_name: String,
     },
-    /// Choose one or more HAR files to import.
-    OpenHar,
+    /// Choose one or more capture files to import.
+    OpenCapture,
+    /// Select a file without restricting its extension.
+    OpenFile,
     /// Choose a `.mitmora-plugin` package to install.
     OpenPluginArchive,
     /// Choose a plugin directory (installed, or loaded in place in development mode).
     OpenPluginFolder,
-    /// Choose where to save a file a plugin produced.
+    /// Choose where to save an arbitrary file.
     SaveFile {
         /// Suggested file name.
         file_name: String,
@@ -68,40 +74,78 @@ pub enum FileDialogRequest {
 enum Pending {
     Work(FileWork),
     PluginArchive,
-    PluginFolder {
-        dev_mode: bool,
-    },
-    /// Text a plugin produced, written to the picked path.
-    PluginFile {
-        content: String,
+    PluginFolder { dev_mode: bool },
+}
+
+/// A file is applied only if the same draft is still displayed when it arrives.
+#[derive(Debug)]
+pub(crate) enum LoadTarget {
+    Rules(std::sync::Weak<()>),
+    Body {
+        id: mitmora_model::FlowId,
+        response: bool,
+        before: super::draft::DraftBody,
     },
 }
 
-/// HAR work run on a blocking worker.
+impl LoadTarget {
+    fn byte_limit(&self) -> usize {
+        match self {
+            Self::Body { .. } => super::draft::MAX_EDIT_BYTES,
+            Self::Rules(_) => super::groups::transfer::MAX_RULE_FILE,
+        }
+    }
+
+    fn apply(self, vm: &mut AppViewModel, bytes: Vec<u8>) -> Result<(), String> {
+        match self {
+            Self::Rules(token) => vm.load_rule_file(token, &bytes),
+            Self::Body {
+                id,
+                response,
+                before,
+            } => {
+                let draft = &mut vm.draft;
+                if draft.flow_id != Some(id)
+                    || draft.raw[usize::from(response)].is_some()
+                    || (!response && draft.parts.is_some())
+                    || *draft.body_mut(response) != before
+                {
+                    return Err(vm.i18n.t("edit-stale-file"));
+                }
+                draft
+                    .body_mut(response)
+                    .load(&bytes)
+                    .map_err(|err| err.localize(&vm.i18n))
+            }
+        }
+    }
+}
+
+/// File work run on a blocking worker.
 #[derive(Debug)]
 enum FileWork {
-    Export(Vec<FlowId>),
+    ExportSessions(Vec<String>),
+    ImportFavorite,
+    Save(SaveData),
+    Load(LoadTarget),
+    Export(FlowBatch, BatchFormat),
     Import,
 }
 
 /// Finished background file work.
 #[derive(Debug)]
 enum Outcome {
-    Exported(Result<usize, ServiceError>),
+    Favorite(Result<(), ServiceError>),
+    Saved(Result<String, ServiceError>),
+    Loaded(LoadTarget, Result<Vec<u8>, String>),
+    Exported(Result<BatchReport, ServiceError>),
     Imported(Vec<Result<FlowFileImportSummary, ServiceError>>),
 }
 
 /// Callback reporting the paths picked in a file dialog (empty when cancelled).
 pub type PickedFiles = Box<dyn FnOnce(Vec<PathBuf>) + Send>;
 
-/// Which kind of background HAR task is running (for accurate error reporting if aborted).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FileTaskKind {
-    Export,
-    Import,
-}
-
-/// HAR dialog and background task state.
+/// Native dialog and background task state.
 #[derive(Debug)]
 pub struct FileTasks {
     /// Whether the desktop host can show file dialogs (set by the app shell).
@@ -111,7 +155,6 @@ pub struct FileTasks {
     picked_tx: mpsc::Sender<Vec<PathBuf>>,
     picked_rx: mpsc::Receiver<Vec<PathBuf>>,
     task: Option<oneshot::Receiver<Outcome>>,
-    task_kind: Option<FileTaskKind>,
 }
 
 impl Default for FileTasks {
@@ -124,7 +167,6 @@ impl Default for FileTasks {
             picked_tx,
             picked_rx,
             task: None,
-            task_kind: None,
         }
     }
 }
@@ -167,49 +209,124 @@ impl Drop for DialogReply {
 }
 
 impl AppViewModel {
-    /// Number of HTTP flows a HAR export with `scope` would write.
-    pub fn har_scope_count(&self, scope: HarScope) -> usize {
-        self.har_scope_ids(scope).len()
-    }
-
-    fn har_scope_ids(&self, scope: HarScope) -> Vec<FlowId> {
-        let visible_http = self
-            .visible
-            .iter()
-            .filter_map(|&idx| self.rows.get(idx))
-            .filter(|row| row.is_http);
+    /// A transport-only scope can still be exported as a native capture.
+    pub(crate) fn has_scope_rows(&self, scope: FlowScope) -> bool {
         match scope {
-            HarScope::Selected => self.selection.ordered(visible_http.map(|row| row.id)),
-            HarScope::Filtered => visible_http.map(|row| row.id).collect(),
-            HarScope::All => self
-                .rows
-                .iter()
-                .filter(|row| row.is_http)
-                .map(|row| row.id)
-                .collect(),
+            FlowScope::Selected => !self.selection.is_empty(),
+            FlowScope::Filtered => !self.visible.is_empty(),
+            FlowScope::All => !self.runtime().store().is_empty(),
         }
     }
 
-    /// Asks for a save location and then exports the flows in `scope` as HAR.
-    pub fn request_har_export(&mut self, scope: HarScope) {
-        let ids = self.har_scope_ids(scope);
-        if ids.is_empty() || self.files.busy() {
+    /// The number of exportable rows in the menu, without reading bodies.
+    pub fn http_scope_count(&self, scope: FlowScope) -> usize {
+        if scope == FlowScope::All {
+            if self.capture_paused {
+                return self.runtime().count(Some("~http")).unwrap_or_default();
+            }
+            return self.rows.iter().filter(|row| row.is_http).count();
+        }
+        self.scope_rows(scope).filter(|row| row.is_http).count()
+    }
+
+    pub(crate) fn export_menu_label(&self, scope: FlowScope) -> String {
+        self.i18n.t_with(
+            scope.label_key(),
+            &[("count", self.http_scope_count(scope) as i64)],
+        )
+    }
+
+    pub(crate) fn scope_rows(&self, scope: FlowScope) -> impl Iterator<Item = &super::FlowRow> {
+        self.visible
+            .iter()
+            .filter_map(|&i| self.rows.get(i))
+            .filter(move |row| scope != FlowScope::Selected || self.selection.contains(row.id))
+    }
+
+    /// Captures the scope once, including non-HTTP rows for the exclusion count.
+    pub fn request_export(&mut self, scope: FlowScope) {
+        if self.flow_review.is_some() || self.files.busy() {
             return;
         }
-        let stamp = time_stamp(self.rows.iter().map(|row| row.timestamp_created));
-        self.files.pending = Some(Pending::Work(FileWork::Export(ids)));
-        self.files.dialog = Some(FileDialogRequest::SaveHar {
-            file_name: format!("mitmora-{stamp}.har"),
+        let export = self.snapshot(scope);
+        if export.count(BatchFormat::Mitm) > 0 {
+            self.flow_review = Some(FlowReview::Export(export, BatchFormat::Har));
+        }
+    }
+
+    /// Freezes selected or filtered rows in display order. All includes paused arrivals.
+    pub fn snapshot(&self, scope: FlowScope) -> FlowBatch {
+        let ids = (scope != FlowScope::All)
+            .then(|| self.scope_rows(scope).map(|row| row.id).collect::<Vec<_>>());
+        self.runtime().prepare_export(ids.as_deref())
+    }
+
+    pub(super) fn save_export(&mut self, export: FlowBatch, format: BatchFormat) {
+        if export.count(format) == 0 || self.files.busy() {
+            return;
+        }
+        let stamp = time_stamp(export.timestamps());
+        let source = export
+            .source
+            .map(|ip| self.sources.filename(ip))
+            .unwrap_or_default();
+        let ext = match format {
+            BatchFormat::Har => "har",
+            BatchFormat::Mitm => "mitm",
+            BatchFormat::Curl => "txt",
+            BatchFormat::Http => "http",
+        };
+        let file_name = format!("mitmora-{stamp}{source}.{ext}");
+        self.files.pending = Some(Pending::Work(FileWork::Export(export, format)));
+        self.files.dialog = Some(if format == BatchFormat::Har {
+            FileDialogRequest::SaveHar { file_name }
+        } else {
+            FileDialogRequest::SaveFile { file_name }
         });
     }
 
-    /// Asks for HAR files to import.
-    pub fn request_har_import(&mut self) {
+    pub(crate) fn export_saved_sessions(&mut self, ids: Vec<String>) {
+        if !self.files.busy() && !ids.is_empty() {
+            self.files.pending = Some(Pending::Work(FileWork::ExportSessions(ids)));
+            self.files.dialog = Some(FileDialogRequest::SaveFile {
+                file_name: "sessions.mitm".into(),
+            });
+        }
+    }
+
+    pub(crate) fn import_favorite(&mut self) {
+        if !self.files.busy() {
+            self.files.pending = Some(Pending::Work(FileWork::ImportFavorite));
+            self.files.dialog = Some(FileDialogRequest::OpenFile);
+        }
+    }
+
+    /// Load a local file back into the editor after an external edit.
+    pub fn request_body_file(&mut self, response: bool) {
+        if let Some(id) = self.draft.flow_id {
+            let before = self.draft.body_mut(response).clone();
+            self.load_file(LoadTarget::Body {
+                id,
+                response,
+                before,
+            });
+        }
+    }
+
+    pub(crate) fn load_file(&mut self, target: LoadTarget) {
+        if !self.files.busy() {
+            self.files.pending = Some(Pending::Work(FileWork::Load(target)));
+            self.files.dialog = Some(FileDialogRequest::OpenFile);
+        }
+    }
+
+    /// Asks for capture files to import.
+    pub fn request_capture_import(&mut self) {
         if self.files.busy() {
             return;
         }
         self.files.pending = Some(Pending::Work(FileWork::Import));
-        self.files.dialog = Some(FileDialogRequest::OpenHar);
+        self.files.dialog = Some(FileDialogRequest::OpenCapture);
     }
 
     /// Asks for a plugin package, or a plugin directory (`folder`), to install. In development
@@ -232,15 +349,19 @@ impl AppViewModel {
 
     /// Asks where to save `content`, a file a plugin produced, suggesting `file_name`.
     pub fn request_save_text(&mut self, file_name: String, content: String) {
+        self.save_data(file_name, SaveData::Bytes(content.into()));
+    }
+
+    pub(super) fn save_data(&mut self, file_name: String, data: SaveData) {
         if self.files.busy() {
             self.notify(self.i18n.t("har-busy"));
             return;
         }
-        self.files.pending = Some(Pending::PluginFile { content });
+        self.files.pending = Some(Pending::Work(FileWork::Save(data)));
         self.files.dialog = Some(FileDialogRequest::SaveFile { file_name });
     }
 
-    /// Imports HAR files dropped onto the window; a dropped plugin package opens its
+    /// Imports capture files dropped onto the window; a dropped plugin package opens its
     /// permission preview on the Plugins page. Other files are ignored.
     pub fn import_dropped_files(&mut self, paths: Vec<PathBuf>) {
         let has_extension = |path: &PathBuf, wanted: &str| {
@@ -251,13 +372,17 @@ impl AppViewModel {
             .iter()
             .find(|path| has_extension(path, "mitmora-plugin"))
         {
-            self.set_active_page(ActivePage::Plugins);
-            self.plugin_page.tab = PluginTab::Installed;
-            self.install_plugin_from_path(&plugin.to_string_lossy(), false);
+            if self.plugin_page.is_busy() {
+                self.notify(self.i18n.t("plugin-install-busy"));
+            } else {
+                self.set_active_page(ActivePage::Plugins);
+                self.plugin_page.tab = PluginTab::Installed;
+                self.install_plugin_from_path(&plugin.to_string_lossy(), false);
+            }
         }
         let paths: Vec<PathBuf> = paths
             .into_iter()
-            .filter(|path| has_extension(path, "har"))
+            .filter(|path| has_extension(path, "har") || has_extension(path, "mitm"))
             .collect();
         if paths.is_empty() {
             return;
@@ -283,14 +408,6 @@ impl AppViewModel {
                     self.install_plugin_from_path(&path.to_string_lossy(), dev_mode);
                 }
                 (Some(Pending::Work(work)), Some(_)) => self.spawn_file_task(work, paths),
-                (Some(Pending::PluginFile { content }), Some(path)) => {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    match std::fs::write(path, content) {
-                        Ok(()) => self.notify(self.i18n.t_text("file-saved", &[("name", &name)])),
-                        Err(error) => self
-                            .notify_error(format!("{}: {error}", self.i18n.t("file-save-failed"))),
-                    }
-                }
                 _ => {}
             }
         }
@@ -300,56 +417,108 @@ impl AppViewModel {
         let outcome = match task.try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => return changed,
             Ok(outcome) => outcome,
-            Err(oneshot::error::TryRecvError::Closed) => {
-                let err =
-                    ServiceError::new("har_task_cancelled", "file task ended without a result");
-                match self.files.task_kind {
-                    Some(FileTaskKind::Import) => Outcome::Imported(vec![Err(err)]),
-                    _ => Outcome::Exported(Err(err)),
-                }
-            }
+            Err(oneshot::error::TryRecvError::Closed) => Outcome::Saved(Err(ServiceError::new(
+                "file_task_cancelled",
+                self.i18n.t("worker-stopped"),
+            ))),
         };
         self.files.task = None;
-        self.files.task_kind = None;
         self.report_file_outcome(outcome);
         true
     }
 
     fn spawn_file_task(&mut self, work: FileWork, paths: Vec<PathBuf>) {
-        let kind = match &work {
-            FileWork::Export(_) => FileTaskKind::Export,
-            FileWork::Import => FileTaskKind::Import,
-        };
         let runtime = Arc::clone(self.runtime());
         let work = move || match work {
-            FileWork::Export(ids) => Outcome::Exported(match paths.first() {
-                Some(path) => runtime.export_har(&ids, path),
-                None => Ok(0),
-            }),
-            FileWork::Import => {
-                Outcome::Imported(paths.iter().map(|path| runtime.import_har(path)).collect())
+            FileWork::ExportSessions(ids) => {
+                Outcome::Saved(runtime.export_sessions(&ids, &paths[0]).map(|()| {
+                    paths[0]
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                }))
             }
+            FileWork::ImportFavorite => {
+                Outcome::Favorite(runtime.import_favorite(&paths[0]).map(|_| ()))
+            }
+            FileWork::Load(target) => {
+                use std::io::Read as _;
+                let read = || -> std::io::Result<_> {
+                    let mut bytes = Vec::new();
+                    std::fs::File::open(&paths[0])?
+                        .take(target.byte_limit() as u64 + 1)
+                        .read_to_end(&mut bytes)?;
+                    Ok(bytes)
+                };
+                let result = read().map_err(|e| e.to_string());
+                Outcome::Loaded(target, result)
+            }
+            FileWork::Save(data) => Outcome::Saved(
+                paths
+                    .first()
+                    .ok_or_else(|| ServiceError::new("no_file", "no path selected"))
+                    .and_then(|path| data.write(&runtime, path)),
+            ),
+            FileWork::Export(export, format) => Outcome::Exported(
+                paths
+                    .first()
+                    .ok_or_else(|| ServiceError::new("no_file", "no path selected"))
+                    .and_then(|path| export.write(path, format)),
+            ),
+            FileWork::Import => Outcome::Imported(
+                paths
+                    .iter()
+                    .map(|path| {
+                        if path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("mitm"))
+                        {
+                            let mut file = std::fs::File::open(path).map_err(|err| {
+                                ServiceError::new("mitm_read_failed", err.to_string())
+                            })?;
+                            runtime.read_flow_file(FlowFileFormat::Mitm, &mut file)
+                        } else {
+                            runtime.import_har(path)
+                        }
+                    })
+                    .collect(),
+            ),
         };
-        let (tx, rx) = oneshot::channel();
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn_blocking(move || drop(tx.send(work())));
-            }
-            Err(_) => drop(tx.send(work())),
-        }
-        self.files.task = Some(rx);
-        self.files.task_kind = Some(kind);
+        self.files.task = Some(super::worker::run(work));
         self.poll_file_tasks();
     }
 
     fn report_file_outcome(&mut self, outcome: Outcome) {
         let (failed, toast) = match outcome {
-            Outcome::Exported(Ok(count)) => (
+            Outcome::Favorite(Ok(())) => {
+                self.refresh_sessions();
+                (false, self.i18n.t("sessions-favorite-imported"))
+            }
+            Outcome::Favorite(Err(e)) => (true, e.message),
+            Outcome::Loaded(target, result) => {
+                match result.and_then(|bytes| target.apply(self, bytes)) {
+                    Ok(()) => return,
+                    Err(error) => (true, error),
+                }
+            }
+            Outcome::Saved(Ok(name)) => (false, self.i18n.t_text("file-saved", &[("name", &name)])),
+            Outcome::Saved(Err(err)) => (
+                true,
+                format!("{} · {}", self.i18n.t("file-save-failed"), err.message),
+            ),
+            Outcome::Exported(Ok(report)) => (
                 false,
-                self.i18n.t_with("har-exported", &[("count", count as i64)]),
+                self.i18n.t_text(
+                    "export-saved",
+                    &[
+                        ("count", &report.count.to_string()),
+                        ("size", &super::format_size(report.bytes)),
+                    ],
+                ),
             ),
             Outcome::Exported(Err(err)) => {
-                tracing::warn!(code = %err.code, "HAR export failed");
+                tracing::warn!(code = %err.code, "capture export failed");
                 let message = format!("{}: {}", self.i18n.t("har-export-failed"), err.message);
                 (true, message)
             }

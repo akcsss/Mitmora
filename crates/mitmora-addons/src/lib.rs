@@ -14,5 +14,5 @@ pub mod rules;
 
 pub use console_dump::{ConsoleDump, DumpOptions};
 pub use intercept::Intercept;
-pub use onboarding::{DEFAULT_ONBOARDING_HOST, Onboarding};
+pub use onboarding::{DEFAULT_ONBOARDING_HOST, HTTPS_CHECK_PATH, Onboarding};
 pub use rules::{RuleOptions, Rules};

@@ -155,6 +155,16 @@ impl HostList {
         self.selected.len()
     }
 
+    pub(super) fn selected_hosts(&self) -> Vec<String> {
+        let mut hosts: Vec<_> = self.selected.iter().cloned().collect();
+        hosts.sort_unstable();
+        hosts
+    }
+
+    pub(super) fn set_selected_hosts(&mut self, hosts: Vec<String>) {
+        self.selected = hosts.into_iter().collect();
+    }
+
     /// Whether the table should show a flow to `host`.
     pub fn accepts(&self, host: &str) -> bool {
         self.selected.is_empty() || self.selected.contains(host)
@@ -241,6 +251,8 @@ mod tests {
             intercepted: false,
             has_error: false,
             is_websocket: false,
+            websocket_active: false,
+            source: None,
             is_http: true,
             message_count: None,
             search_haystack: String::new(),

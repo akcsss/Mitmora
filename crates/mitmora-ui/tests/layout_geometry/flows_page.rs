@@ -127,7 +127,6 @@ fn ctrl_and_shift_clicks_select_rows_and_the_menu_exports_them_as_har() {
     let i18n = &harness.state().vm.i18n;
     let menu_label = i18n.t("har-menu");
     let item = i18n.t_with("har-export-selected", &[("count", 3)]);
-    let exported = i18n.t_with("har-exported", &[("count", 3)]);
     let menu = collect_items(&harness)
         .into_iter()
         .find(|item| item.text.ends_with(&menu_label))
@@ -135,6 +134,10 @@ fn ctrl_and_shift_clicks_select_rows_and_the_menu_exports_them_as_har() {
         .rect;
     click_with(&mut harness, menu.center(), egui::Modifiers::NONE);
     click_label(&mut harness, &item, egui::Modifiers::NONE);
+    assert!(host.requests.lock().unwrap().is_empty());
+    let save = harness.state().vm.i18n.t("har-review-save");
+    harness.run_steps(2);
+    click_label(&mut harness, &save, egui::Modifiers::NONE);
     harness.run_steps(3);
 
     let requests = host.requests.lock().unwrap().clone();
@@ -151,11 +154,151 @@ fn ctrl_and_shift_clicks_select_rows_and_the_menu_exports_them_as_har() {
         .collect();
     assert_eq!(urls.len(), 3);
     assert!(urls[0].ends_with("/p0") && urls[1].ends_with("/p2") && urls[2].ends_with("/p4"));
+    let actual_size = mitmora_ui::model::format_size(std::fs::metadata(&target).unwrap().len());
+    let exported = harness
+        .state()
+        .vm
+        .i18n
+        .t_text("export-saved", &[("count", "3"), ("size", &actual_size)]);
     assert_eq!(harness.state().vm.toasts.latest(), Some(exported.as_str()));
 
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     harness.run_steps(2);
     assert_eq!(harness.state().vm.selection.len(), 5);
+}
+
+#[test]
+fn har_review_accounts_for_mixed_selection_and_flows_arriving_while_paused() {
+    use mitmora_model::{Body, TransportFlow};
+    use mitmora_runtime::HarSummary;
+    use mitmora_ui::{FlowScope, model::review::ReviewSummary};
+
+    let runtime = build_runtime();
+    let Flow::Http(mut http) = sample_flow() else {
+        unreachable!()
+    };
+    http.live = true;
+    http.request.body = Body::Truncated {
+        prefix: Bytes::from_static(b"abc"),
+        size: 12,
+    };
+    let udp = TransportFlow::new(http.client_conn.clone(), http.server_conn.clone(), 1.0);
+    runtime.store().upsert(Flow::Http(http));
+    runtime.store().upsert(Flow::Udp(udp));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.har");
+    let host = fake_host(path.clone());
+    let mut harness = harness_with(Arc::clone(&runtime), Arc::clone(&host));
+    let vm = &mut harness.state_mut().vm;
+    vm.select_all_visible();
+    vm.capture_paused = true;
+    runtime
+        .store()
+        .upsert(flow_to("api.test", "/paused", 200, 2.0));
+    vm.poll_events();
+    assert_eq!(vm.visible_ids().len(), 2);
+    for (scope, count) in [
+        (FlowScope::Selected, 1),
+        (FlowScope::Filtered, 1),
+        (FlowScope::All, 2),
+    ] {
+        assert_eq!(vm.http_scope_count(scope), count);
+        vm.request_export(scope);
+        assert_eq!(
+            vm.review_summary(),
+            Some(ReviewSummary::Export(HarSummary {
+                http: count,
+                truncated: 1,
+                incomplete: 1,
+                excluded: 1,
+            }))
+        );
+        if scope != FlowScope::All {
+            vm.cancel_flow_review();
+        }
+    }
+    let save = vm.i18n.t("har-review-save");
+    let summary = vm.i18n.t_with(
+        "har-review-summary",
+        &[("truncated", 1), ("incomplete", 1), ("excluded", 1)],
+    );
+    runtime
+        .store()
+        .upsert(flow_to("api.test", "/too-late", 200, 3.0));
+    harness.run_steps(4);
+    find(&collect_items(&harness), &summary);
+    assert!(host.requests.lock().unwrap().is_empty());
+    click_label(&mut harness, &save, egui::Modifiers::NONE);
+    harness.run_steps(3);
+    let har: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let entries = har["log"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries[1]["request"]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/paused")
+    );
+    let actual_size = mitmora_ui::model::format_size(std::fs::metadata(&path).unwrap().len());
+    let toast = harness
+        .state()
+        .vm
+        .i18n
+        .t_text("export-saved", &[("count", "2"), ("size", &actual_size)]);
+    assert_eq!(harness.state().vm.toasts.latest(), Some(toast.as_str()));
+}
+
+#[test]
+fn saved_filter_menu_applies_a_named_query_in_one_click() {
+    let runtime = build_runtime();
+    let mut harness = harness_with(runtime, fake_host(PathBuf::new()));
+    harness.state_mut().vm.set_query("~m POST".into());
+    harness.run_steps(3);
+    let button = egui_phosphor::regular::BOOKMARK_SIMPLE;
+    click_label(&mut harness, button, egui::Modifiers::NONE);
+    let save = harness.state().vm.i18n.t("saved-add");
+    harness.event(egui::Event::Text("Form submissions".into()));
+    harness.run_steps(3);
+    click_label(&mut harness, &save, egui::Modifiers::NONE);
+    assert_eq!(harness.state().vm.saved_filters.len(), 1);
+    harness.state_mut().vm.set_query(String::new());
+    harness.run_steps(3);
+    click_label(&mut harness, button, egui::Modifiers::NONE);
+    click_label(&mut harness, "Form submissions", egui::Modifiers::NONE);
+    assert_eq!(harness.state().vm.query_text, "~m POST");
+}
+
+#[test]
+fn clearing_from_a_filtered_list_requires_confirmation_and_escape_is_safe() {
+    use mitmora_ui::model::review::ReviewSummary;
+    let runtime = build_runtime();
+    for path in ["/first", "/second"] {
+        runtime.store().upsert(flow_to("a.test", path, 200, 1.0));
+    }
+    let mut harness = harness_with(Arc::clone(&runtime), fake_host(PathBuf::new()));
+    harness.state_mut().vm.set_query("first".into());
+    harness.run_steps(3);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().vm.review_summary(),
+        Some(ReviewSummary::Clear {
+            total: 2,
+            hidden: 1,
+            intercepted: 0,
+        })
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert!(harness.state().vm.review_summary().is_none());
+    assert_eq!(runtime.store().len(), 2);
+    let t = &harness.state().vm.i18n;
+    let clear = format!("{} {}", egui_phosphor::regular::TRASH, t.t("toolbar-clear"));
+    let confirm = t.t("flows-confirm-clear");
+    click_label(&mut harness, &clear, egui::Modifiers::NONE);
+    harness.run_steps(3);
+    click_label(&mut harness, &confirm, egui::Modifiers::NONE);
+    assert!(runtime.store().is_empty());
 }
 
 #[test]

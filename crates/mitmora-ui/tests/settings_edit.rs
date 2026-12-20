@@ -1,4 +1,4 @@
-//! Exercises the desktop port editor against an isolated listener and fake OS proxy.
+//! Exercises proxy settings with an isolated listener and fake OS proxy.
 #![allow(clippy::unwrap_used, reason = "test assertions")]
 
 mod common;
@@ -10,6 +10,71 @@ use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
 use mitmora_runtime::SystemProxySnapshot;
 use mitmora_ui::{ActivePage, MitmoraApp, NoopMcpController, SettingsCategory};
+
+#[test]
+fn upstream_editor_preserves_the_endpoint_when_switching_dns_policy() {
+    use mitmora_runtime::OptionService;
+
+    let fx = common::system_fixture(SystemProxySnapshot::default(), false);
+    let mut app = MitmoraApp::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
+    app.vm.set_active_page(ActivePage::Settings);
+    app.vm.set_settings_category(SettingsCategory::Proxy);
+    app.vm.settings_search = "upstream_proxy".into();
+    let direct = app.vm.i18n.t("route-direct");
+    let local = app.vm.i18n.t("route-local-dns");
+    let remote = app.vm.i18n.t("route-proxy-dns");
+    let apply = app.vm.i18n.t("settings-apply");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(940.0, 700.0))
+        .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+    harness.run_steps(4);
+    harness
+        .root()
+        .children_recursive()
+        .find(|node| {
+            let ak = node.accesskit_node();
+            ak.role() == Role::Button && ak.label().is_some_and(|s| s.contains(&direct))
+        })
+        .expect("outgoing proxy editor")
+        .click();
+    harness.run_steps(3);
+    let choose = |harness: &mut Harness<'static, MitmoraApp>, choice: &str| {
+        harness
+            .root()
+            .children_recursive()
+            .find(|node| node.accesskit_node().role() == Role::ComboBox)
+            .expect("proxy scheme selector")
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label(choice).click();
+        harness.run_steps(3);
+    };
+    choose(&mut harness, &local);
+    harness
+        .root()
+        .children_recursive()
+        .find(|node| {
+            let ak = node.accesskit_node();
+            ak.role() == Role::TextInput && ak.value().is_none_or(|s| s.is_empty())
+        })
+        .expect("outgoing proxy address")
+        .click();
+    harness.run_steps(2);
+    harness.event(egui::Event::Text("127.0.0.1:9050".into()));
+    harness.run_steps(2);
+    choose(&mut harness, &remote);
+    let read = || {
+        fx.runtime
+            .get_option("upstream_proxy")
+            .unwrap()
+            .value
+            .display_text()
+    };
+    assert!(read().is_empty());
+    harness.get_by_role_and_label(Role::Button, &apply).click();
+    harness.run_steps(3);
+    assert_eq!(read(), "socks5h://127.0.0.1:9050");
+}
 
 #[test]
 fn editing_the_port_changes_the_live_listener_only_after_apply() {

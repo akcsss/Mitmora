@@ -8,7 +8,7 @@
     "mitmora.flowHook": [
       {
         "id": "rules",
-        "hooks": ["requestHeaders", "request", "responseHeaders", "response"],
+        "hooks": ["httpConnect", "requestHeaders", "request", "responseHeaders", "response"],
         "match": "~all"
       }
     ]

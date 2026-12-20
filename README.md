@@ -1,67 +1,81 @@
 <div align="center">
   <img src="docs/images/logo.png" width="84" alt="Mitmora">
   <h1>Mitmora</h1>
-  <p>适用于 Windows、macOS 和 Linux 的原生抓包与调试代理，支持手机扫码抓包和 MCP。</p>
+  <p>基于 Rust 构建的跨平台原生抓包与调试代理，面向现代网络环境与 AI 协作。</p>
   <p>
     <a href="https://github.com/nomukii/Mitmora/releases/latest"><img src="https://img.shields.io/github/v/release/nomukii/Mitmora?color=5856df" alt="Latest release"></a>
     <a href="https://github.com/nomukii/Mitmora/releases"><img src="https://img.shields.io/github/downloads/nomukii/Mitmora/total?color=16835c" alt="Release downloads"></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/nomukii/Mitmora" alt="MIT License"></a>
   </p>
-  <p><a href="https://github.com/nomukii/Mitmora/releases/latest">下载</a> · <a href="#快速开始">快速开始</a> · <a href="docs/user-guide.md">使用指南</a> · <a href="https://github.com/nomukii/Mitmora-Plugins">官方插件</a> · <a href="README.en.md">English</a></p>
+  <p><a href="https://github.com/nomukii/Mitmora/releases/latest">下载</a> · <a href="#特性">特性</a> · <a href="#快速开始">快速开始</a> · <a href="docs/user-guide.md">使用指南</a> · <a href="https://github.com/nomukii/Mitmora-Plugins">官方插件</a> · <a href="README.en.md">English</a></p>
 </div>
 
 ![Mitmora 深色界面，按域名筛选流量并查看 JSON 响应](docs/images/flows-zh.png)
 
-## 核心功能
+## 特性
 
-- **查看流量** · 支持 HTTP/1、HTTP/2 和 WebSocket。按域名筛选，搜索 URL、请求头和包体，或使用 mitmproxy 过滤表达式。
-- **调试接口** · 设置拦截断点，修改请求后重放，对比两次响应。用 Map Local 返回本地文件，或用 Map Remote 将请求转发到测试服务。
-- **分享会话** · 将选中记录、筛选结果或全部 HTTP 流量导出为 HAR 1.2，拖入 HAR 文件即可查看。兼容 mitmproxy 流量文件。
-- **原生桌面体验** · 使用 Rust 和 egui 构建，支持中英文和明暗主题。便携版双击即可运行，无需 WebView。
+- **代理共存与路径透明** · 支持 HTTP/HTTPS、SOCKS5（本机 DNS）与 SOCKS5h（上游 DNS）出站代理，开启系统代理时可一键串联原有上游；每条流量直接显示实际出站路径，连接失败按阶段报错，凭据不落盘。
+- **接入与 HTTPS 诊断闭环** · 支持本机系统代理、手机 WireGuard 扫码与 Windows 指定进程（精确到 PID）抓包；内置设备端 HTTPS 诊断页，按来源 IP 清晰区分证书信任、握手失败、TCP 直通与筛选隐藏。
+- **内置 MCP 服务器** · 原生 Streamable HTTP 服务（仅监听本机、Bearer 令牌、只读模式），可直接让 AI 分析当前会话，并按命名会话逐份授权只读历史检索；高危网络与文件配置始终留在本地控制。
+- **可追踪的规则与弱网模拟** · 在请求详情查看规则真实执行阶段、顺序与跳过原因并一键定位定义；支持具名分组与组内互斥、JSON Pointer / 单 Cookie / 动态头改写、无副作用差异预览，以及按接口模拟延迟、超时、限速与断线。
+- **完整编辑、重放与本地 Mock** · 断点支持原始 HTTP、十六进制、multipart 单段头与外部文件载入，区分原记录与草稿导出，内置模板与变量；支持多选批量/定时重放队列，或直接用已保存会话响应本地请求。
+- **可靠交付与原生性能** · 批量导出 HAR、mitmproxy `.mitm`、HTTP 或 cURL 前先核对正文大小、截断与排除范围；支持原字节另存、JSON 折叠树、F3 全文定位、图片缩略图、会话库、录制与冻结分离及清空保护。纯 Rust + egui 构建，无 WebView，便携版双击即用。
 
-## 快速开始
+## 手机扫码、设备诊断与进程抓包
 
-在 [GitHub Releases](https://github.com/nomukii/Mitmora/releases) 中选择对应平台的安装包。如果当前版本没有对应产物，可参考下方的源码构建说明。
+在「抓包方式」中按场景组合流量来源：
 
-| 平台 | 安装方式 |
-| --- | --- |
-| Windows x64 | 直接运行便携版 EXE，或使用 Setup EXE、MSI 安装 |
-| macOS Apple Silicon | 打开 DMG，将 Mitmora 拖到 Applications |
-| Linux x86_64 | 安装 DEB，或为 AppImage 添加执行权限后运行 |
-
-1. 打开 Mitmora，启动监听。
-2. 在支持的桌面环境中，打开「设置 → 系统集成」并开启系统代理。要查看 HTTPS 正文，可在同一页安装根证书。Linux 上的信任变更会影响所有用户。
-3. 用待调试应用发起请求，在「抓包流量」中选择域名和请求，切换「请求」和「响应」查看详情。单独配置代理的应用请使用状态栏地址，默认是 `127.0.0.1:8080`。
-
-仅抓取获授权的流量。调试结束后关闭系统代理，按需卸载临时安装的根证书。分享 HAR 前请检查 Cookie、令牌和正文中的敏感信息。
-
-## 手机与本机进程抓包
-
-在「抓包方式」中选择流量来源。
-
-- **[手机扫码](docs/user-guide.md#手机扫码抓包)** · 手机和电脑接入同一局域网后，选择电脑的局域网地址并启动 WireGuard。用手机上的 WireGuard 扫码启用隧道。
-- **[Windows 指定进程](docs/user-guide.md#只抓指定的-windows-软件)** · 勾选整个应用，或展开应用只选一个 PID。下图只选中了 DemoApp 的进程 2236。
+- **[手机扫码抓包](docs/user-guide.md#手机扫码抓包)** · 局域网内启动 WireGuard 并扫码建隧，无需逐台手动配置代理。
+- **[设备端 HTTPS 诊断](docs/user-guide.md#设备上能打开网页却看不到目标请求)** · 在设备浏览器打开 `http://c.mitmora.com/` 点击「测试 HTTPS」，桌面按来源 IP 分别核对浏览器测试与目标应用连接状态，并支持直接跳回被筛选隐藏的记录。
+- **[Windows 指定进程](docs/user-guide.md#只抓指定的本机软件windows-x64)** · 勾选整个应用或展开选中单个 PID（Windows x64）。下图仅勾选了 DemoApp 的进程 2236。
 
 ![抓包方式页中的 WireGuard 监听地址和本机进程选择器](docs/images/capture-zh.png)
 
-## 通过 MCP 分析流量
+## 检视、调试与会话管理
 
-在「设置 → MCP 服务器」开启只读模式和访问令牌，启动服务后将配置 JSON 复制到 MCP 客户端。可以直接让 AI 助手查询当前会话，例如「找出返回 5xx 的请求，按域名分组，列出每组出现最多的路径」。[接入指南](docs/user-guide.md#mcp-接入)
+| 场景 | 能力概览 |
+| --- | --- |
+| **筛选与定位** | 支持 mitmproxy 过滤式、命名保存筛选、客户端来源 IP 别名与筛选；详情内按 `F3` / `Shift+F3` 跨请求头、响应头、长正文与 WebSocket 消息定位；JSON 折叠树随搜索自动展开；支持图片缩略图网格直达对应请求。 |
+| **规则与弱网** | 具名分组管理、置顶排序、组内互斥与选择性 JSON 导入导出；按 JSON Pointer 原地改写字段、保留属性改写单个 Cookie、动态头变量与无副作用预览；按接口模拟延迟、超时、下载限速、按字节断线及未解密 `CONNECT` 故障。 |
+| **编辑与重放** | 文本、十六进制、原始 HTTP、multipart 分段头编辑与外部文件载入；命名请求/头模板与显式变量替换；多选队列批量与毫秒级定时重放；将命名会话一键设为本地 Mock 响应源。 |
+| **留存与导出** | 独立区分停止录制与冻结列表，支持前置录制范围与容量管理；清空全部二次确认隐藏记录与待放行请求；原字节/解码正文/单报文/完整会话另存、WebSocket 活动筛选与单消息另存、桌面会话库收藏与跨会话检索。 |
+
+## 通过 MCP 协作分析
+
+在「设置 → MCP 服务器」开启只读模式和访问令牌，点击「复制配置 JSON」即可接入支持 Streamable HTTP 的 MCP 客户端（默认 `127.0.0.1:8000/mcp`，运行期间会话不因空闲过期）。
+
+可以直接让助手排查当前流量——例如*“找出返回 5xx 的请求，按域名分组，列出每组出现最多的路径”*；如需检索历史抓包，在「更多 → 会话库」为指定命名会话勾选 MCP 即可按需只读共享，随时取消即时生效，草稿与自动保存始终隔离。[查看 MCP 接入指南](docs/user-guide.md#mcp-接入)
 
 ![MCP 服务器设置，已勾选只读模式和 Bearer 访问令牌](docs/images/mcp-zh.png)
 
-## 插件
+## 插件与扩展
 
-在「插件 → 插件仓库」浏览主题、语言包和脚本插件，安装前可查看所需权限。开发者可以从 [TypeScript 类型定义](plugins/sdk/) 和[示例插件](plugins/examples/) 开始，编写自己的扩展。
+在「插件 → 插件仓库」浏览主题、语言包和脚本插件，安装前可审查权限声明。开发者可基于 [TypeScript SDK](plugins/sdk/) 与[示例插件](plugins/examples/) 编写运行在 QuickJS 沙箱中的脚本，扩展流改写（含二进制正文写回与来源 IP 读取）、内容视图、导出器和 MCP 工具。
 
 ![Mitmora 插件仓库中的主题、日语语言包和 Token Decoder](docs/images/plugins-zh.png)
 
-## 文档与贡献
+## 快速开始
+
+从 [GitHub Releases](https://github.com/nomukii/Mitmora/releases) 下载对应平台的安装包，或参阅下方源码构建说明：
+
+| 平台 | 安装方式 |
+| --- | --- |
+| Windows x64 | 便携版 EXE（免安装）、Setup EXE 或 MSI |
+| macOS Apple Silicon | 打开 DMG，将 Mitmora 拖入 Applications |
+| Linux x86_64 | 安装 DEB，或为 AppImage 赋予执行权限后运行 |
+
+1. 启动 Mitmora（默认自动监听 `127.0.0.1:8080`）。
+2. 在「设置 → 系统集成」开启系统代理并按需安装根证书（Linux 上会修改系统信任库并影响所有用户）。
+3. 发起目标请求开始抓包；也可以先用[离线 HAR 示例](docs/user-guide.md#离线练习--对比两次支付请求)拖入窗口直接体验，无需改动系统代理或证书。
+
+> 仅抓取获授权的流量。调试结束后关闭系统代理并按需卸载临时根证书；分享导出的会话文件或模板前请检查 Cookie、令牌与敏感字段。
+
+## 文档与参考
 
 [使用指南](docs/user-guide.md) · [更新日志](CHANGELOG.md) · [构建与发布](docs/PACKAGING.md) · [贡献指南](CONTRIBUTING.md)
 
 <details>
-<summary>桌面版与 CLI 启动命令、证书、MCP、插件和改写规则</summary>
+<summary>桌面版与 CLI 命令、证书、上游代理、MCP、插件与改写规则</summary>
 
 ```powershell
 cargo run -p mitmora-desktop                            # 启动原生 egui 桌面界面（默认监听 127.0.0.1:8080）
@@ -74,7 +88,7 @@ curl.exe -x http://127.0.0.1:8080 http://mitmora.com/
 curl.exe -x http://127.0.0.1:8080 --cacert "$env:APPDATA\Mitmora\mitmproxy-ca-cert.pem" --ssl-no-revoke https://mitmora.com/
 ```
 
-浏览器或手机经代理访问 `http://c.mitmora.com/` 可打开证书下载页下载 `.pem`/`.cer` 根证书。手动代理、WireGuard 和本机进程抓包均可使用；`mitmora.local`、`mitm.it` 作为别名继续可用。
+浏览器或手机经代理访问 `http://c.mitmora.com/` 可打开证书下载页下载 `.pem`/`.cer` 根证书并点击「测试 HTTPS」。手动代理、WireGuard 和本机进程抓包均可使用；`mitmora.local`、`mitm.it` 作为别名继续可用。
 
 MCP 服务器选项（桌面版可在「设置 → MCP 服务器」一键开关并复制客户端接入 JSON）：
 `--mcp`、`--mcp-port PORT`（默认 8000，仅监听 `127.0.0.1`）、`--mcp-read-only`（只读模式）、
@@ -108,6 +122,8 @@ Windows 自带的 curl 对没有吊销信息的 CA 会报 `CERT_TRUST_REVOCATION
 `-m regular`（默认，8080）、`-m socks5`（默认 1080）、`-m upstream:http://127.0.0.1:10809`
 （所有流量经上游代理，认证用 `--set upstream_auth=用户:密码`）、
 `-m reverse:https://mitmora.com@8443`（反向代理）、`-m regular@8081 -m socks5@127.0.0.1:1081`。
+
+在「设置 → 代理与模式 → 出站代理」或通过 `--set upstream_proxy=socks5h://127.0.0.1:1080` 为普通代理和 SOCKS5 入口指定出口。`socks5://` 在本机解析域名，`socks5h://` 交给上游解析。也可单独指定 `-m upstream:socks5h://127.0.0.1:1080`。在流量「概览」中核对实际出站路径。
 
 改写规则与 mitmproxy 写法相同（`/` 可换成任意分隔符，过滤表达式可省略）：
 
@@ -156,7 +172,7 @@ Linux 使用 GNOME 的 `gsettings` 或 KDE 的 `kreadconfig`、`kwriteconfig` �
 curl --proxy http://127.0.0.1:8080 --cacert "$HOME/.mitmora/mitmproxy-ca-cert.pem" https://example.com/
 ```
 
-可在「设置 → 系统」或用 `mitmora cert status`、`mitmora cert install`、`mitmora cert uninstall` 管理证书。
+可在「设置 → 系统集成」或用 `mitmora cert status`、`mitmora cert install`、`mitmora cert uninstall` 管理证书。
 macOS 在当前用户的默认钥匙串中添加 TLS 信任。**Linux 授权后会修改所有用户的系统信任库**，请在调试结束后卸载证书。
 使用独立证书库的应用可能需要单独配置。
 
@@ -173,12 +189,6 @@ X11 和 macOS 可开启「关闭时最小化到托盘」，托盘不可用时关
 
 </details>
 
-[使用指南](docs/user-guide.md) · [构建与发布](docs/PACKAGING.md) · [贡献指南](CONTRIBUTING.md)
-
 ## 致谢与许可
 
-Mitmora 采用 [MIT 许可](LICENSE)。感谢 [mitmproxy](https://github.com/mitmproxy/mitmproxy) 提供设计参考，以及 [mitmproxy_rs](https://github.com/mitmproxy/mitmproxy_rs) 提供底层组件。相关代码的版权声明见[第三方许可](THIRD_PARTY_NOTICES.md)。
-
-## 社区支持
-
-感谢 [LINUX DO](https://linux.do/) 社区的支持与反馈。
+Mitmora 采用 [MIT 许可](LICENSE)。感谢 [mitmproxy](https://github.com/mitmproxy/mitmproxy) 提供设计参考，[mitmproxy_rs](https://github.com/mitmproxy/mitmproxy_rs) 提供底层组件，以及 [LINUX DO](https://linux.do/) 社区的支持与反馈。第三方版权声明见[第三方许可](THIRD_PARTY_NOTICES.md)。

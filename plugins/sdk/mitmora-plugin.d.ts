@@ -58,6 +58,8 @@ export interface MessageSnapshot {
 export interface HttpFlowSnapshot {
   stage: HookStage;
   id: string;
+  /** Address observed at the proxy. Several devices can share it. */
+  clientIp: string;
   request: RequestSnapshot;
   response: ResponseSnapshot | null;
   mark: string;
@@ -70,6 +72,8 @@ export interface HttpFlowSnapshot {
 export interface TcpFlowSnapshot {
   stage: HookStage;
   id: string;
+  /** Address observed at the proxy. Several devices can share it. */
+  clientIp: string;
   serverHost: string | null;
   serverPort: number | null;
   /** The latest message (text up to the script body limit). */
@@ -99,6 +103,8 @@ export interface RequestPatch {
   setHeaders?: HeaderPair[];
   removeHeaders?: string[];
   bodyText?: string;
+  /** Decoded binary body (max 2 MiB). Mutually exclusive with bodyText. */
+  bodyBase64?: string;
 }
 
 export interface ResponsePatch {
@@ -107,6 +113,8 @@ export interface ResponsePatch {
   setHeaders?: HeaderPair[];
   removeHeaders?: string[];
   bodyText?: string;
+  /** Decoded binary body (max 2 MiB). Mutually exclusive with bodyText. */
+  bodyBase64?: string;
 }
 
 export interface SyntheticResponse {
@@ -114,6 +122,8 @@ export interface SyntheticResponse {
   reason?: string;
   headers?: HeaderPair[];
   bodyText?: string;
+  /** Decoded binary body (max 2 MiB). Mutually exclusive with bodyText. */
+  bodyBase64?: string;
 }
 
 export interface FlowHookPatch {
@@ -220,6 +230,8 @@ export interface ContentViewOutput {
 /** One flow in `mitmora.flows.list()`. */
 export interface FlowSummary {
   id: string;
+  /** Address observed at the proxy. Several devices can share it. */
+  clientIp: string;
   type: "http" | "tcp" | "udp" | "dns";
   method?: string;
   url?: string;

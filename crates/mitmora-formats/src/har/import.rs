@@ -36,6 +36,13 @@ pub(super) fn flow(entry: Entry) -> Option<HttpFlow> {
         });
     }
     flow.websocket = entry.web_socket_messages.as_deref().map(websocket);
+    flow.saved_in_progress = entry.in_progress.unwrap_or(false);
+    if let (Some(ws), Some(omitted)) = (&mut flow.websocket, entry.omitted) {
+        ws.messages.restore_omitted(mitmora_model::Omitted {
+            messages: omitted.messages,
+            bytes: omitted.bytes,
+        });
+    }
     flow.comment = entry.comment.unwrap_or_default();
     flow.live = false;
     Some(flow)

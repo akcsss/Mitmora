@@ -232,6 +232,57 @@ async fn har_export_writes_decoded_http_flows_and_import_adds_them_back() {
     );
 }
 
+#[test]
+fn har_review_counts_overlaps_and_writes_the_reviewed_snapshots() {
+    use mitmora_model::TransportFlow;
+    use mitmora_runtime::HarSummary;
+
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let mut flow = sample_http_flow("review.test", "/a", 200, "before");
+    let Flow::Http(http) = &mut flow else {
+        unreachable!()
+    };
+    http.live = true;
+    http.request.body = Body::Truncated {
+        prefix: Bytes::from_static(b"q"),
+        size: 9,
+    };
+    let udp = TransportFlow::new(http.client_conn.clone(), http.server_conn.clone(), 1.0);
+    let id = flow.id();
+    runtime.store().upsert(flow);
+    runtime.store().upsert(Flow::Udp(udp));
+    let export = runtime.prepare_export(None);
+    assert_eq!(
+        export.summary(),
+        HarSummary {
+            http: 1,
+            truncated: 1,
+            incomplete: 1,
+            excluded: 1
+        }
+    );
+    assert_eq!(runtime.prepare_export(Some(&[id])).summary().excluded, 0);
+
+    runtime.store().clear();
+    runtime
+        .store()
+        .upsert(sample_http_flow("review.test", "/b", 200, "after"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snapshot.har");
+    assert_eq!(
+        export
+            .write(&path, mitmora_runtime::BatchFormat::Har)
+            .unwrap()
+            .count,
+        1
+    );
+    let har: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        har["log"]["entries"][0]["response"]["content"]["text"],
+        "before"
+    );
+}
+
 #[tokio::test]
 async fn failed_har_export_leaves_no_file_and_bad_files_are_rejected() {
     let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
@@ -508,6 +559,26 @@ fn header_only_edit_keeps_compressed_body_bytes_and_decoded_edit_is_reencoded() 
     assert_eq!(resp.headers.get_str("content-encoding"), Some("gzip"));
     let decoded = mitmora_proto::encoding::decode(&resp.body.to_bytes(), "gzip", 1 << 20).unwrap();
     assert_eq!(decoded, b"{\"edited\":1}");
+
+    let empty_edit = FlowPatch {
+        response: Some(MessagePatch {
+            decoded_body: Some(Vec::new()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let cleared = runtime.update_flow(id, empty_edit).unwrap();
+    let resp = response_of(&cleared);
+    assert_eq!(resp.headers.get_str("content-encoding"), Some("gzip"));
+    let raw_empty = resp.body.to_bytes();
+    assert!(
+        !raw_empty.is_empty(),
+        "empty gzip body must carry a valid gzip stream"
+    );
+    assert_eq!(
+        mitmora_proto::encoding::decode(&raw_empty, "gzip", 1 << 20).unwrap(),
+        b""
+    );
 }
 
 #[test]
@@ -787,4 +858,93 @@ async fn request_process(
         .max_by(|a, b| a.timestamp_created.total_cmp(&b.timestamp_created))
         .unwrap();
     newest.client_conn.process.clone()
+}
+
+#[test]
+fn each_batch_format_uses_the_same_snapshot_and_reports_written_bytes() {
+    use mitmora_runtime::BatchFormat;
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let first = sample_http_flow("snapshot.test", "/a", 200, "one");
+    let second = sample_http_flow("snapshot.test", "/b", 200, "second");
+    let ids = [second.id(), first.id()];
+    runtime.store().upsert(first);
+    runtime.store().upsert(second);
+    let batch = runtime.prepare_export(Some(&ids));
+    assert_eq!(batch.request_bytes, 2 * br#"{"q":"hello"}"#.len() as u64);
+    assert_eq!(batch.response_bytes, 9);
+    runtime.clear();
+    let dir = tempfile::tempdir().unwrap();
+    for format in [
+        BatchFormat::Curl,
+        BatchFormat::Http,
+        BatchFormat::Mitm,
+        BatchFormat::Har,
+    ] {
+        let file = dir.path().join("snapshot");
+        let report = batch.write(&file, format).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        assert_eq!(report.bytes, bytes.len() as u64);
+        assert_eq!(report.count, 2);
+        if format == BatchFormat::Mitm {
+            let result = runtime
+                .read_flow_file(FlowFileFormat::Mitm, &mut bytes.as_slice())
+                .unwrap();
+            assert_eq!(result.imported, 2);
+        } else {
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(text.find("/b").unwrap() < text.find("/a").unwrap());
+        }
+    }
+}
+
+#[test]
+fn command_exports_agree_for_encoded_requests_and_never_replace_files_with_partial_commands() {
+    use mitmora_runtime::BatchFormat;
+    let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+    let mut flow = sample_http_flow("snapshot.test", "/text", 200, "");
+    let Flow::Http(http) = &mut flow else {
+        unreachable!()
+    };
+    http.request.headers.set("Content-Encoding", "gzip");
+    http.request.headers.set("Transfer-Encoding", "chunked");
+    http.request.body = Body::from(mitmora_proto::encoding::encode(b"@literal", "gzip").unwrap());
+    http.response.as_mut().unwrap().body = Body::Spilled {
+        path: "unavailable-response".into(),
+        size: 4,
+    };
+    let id = flow.id();
+    runtime.store().upsert(flow);
+    let command = runtime.export_flow(id, ExportFormat::Curl).unwrap();
+    assert!(command.ends_with("--data-raw @literal"), "{command}");
+    assert!(!command.to_lowercase().contains("encoding:"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("commands.txt");
+    runtime
+        .prepare_export(Some(&[id]))
+        .write(&path, BatchFormat::Curl)
+        .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.trim_end(), command);
+
+    for body in [
+        Body::Truncated {
+            prefix: Bytes::from_static(b"prefix"),
+            size: 100,
+        },
+        Body::from(&b"abc\0def"[..]),
+    ] {
+        let mut partial = sample_http_flow("snapshot.test", "/partial", 200, "");
+        let Flow::Http(h) = &mut partial else {
+            unreachable!()
+        };
+        h.request.body = body;
+        runtime.store().upsert(partial);
+        assert!(
+            runtime
+                .prepare_export(None)
+                .write(&path, BatchFormat::Curl)
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
 }

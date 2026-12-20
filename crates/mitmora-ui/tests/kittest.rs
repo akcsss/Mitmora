@@ -151,6 +151,8 @@ fn performance_scrolls_100k_flows() {
             intercepted: false,
             has_error: false,
             is_websocket: false,
+            websocket_active: false,
+            source: None,
             is_http: true,
             message_count: None,
             search_haystack: format!("bench.local/row/{i}"),
@@ -215,6 +217,7 @@ mod layout_geometry {
     mod flows_page;
     mod notices;
     mod plugin_pages;
+    mod profiles;
     mod system;
     mod workspace;
 
