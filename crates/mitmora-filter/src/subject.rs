@@ -19,11 +19,28 @@ pub trait ContentDecoder {
     /// over a size limit).
     fn decode<'a>(&self, content_encoding: &str, body: &'a [u8]) -> Option<Cow<'a, [u8]>>;
 
+    /// Decodes `body` using full HTTP `headers` (both `Content-Encoding` and optional
+    /// plugin `mitmora.bodyCodec` decoders).
+    ///
+    /// By default this forwards non-identity `Content-Encoding` values to [`Self::decode`].
+    fn decode_body<'a>(&self, headers: &Headers, body: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+        let coding = headers.get_str("content-encoding").map(str::trim)?;
+        if coding.is_empty() || coding.eq_ignore_ascii_case("identity") {
+            return None;
+        }
+        self.decode(coding, body)
+    }
+
     /// The bytes of a body kept outside memory ([`Body::Spilled`]), or `None` when they
     /// cannot be loaded. This crate does no IO; a decoder with access to the store loads
     /// them, so `~b` also searches spilled bodies.
     fn load(&self, _body: &Body) -> Option<Vec<u8>> {
         None
+    }
+
+    /// Evaluates a plugin-provided `mitmora.filterPredicate` (`~ext name` or `~ext name:arg`).
+    fn eval_extension(&self, _name: &str, _arg: Option<&str>, _flow: FlowRef<'_>) -> bool {
+        false
     }
 }
 
@@ -77,6 +94,10 @@ impl<'a> Subject<'a> {
 
     pub(crate) fn flow_kind(&self) -> FlowRef<'_> {
         self.flow
+    }
+
+    pub(crate) fn eval_extension(&self, name: &str, arg: Option<&str>) -> bool {
+        self.decoder.eval_extension(name, arg, self.flow)
     }
 
     pub(crate) fn error(&self) -> bool {
@@ -175,27 +196,15 @@ impl<'a> Subject<'a> {
             let Some(raw) = self.decoder.load(body) else {
                 return Cow::Borrowed(&[]);
             };
-            let coding = headers.get_str("content-encoding").map(str::trim);
-            return match coding {
-                Some(coding) if !coding.is_empty() && !coding.eq_ignore_ascii_case("identity") => {
-                    match self.decoder.decode(coding, &raw) {
-                        Some(decoded) => Cow::Owned(decoded.into_owned()),
-                        None => Cow::Owned(raw),
-                    }
-                }
-                _ => Cow::Owned(raw),
+            return match self.decoder.decode_body(headers, &raw) {
+                Some(decoded) => Cow::Owned(decoded.into_owned()),
+                None => Cow::Owned(raw),
             };
         }
         let raw = body.as_bytes();
-        let coding = headers.get_str("content-encoding").map(str::trim);
-        match coding {
-            None | Some("") => Cow::Borrowed(raw),
-            Some(coding) if coding.eq_ignore_ascii_case("identity") => Cow::Borrowed(raw),
-            Some(coding) => self
-                .decoder
-                .decode(coding, raw)
-                .unwrap_or(Cow::Borrowed(raw)),
-        }
+        self.decoder
+            .decode_body(headers, raw)
+            .unwrap_or(Cow::Borrowed(raw))
     }
 
     /// WebSocket or TCP messages: whether each came from the client, and its content.

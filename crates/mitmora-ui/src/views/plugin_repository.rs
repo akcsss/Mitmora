@@ -1,6 +1,8 @@
 //! The Repository tab of the Plugins page: plugins offered by the official and custom
-//! repositories with install/update buttons, and the list of repository sources
-//! (FR-PLUG-010, FR-PLUG-014).
+//! repositories with category filtering, metadata previews, install/update buttons, and the
+//! list of repository sources (FR-PLUG-010, FR-PLUG-014).
+
+use std::collections::BTreeMap;
 
 use egui::{Margin, RichText, TextEdit, Ui};
 use egui_phosphor::regular as icons;
@@ -8,6 +10,9 @@ use mitmora_runtime::CatalogPlugin;
 
 use crate::model::{AppViewModel, CatalogAction};
 use crate::theme::DesignTokens;
+use crate::views::plugin_list::{
+    localized_plugin_desc_by_id, localized_plugin_name_by_id, permission_lines,
+};
 use crate::views::widgets::{
     card_header, pill_badge, primary_button, row_divider, section_card, split_row, subtle_button,
     two_col_row,
@@ -26,6 +31,7 @@ pub(crate) fn show_repository_tab(ui: &mut Ui, vm: &mut AppViewModel, tokens: &D
 /// What the catalog card asked for this frame.
 enum CatalogClick {
     Refresh,
+    SelectCategory(Option<String>),
     Download {
         repository: String,
         id: mitmora_runtime::PluginId,
@@ -80,8 +86,57 @@ fn show_catalog_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) 
         if catalog.plugins.is_empty() && catalog.failures.is_empty() {
             ui.add_space(tokens.spacing_sm);
             ui.label(RichText::new(vm.i18n.t("plugin-catalog-empty")).color(tokens.text_muted));
+            return;
         }
-        for (index, entry) in catalog.plugins.iter().enumerate() {
+        let mut categories: BTreeMap<String, &str> = BTreeMap::new();
+        for entry in &catalog.plugins {
+            if let Some(cat) = entry
+                .plugin
+                .category
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+            {
+                categories.entry(cat.to_ascii_lowercase()).or_insert(cat);
+            }
+        }
+        if !categories.is_empty() {
+            ui.add_space(tokens.spacing_sm);
+            let active = vm.plugin_page.catalog_category.as_deref();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if subtle_button(
+                    ui,
+                    &vm.i18n.t("plugin-catalog-all"),
+                    active.is_none(),
+                    tokens,
+                )
+                .clicked()
+                {
+                    click = Some(CatalogClick::SelectCategory(None));
+                }
+                for category in categories.values() {
+                    let selected = active.is_some_and(|a| a.eq_ignore_ascii_case(category));
+                    if subtle_button(ui, category, selected, tokens).clicked() {
+                        click = Some(CatalogClick::SelectCategory(Some((*category).to_owned())));
+                    }
+                }
+            });
+        }
+        let active_cat = vm.plugin_page.catalog_category.as_deref();
+        let filtered: Vec<&CatalogPlugin> = catalog
+            .plugins
+            .iter()
+            .filter(|entry| match active_cat {
+                None => true,
+                Some(cat) => entry
+                    .plugin
+                    .category
+                    .as_deref()
+                    .is_some_and(|c| c.trim().eq_ignore_ascii_case(cat)),
+            })
+            .collect();
+        for (index, entry) in filtered.into_iter().enumerate() {
             if index > 0 {
                 row_divider(ui, tokens);
             } else {
@@ -97,6 +152,7 @@ fn show_catalog_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) 
     });
     match click {
         Some(CatalogClick::Refresh) => vm.refresh_plugin_catalog(),
+        Some(CatalogClick::SelectCategory(cat)) => vm.plugin_page.catalog_category = cat,
         Some(CatalogClick::Download { repository, id }) => {
             vm.download_catalog_plugin(&repository, &id);
         }
@@ -114,13 +170,20 @@ fn catalog_row(
 ) -> bool {
     let action = vm.catalog_action(entry);
     let plugin = &entry.plugin;
+    let display_name = localized_plugin_name_by_id(plugin.id.as_str(), &plugin.name, &vm.i18n);
+    let display_desc = localized_plugin_desc_by_id(
+        plugin.id.as_str(),
+        plugin.description.as_deref().unwrap_or_default(),
+        &vm.i18n,
+    );
     two_col_row(
         ui,
         ACTION_WIDTH,
         |ui| {
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(
-                    RichText::new(&plugin.name)
+                    RichText::new(&display_name)
                         .strong()
                         .color(tokens.text_primary),
                 );
@@ -128,20 +191,65 @@ fn catalog_row(
                     let badge = vm.i18n.t("plugin-repo-official");
                     pill_badge(ui, &badge, tokens.accent, tokens.soft_tint(tokens.accent));
                 }
+                if let Some(category) = plugin.category.as_deref().filter(|c| !c.trim().is_empty())
+                {
+                    pill_badge(
+                        ui,
+                        category.trim(),
+                        tokens.status_3xx,
+                        tokens.soft_tint(tokens.status_3xx),
+                    );
+                }
             });
-            let tag = format!("{} · v{}", plugin.id, plugin.version);
+            let meta = match plugin.author.as_deref().filter(|a| !a.trim().is_empty()) {
+                Some(author) => format!("{} · v{} · {author}", plugin.id, plugin.version),
+                None => format!("{} · v{}", plugin.id, plugin.version),
+            };
             ui.label(
-                RichText::new(tag)
+                RichText::new(meta)
                     .monospace()
                     .size(11.5)
                     .color(tokens.text_muted),
             );
-            if let Some(description) = plugin.description.as_deref().filter(|d| !d.is_empty()) {
+            if !display_desc.is_empty() {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(description)
+                        RichText::new(display_desc)
                             .size(12.5)
                             .color(tokens.text_primary),
+                    )
+                    .wrap(),
+                );
+            }
+            if !plugin.tags.is_empty() {
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for tag in plugin.tags.iter().take(5) {
+                        pill_badge(
+                            ui,
+                            tag,
+                            tokens.text_muted,
+                            tokens.soft_tint(tokens.text_muted),
+                        );
+                    }
+                });
+            }
+            if let Some(perms) = &plugin.permissions {
+                let summary: Vec<String> = permission_lines(perms, &vm.i18n)
+                    .into_iter()
+                    .map(|(_, line)| line)
+                    .collect();
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "{}: {}",
+                            vm.i18n.t("plugin-permissions"),
+                            summary.join(" · ")
+                        ))
+                        .size(11.5)
+                        .color(tokens.text_muted),
                     )
                     .wrap(),
                 );

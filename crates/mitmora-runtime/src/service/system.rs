@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use mitmora_platform::CertTrustStatus;
 use mitmora_plugin_api::{
-    ExtensionPointName, Permissions, PluginId, PluginKind, PluginUpdate, RawExtension,
+    ExtensionPointName, HostPattern, PermissionDelta, Permissions, PluginId, PluginKind,
+    PluginUpdate, RawExtension,
 };
 use mitmora_plugins::{
     BusEvent, InstallPreview, LoadedKeymap, LoadedLocale, LoadedTheme, PluginLogEntry, PluginStatus,
@@ -210,6 +211,20 @@ pub trait PluginService: Send + Sync {
 
     /// Inspects a `.mitmora-plugin` archive before installation (permissions, filters, deps).
     fn inspect_plugin_archive(&self, path: &Path) -> Result<InstallPreview, ServiceError>;
+
+    /// Privilege increases introduced by `preview` relative to an already-installed version of
+    /// the same plugin (empty for fresh installs or non-escalating upgrades).
+    fn permission_deltas_for_install(&self, preview: &InstallPreview) -> Vec<PermissionDelta>;
+
+    /// User-granted extra outbound fetch hosts for a plugin declaring `fetchUserHosts: true`.
+    fn plugin_fetch_hosts(&self, id: &PluginId) -> Vec<HostPattern>;
+
+    /// Replaces user-granted extra outbound fetch hosts for `id` (desktop-only; never exposed to MCP).
+    fn set_plugin_fetch_hosts(
+        &self,
+        id: &PluginId,
+        hosts: Vec<HostPattern>,
+    ) -> Result<(), ServiceError>;
 
     /// Installs a `.mitmora-plugin` archive and reloads plugins live.
     fn install_plugin_archive(&self, path: &Path) -> Result<PluginSummary, ServiceError>;

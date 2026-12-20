@@ -141,6 +141,22 @@ fn toolbar(ui: &mut Ui, vm: &mut AppViewModel, response: bool) {
                     ui.close();
                 }
             }
+            if !vm.plugin_contributions.code_generators.is_empty() {
+                ui.separator();
+                let generators: Vec<(usize, String)> = vm
+                    .plugin_contributions
+                    .code_generators
+                    .iter()
+                    .enumerate()
+                    .map(|(i, g)| (i, g.name.clone()))
+                    .collect();
+                for (idx, name) in generators {
+                    if ui.button(name).clicked() {
+                        vm.copy_draft_with_plugin_generator(idx);
+                        ui.close();
+                    }
+                }
+            }
             ui.separator();
             if ui.button(vm.i18n.t("edit-save-message")).clicked() {
                 vm.save_draft_message(response);

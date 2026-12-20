@@ -108,6 +108,12 @@ impl Filter {
         })
     }
 
+    /// Whether this expression references any plugin filter predicate (`~ext`).
+    pub fn uses_extension_predicates(&self) -> bool {
+        self.root
+            .any(|predicate| matches!(predicate, predicate::Predicate::Extension { .. }))
+    }
+
     /// Whether this expression needs fields unavailable at request header time.
     pub fn needs_late_fields(&self) -> bool {
         use predicate::{Part, Predicate::*};
@@ -125,6 +131,7 @@ impl Filter {
                     | Marked
                     | Marker(_)
                     | Comment(_)
+                    | Extension { .. }
                     | Never
             )
         })

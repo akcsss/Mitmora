@@ -257,12 +257,53 @@ pub(crate) fn show_status_bar(ui: &mut Ui, vm: &mut AppViewModel, tokens: &Desig
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if update_notice(ui, vm, tokens) {
+                status_separator(ui, tokens);
+            }
             if vm.mcp_available && mcp_status_link(ui, vm, tokens).clicked() {
                 vm.open_mcp_settings();
             }
             crate::views::plugin_jobs::status(ui, vm);
         });
     });
+}
+
+/// Quiet "new version" notice at the right end of the status bar: the text opens Settings →
+/// About, the close button hides it until a newer version is released. Returns whether it shows.
+fn update_notice(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) -> bool {
+    let Some(version) = vm.about.update_notice() else {
+        return false;
+    };
+    let text = format!(
+        "{} {}",
+        icons::ARROW_CIRCLE_UP,
+        vm.i18n
+            .t_text("status-update-available", &[("version", version)])
+    );
+    let close_label = vm.i18n.t("status-update-dismiss");
+    let open_label = vm.i18n.t("status-update-open");
+    // The parent layout is right-to-left, so the close button comes first to sit on the right.
+    let close = ui
+        .add(
+            egui::Button::new(RichText::new(icons::X).size(11.0).color(tokens.text_muted))
+                .frame(false),
+        )
+        .on_hover_text(&close_label);
+    close.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &close_label));
+    let open = ui
+        .add(
+            egui::Label::new(RichText::new(&text).color(tokens.accent).size(11.5))
+                .sense(Sense::click()),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(&open_label);
+    open.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &text));
+    if close.clicked() {
+        vm.about.dismiss_update_notice();
+    } else if open.clicked() {
+        vm.open_about_settings();
+    }
+    true
 }
 
 /// Clickable MCP status indicator (dot + text) that opens Settings → MCP server.

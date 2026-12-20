@@ -1,7 +1,7 @@
 //! The About page in every update-check state, and the official plugin repository row.
 
 use egui_kittest::Harness;
-use mitmora_runtime::{ApplicationUpdate, PROJECT_URL, PluginService};
+use mitmora_runtime::{ApplicationUpdate, PROJECT_URL, PluginService, SystemService as _};
 use mitmora_ui::{
     APP_VERSION, DesktopHost, HostCommand, Locale, SettingsCategory, UpdateOutcome, UpdateStaged,
     UpdateState,
@@ -239,4 +239,56 @@ fn the_official_repository_leads_the_list_and_cannot_be_removed_or_added_twice()
     assert!(find_all(&items, &remove).is_empty());
     // The official source is always there; the hint is about the user's own sources.
     assert!(find(&items, &empty).rect.top() >= url.bottom());
+}
+
+#[test]
+fn status_bar_announces_a_new_version_until_that_version_is_dismissed() {
+    let mut app = MitmoraApp::new(build_runtime(), Arc::new(NoopMcpController));
+    app.vm.i18n.set_locale(Locale::En);
+    // Display fixture only: setting the state never starts the network worker.
+    app.vm.about.state = available();
+    let notice = app
+        .vm
+        .i18n
+        .t_text("status-update-available", &[("version", "9.9.0")]);
+    let dismiss = app.vm.i18n.t("status-update-dismiss");
+    let size = egui::vec2(960.0, 640.0);
+    let mut harness = Harness::builder()
+        .with_size(size)
+        .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+    harness.run_steps(2);
+
+    let label = harness.get_by_label_contains(&notice);
+    let rect = label.rect();
+    assert!(
+        rect.bottom() <= size.y && rect.top() >= size.y - 26.0,
+        "{rect:?}"
+    );
+    assert!(rect.right() <= size.x);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, &dismiss)
+        .click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains(&notice).is_none());
+
+    let saved = harness.state().vm.runtime().ui_preferences();
+    assert_eq!(saved["dismissedUpdate"], "9.9.0");
+    assert_eq!(saved["checkUpdatesOnStart"], true);
+}
+
+#[test]
+fn about_page_offers_the_start_up_check_switch_and_saves_it() {
+    let app = about_app(UpdateState::Idle, Locale::En);
+    let switch = app.vm.i18n.t("update-auto-check");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(960.0, 640.0))
+        .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::CheckBox, &switch)
+        .click();
+    harness.run_steps(2);
+    assert!(!harness.state().vm.about.check_on_start);
+    let saved = harness.state().vm.runtime().ui_preferences();
+    assert_eq!(saved["checkUpdatesOnStart"], false);
 }

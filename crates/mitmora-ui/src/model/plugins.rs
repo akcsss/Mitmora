@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mitmora_runtime::{
-    InstallPreview, PluginCatalog, PluginId, PluginLogEntry, PluginService, PluginSummary, Runtime,
-    ServiceError,
+    HostPattern, InstallPreview, PermissionDelta, PluginCatalog, PluginId, PluginLogEntry,
+    PluginService, PluginSummary, Runtime, ServiceError,
 };
 use tokio::sync::oneshot;
 
@@ -83,7 +83,7 @@ pub enum PluginTask {
 /// Result of a [`PluginTask`].
 #[derive(Debug)]
 enum TaskOutcome {
-    Preview(Result<(PathBuf, Box<InstallPreview>), ServiceError>),
+    Preview(Result<(PathBuf, Box<InstallPreview>, Vec<PermissionDelta>), ServiceError>),
     /// Name of the installed plugin.
     Installed(Result<String, ServiceError>),
     DevAdded(Result<(), ServiceError>),
@@ -131,9 +131,10 @@ impl PluginTask {
 fn preview(
     runtime: &Runtime,
     path: PathBuf,
-) -> Result<(PathBuf, Box<InstallPreview>), ServiceError> {
+) -> Result<(PathBuf, Box<InstallPreview>, Vec<PermissionDelta>), ServiceError> {
     let preview = runtime.inspect_plugin_archive(&path)?;
-    Ok((path, Box::new(preview)))
+    let deltas = runtime.permission_deltas_for_install(&preview);
+    Ok((path, Box::new(preview), deltas))
 }
 
 /// Feedback shown at the top of the plugin cards after an operation.
@@ -154,6 +155,8 @@ pub struct PendingInstall {
     pub path: PathBuf,
     /// Descriptor, permissions, match filters and dependencies.
     pub preview: InstallPreview,
+    /// Privilege increases over an already-installed version (empty on fresh install).
+    pub permission_deltas: Vec<PermissionDelta>,
 }
 
 /// Tabs of the Plugins page.
@@ -173,12 +176,20 @@ pub struct PluginPage {
     pub tab: PluginTab,
     /// Plugins offered by the repositories; `None` until the user opens the repository tab.
     pub catalog: Option<PluginCatalog>,
+    /// Optional active category filter on the Repository tab (`None` shows all categories).
+    pub catalog_category: Option<String>,
     /// Permission preview awaiting confirmation (FR-PLUG-010).
     pub pending_install: Option<PendingInstall>,
     /// Plugins whose detail section is expanded.
     pub expanded: HashSet<PluginId>,
     /// Latest log entries of expanded plugins.
     pub logs: HashMap<PluginId, Vec<PluginLogEntry>>,
+    /// Cached user-authorized outbound fetch hosts for expanded plugins.
+    pub fetch_hosts: HashMap<PluginId, Vec<HostPattern>>,
+    /// Per-plugin input text for adding a user-authorized fetch host.
+    pub fetch_host_inputs: HashMap<PluginId, String>,
+    /// Per-plugin validation error key when adding a user-authorized fetch host.
+    pub fetch_host_errors: HashMap<PluginId, &'static str>,
     /// Plugin waiting for a second click to confirm uninstalling.
     pub confirm_uninstall: Option<PluginId>,
     /// Custom repository index URLs (FR-PLUG-014).
@@ -301,10 +312,11 @@ impl AppViewModel {
 
     fn apply_task_outcome(&mut self, outcome: TaskOutcome) {
         match outcome {
-            TaskOutcome::Preview(Ok((path, preview))) => {
+            TaskOutcome::Preview(Ok((path, preview, permission_deltas))) => {
                 self.plugin_page.pending_install = Some(PendingInstall {
                     path,
                     preview: *preview,
+                    permission_deltas,
                 });
             }
             TaskOutcome::Installed(Ok(name)) => {
@@ -353,12 +365,30 @@ impl AppViewModel {
         let known: HashSet<PluginId> = self.plugins.iter().map(|p| p.id.clone()).collect();
         self.plugin_page.expanded.retain(|id| known.contains(id));
         self.plugin_page.logs.retain(|id, _| known.contains(id));
+        self.plugin_page
+            .fetch_hosts
+            .retain(|id, _| known.contains(id));
+        self.plugin_page
+            .fetch_host_inputs
+            .retain(|id, _| known.contains(id));
+        self.plugin_page
+            .fetch_host_errors
+            .retain(|id, _| known.contains(id));
         self.reload_plugin_resources();
         self.extensions =
             crate::extensions::UiExtensionRegistry::from_plugins(self.runtime().as_ref());
         self.refresh_plugin_contributions();
         self.refresh_mcp_availability();
         self.refresh_plugin_logs();
+        self.refresh_plugin_fetch_hosts();
+    }
+
+    fn refresh_plugin_fetch_hosts(&mut self) {
+        let expanded: Vec<PluginId> = self.plugin_page.expanded.iter().cloned().collect();
+        for id in expanded {
+            let hosts = self.runtime().plugin_fetch_hosts(&id);
+            self.plugin_page.fetch_hosts.insert(id, hosts);
+        }
     }
 
     fn refresh_plugin_logs(&mut self) -> bool {
@@ -411,8 +441,69 @@ impl AppViewModel {
         if !self.plugin_page.expanded.remove(id) {
             self.plugin_page.expanded.insert(id.clone());
             self.refresh_plugin_logs();
+            self.refresh_plugin_fetch_hosts();
         } else {
             self.plugin_page.logs.remove(id);
+            self.plugin_page.fetch_hosts.remove(id);
+        }
+    }
+
+    /// Adds the host pattern typed for `id` to its user-authorized outbound fetch whitelist.
+    pub fn add_plugin_fetch_host(&mut self, id: &PluginId) {
+        let raw = self
+            .plugin_page
+            .fetch_host_inputs
+            .get(id)
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default();
+        if raw.is_empty() {
+            return;
+        }
+        let pattern: HostPattern = match raw.parse() {
+            Ok(p) => p,
+            Err(_) => {
+                self.plugin_page
+                    .fetch_host_errors
+                    .insert(id.clone(), "plugin-fetch-host-invalid");
+                return;
+            }
+        };
+        let mut hosts = self.runtime().plugin_fetch_hosts(id);
+        if hosts.contains(&pattern) {
+            self.plugin_page
+                .fetch_host_errors
+                .insert(id.clone(), "plugin-fetch-host-duplicate");
+            return;
+        }
+        hosts.push(pattern);
+        match self.runtime().set_plugin_fetch_hosts(id, hosts) {
+            Ok(()) => {
+                self.plugin_page.fetch_host_inputs.remove(id);
+                self.plugin_page.fetch_host_errors.remove(id);
+                self.refresh_plugin_fetch_hosts();
+                self.refresh_plugin_logs();
+            }
+            Err(err) => {
+                self.set_plugin_notice("plugin-error", Some(err.message), true);
+            }
+        }
+    }
+
+    /// Removes the user-authorized outbound fetch host at `index` for `id`.
+    pub fn remove_plugin_fetch_host(&mut self, id: &PluginId, index: usize) {
+        let mut hosts = self.runtime().plugin_fetch_hosts(id);
+        if index >= hosts.len() {
+            return;
+        }
+        hosts.remove(index);
+        match self.runtime().set_plugin_fetch_hosts(id, hosts) {
+            Ok(()) => {
+                self.refresh_plugin_fetch_hosts();
+                self.refresh_plugin_logs();
+            }
+            Err(err) => {
+                self.set_plugin_notice("plugin-error", Some(err.message), true);
+            }
         }
     }
 

@@ -20,6 +20,9 @@ pub struct Permissions {
     /// Hosts the plugin may send HTTP requests to.
     #[serde(default)]
     pub fetch: Vec<HostPattern>,
+    /// Whether the user may grant additional outbound hosts in Mitmora settings.
+    #[serde(default)]
+    pub fetch_user_hosts: bool,
     /// Writing to the clipboard.
     #[serde(default)]
     pub clipboard: bool,
@@ -38,6 +41,65 @@ impl Permissions {
     pub fn may_fetch(&self, host: &str) -> bool {
         self.fetch.iter().any(|pattern| pattern.matches(host))
     }
+
+    /// Returns every permission that `self` asks for beyond `previous`.
+    ///
+    /// Used when upgrading an installed plugin so the user can review privilege escalation
+    /// explicitly before accepting the update.
+    pub fn added_over(&self, previous: &Self) -> Vec<PermissionDelta> {
+        let mut deltas = Vec::new();
+        if self.flows > previous.flows {
+            deltas.push(PermissionDelta::Flows {
+                from: previous.flows,
+                to: self.flows,
+            });
+        }
+        if self.storage && !previous.storage {
+            deltas.push(PermissionDelta::Storage);
+        }
+        let mut added_hosts: Vec<&HostPattern> = Vec::new();
+        for host in &self.fetch {
+            if !previous.fetch.iter().any(|old| old.covers(host))
+                && !added_hosts.iter().any(|seen| seen.covers(host))
+            {
+                added_hosts.push(host);
+                deltas.push(PermissionDelta::FetchHost(host.clone()));
+            }
+        }
+        if self.fetch_user_hosts && !previous.fetch_user_hosts {
+            deltas.push(PermissionDelta::FetchUserHosts);
+        }
+        if self.clipboard && !previous.clipboard {
+            deltas.push(PermissionDelta::Clipboard);
+        }
+        if self.notifications && !previous.notifications {
+            deltas.push(PermissionDelta::Notifications);
+        }
+        deltas
+    }
+}
+
+/// One permission increase between an installed plugin version and an incoming upgrade.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PermissionDelta {
+    /// Flow access expanded to a higher level.
+    Flows {
+        /// Previous access level.
+        from: FlowAccess,
+        /// Newly requested access level.
+        to: FlowAccess,
+    },
+    /// Private key-value storage was added.
+    Storage,
+    /// A new outbound fetch host pattern was added.
+    FetchHost(HostPattern),
+    /// Dynamic user-configured outbound hosts were requested.
+    FetchUserHosts,
+    /// Clipboard write access was added.
+    Clipboard,
+    /// Desktop notification access was added.
+    Notifications,
 }
 
 /// How much of a flow a plugin may see and change.
@@ -49,7 +111,9 @@ pub enum FlowAccess {
     None,
     /// Read flows.
     Read,
-    /// Read and modify flows, answer requests, kill connections.
+    /// Read flows and write metadata (`mark` and `comment`) without altering traffic.
+    Annotate,
+    /// Read and modify flows, answer requests, kill connections, replay traffic.
     Write,
 }
 
@@ -80,6 +144,14 @@ impl HostPattern {
             }
             _ => false,
         }
+    }
+
+    /// Whether every host matched by `other` is already matched by `self`.
+    pub fn covers(&self, other: &Self) -> bool {
+        if !self.wildcard {
+            return !other.wildcard && self.host == other.host;
+        }
+        (other.wildcard && self.host == other.host) || self.matches(&other.host)
     }
 }
 
@@ -189,5 +261,59 @@ mod tests {
         assert_eq!(some.flows, FlowAccess::Write);
         assert!(some.may_fetch("api.mitmora.com"));
         assert!(serde_json::from_str::<Permissions>(r#"{"files": true}"#).is_err());
+    }
+
+    #[test]
+    fn flow_access_is_monotonically_ordered() {
+        assert!(FlowAccess::None < FlowAccess::Read);
+        assert!(FlowAccess::Read < FlowAccess::Annotate);
+        assert!(FlowAccess::Annotate < FlowAccess::Write);
+        let parsed: Permissions =
+            serde_json::from_str(r#"{"flows": "annotate", "fetchUserHosts": true}"#).unwrap();
+        assert_eq!(parsed.flows, FlowAccess::Annotate);
+        assert!(parsed.fetch_user_hosts);
+    }
+
+    #[test]
+    fn added_over_detects_only_privilege_increases() {
+        let old = Permissions {
+            flows: FlowAccess::Read,
+            storage: false,
+            fetch: vec![pattern("*.mitmora.com")],
+            fetch_user_hosts: false,
+            clipboard: true,
+            notifications: false,
+        };
+        let narrowed = Permissions {
+            flows: FlowAccess::Read,
+            storage: false,
+            fetch: vec![pattern("api.mitmora.com"), pattern("*.dev.mitmora.com")],
+            fetch_user_hosts: false,
+            clipboard: false,
+            notifications: false,
+        };
+        assert!(narrowed.added_over(&old).is_empty());
+
+        let expanded = Permissions {
+            flows: FlowAccess::Annotate,
+            storage: true,
+            fetch: vec![pattern("api.mitmora.com"), pattern("hooks.example.com")],
+            fetch_user_hosts: true,
+            clipboard: true,
+            notifications: true,
+        };
+        assert_eq!(
+            expanded.added_over(&old),
+            vec![
+                PermissionDelta::Flows {
+                    from: FlowAccess::Read,
+                    to: FlowAccess::Annotate,
+                },
+                PermissionDelta::Storage,
+                PermissionDelta::FetchHost(pattern("hooks.example.com")),
+                PermissionDelta::FetchUserHosts,
+                PermissionDelta::Notifications,
+            ]
+        );
     }
 }

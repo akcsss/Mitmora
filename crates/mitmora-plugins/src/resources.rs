@@ -3,7 +3,8 @@
 //! Every file path is validated as a [`ResourcePath`] first and then checked after canonicalization
 //! so symlinks inside a plugin directory can never escape the plugin root.
 
-use std::fs;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use mitmora_plugin_api::{
@@ -14,6 +15,8 @@ use mitmora_plugin_api::{
 const MAX_LOCALE_BYTES: usize = 2 << 20;
 /// Maximum size of a theme or keymap `.json` file (512 KiB).
 const MAX_JSON_BYTES: usize = 512 << 10;
+/// Maximum size of a read-only plugin asset loaded through `mitmora.assets` (2 MiB).
+pub const MAX_ASSET_BYTES: usize = 2 << 20;
 
 /// A loaded Fluent language pack from a plugin (`mitmora.locale`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,24 +75,40 @@ pub fn resolve_plugin_path(root: &Path, rel: &ResourcePath) -> Result<PathBuf, S
     Ok(canonical_target)
 }
 
+/// Reads raw bytes from a file inside `root`, enforcing containment and a byte limit.
+pub fn read_plugin_bytes(
+    root: &Path,
+    rel: &ResourcePath,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let path = resolve_plugin_path(root, rel)?;
+    let file = File::open(&path).map_err(|e| format!("cannot open resource `{rel}`: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot stat `{rel}`: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("resource `{rel}` is not a regular file"));
+    }
+    let mut out = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| format!("cannot read resource `{rel}`: {e}"))?;
+    if out.len() > max_bytes {
+        return Err(format!(
+            "resource `{rel}` exceeds limit of {max_bytes} bytes"
+        ));
+    }
+    Ok(out)
+}
+
 /// Reads a UTF-8 file inside `root`, enforcing containment and a byte limit.
 pub fn read_plugin_text(
     root: &Path,
     rel: &ResourcePath,
     max_bytes: usize,
 ) -> Result<String, String> {
-    let path = resolve_plugin_path(root, rel)?;
-    let meta = fs::metadata(&path).map_err(|e| format!("cannot stat `{rel}`: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("resource `{rel}` is not a regular file"));
-    }
-    if meta.len() > max_bytes as u64 {
-        return Err(format!(
-            "resource `{rel}` is {} bytes, exceeding limit of {max_bytes} bytes",
-            meta.len()
-        ));
-    }
-    fs::read_to_string(&path).map_err(|e| format!("cannot read UTF-8 resource `{rel}`: {e}"))
+    let bytes = read_plugin_bytes(root, rel, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| format!("cannot read UTF-8 resource `{rel}`: {e}"))
 }
 
 /// Loads and validates `mitmora.locale`, `mitmora.theme` and `mitmora.keymap` resources for an
@@ -182,6 +201,8 @@ fn validate_theme_json(json: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use mitmora_plugin_api::Origin;
 

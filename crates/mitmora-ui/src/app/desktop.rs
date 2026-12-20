@@ -62,6 +62,12 @@ pub trait DesktopHost: Send + Sync {
         false
     }
 
+    /// Whether to check for a newer release shortly after start-up (the real desktop app only;
+    /// tests and embedders never contact GitHub on their own).
+    fn checks_updates_on_start(&self) -> bool {
+        false
+    }
+
     /// Downloads and stages an update on a background worker.
     fn stage_application_update(&self, _version: String, done: UpdateStaged) {
         done(Err("update-error-download"));

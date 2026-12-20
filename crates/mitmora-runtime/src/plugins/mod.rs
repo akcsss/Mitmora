@@ -7,7 +7,7 @@ pub(crate) mod flow_source;
 pub(crate) mod official;
 pub(crate) mod session;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -16,14 +16,14 @@ use mitmora_addons::rules::{Replacement, Rule, RuleKind};
 use mitmora_addons::{Intercept, Onboarding, RuleOptions, Rules};
 use mitmora_model::{HttpFlow, TcpFlow};
 use mitmora_plugin_api::{
-    API_VERSION, ExtensionPointName, HookName, PluginId, PluginUpdate, RawExtension,
-    RepositoryIndex, RuleAction,
+    API_VERSION, ExtensionPointName, HookName, HostPattern, PermissionDelta, PluginId,
+    PluginUpdate, RawExtension, RepositoryIndex, RuleAction,
 };
 use mitmora_plugins::{
     AddonHandler, BuiltinPlugin, BusEvent, FlowHookAddon, FlowHookHandler, InstallPreview,
     InstallTrust, LoadedKeymap, LoadedLocale, LoadedRule, LoadedTheme, MessageBus, PluginHost,
-    PluginLogEntry, PluginStatus, ScriptHostCallbacks, ScriptLimits, inspect_archive,
-    install_from_archive, install_from_dir, resolve_plugin_path, uninstall_plugin,
+    PluginLogEntry, PluginLogLevel, PluginStatus, ScriptHostCallbacks, ScriptLimits,
+    inspect_archive, install_from_archive, install_from_dir, resolve_plugin_path, uninstall_plugin,
 };
 use mitmora_proxy::ClientHelloData;
 
@@ -183,6 +183,8 @@ pub(crate) struct PluginManager {
     fetcher: Arc<RuntimePluginFetcher>,
     /// Host services handed to every script runtime.
     callbacks: ScriptHostCallbacks,
+    /// Shared user-granted outbound fetch hosts per plugin (live-updated without plugin restart).
+    fetch_hosts: Arc<RwLock<BTreeMap<PluginId, Vec<HostPattern>>>>,
     state: Mutex<MutableState>,
     host: RwLock<Arc<PluginHost>>,
     /// Held while plugins change on disk and while the host is rebuilt, so two reloads (or an
@@ -209,6 +211,15 @@ impl PluginManager {
         bundled.extend(cfg.bundled_extras);
 
         let fetcher = Arc::new(RuntimePluginFetcher::new());
+        let fetch_hosts = Arc::new(RwLock::new(cfg.saved.fetch_hosts));
+        let user_fetch_map = Arc::clone(&fetch_hosts);
+        let user_fetch_allowed = Arc::new(move |plugin_id: &PluginId, host: &str| {
+            user_fetch_map
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(plugin_id)
+                .is_some_and(|patterns| patterns.iter().any(|p| p.matches(host)))
+        });
         let state = MutableState {
             disabled: cfg.saved.disabled,
             quarantined: BTreeSet::new(),
@@ -221,6 +232,7 @@ impl PluginManager {
             bus: Some(cfg.bus.clone()),
             clipboard: None,
             fetcher: Some(Arc::clone(&fetcher) as Arc<dyn mitmora_plugins::PluginFetcher>),
+            user_fetch_allowed: Some(user_fetch_allowed),
             flows: Some(cfg.flows),
         };
         let host = build_host(
@@ -230,6 +242,7 @@ impl PluginManager {
             &state,
             cfg.script_limits,
             &callbacks,
+            HashMap::new(),
         );
         apply_rules(&cfg.rule_options, &host, &rules_hook);
         let live_addon = host.flow_hooks();
@@ -246,6 +259,7 @@ impl PluginManager {
             bus: cfg.bus,
             fetcher,
             callbacks,
+            fetch_hosts,
             state: Mutex::new(state),
             host: RwLock::new(Arc::new(host)),
             changes: Mutex::new(()),
@@ -294,9 +308,24 @@ impl PluginManager {
             .rule_options
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let active_rules = rules.definitions().iter().filter(|d| d.enabled).count();
+        let group_count = candidate.groups.len();
         self.rules_hook.set(rules);
         *guard = candidate;
+        drop(guard);
+        self.push_log_str(
+            RULES_PLUGIN_ID,
+            PluginLogLevel::Info,
+            format!("Rules updated ({group_count} groups, {active_rules} active rules)"),
+        );
         Ok(())
+    }
+
+    /// Appends a runtime log line to a plugin identified by its string id.
+    pub(crate) fn push_log_str(&self, id: &str, level: PluginLogLevel, message: impl Into<String>) {
+        if let Ok(plugin_id) = id.parse::<PluginId>() {
+            self.host().push_log(&plugin_id, level, message);
+        }
     }
 
     /// Rebuilds the plugin host from disk and swaps flow hooks & rules atomically.
@@ -336,6 +365,7 @@ impl PluginManager {
                 repositories: guard.repositories.clone(),
             }
         };
+        let preserved_logs = previous.log_buffers();
         let next = build_host(
             &self.bundled,
             self.plugins_dir.as_deref(),
@@ -343,6 +373,7 @@ impl PluginManager {
             &state_snapshot,
             self.script_limits,
             &self.callbacks,
+            preserved_logs,
         );
         let current_rules = self.rule_options();
         apply_rules(&current_rules, &next, &self.rules_hook);
@@ -459,6 +490,76 @@ impl PluginManager {
         self.host().clear_plugin_logs(id);
     }
 
+    /// Returns user-granted outbound fetch hosts for `id`.
+    pub(crate) fn fetch_hosts(&self, id: &PluginId) -> Vec<HostPattern> {
+        self.fetch_hosts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Replaces user-granted outbound fetch hosts for `id` (takes effect immediately).
+    pub(crate) fn set_fetch_hosts(
+        &self,
+        id: &PluginId,
+        hosts: Vec<HostPattern>,
+    ) -> Result<(), ServiceError> {
+        let host = self.host();
+        let Some(plugin) = host.plugin(id) else {
+            return Err(ServiceError::new(
+                "plugin_not_found",
+                format!("plugin `{id}` is not installed"),
+            ));
+        };
+        if !plugin.descriptor().permissions().fetch_user_hosts && !hosts.is_empty() {
+            return Err(ServiceError::new(
+                "fetch_user_hosts_not_declared",
+                format!("plugin `{id}` does not declare `fetchUserHosts` permission"),
+            ));
+        }
+        let mut unique = Vec::new();
+        for pattern in hosts {
+            if !unique.contains(&pattern) {
+                unique.push(pattern);
+            }
+        }
+        {
+            let mut guard = self
+                .fetch_hosts
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if unique.is_empty() {
+                guard.remove(id);
+            } else {
+                guard.insert(id.clone(), unique.clone());
+            }
+        }
+        let summary = if unique.is_empty() {
+            "Cleared user-authorized fetch hosts".to_owned()
+        } else {
+            let list: Vec<String> = unique.iter().map(ToString::to_string).collect();
+            format!("Authorized outbound hosts: {}", list.join(", "))
+        };
+        host.push_log(id, PluginLogLevel::Info, summary);
+        self.bus.publish(BusEvent::PluginChanged { id: id.clone() });
+        Ok(())
+    }
+
+    /// Returns any privilege escalations introduced by `preview` relative to the currently
+    /// installed plugin of the same id (empty for fresh installs or non-escalating updates).
+    pub(crate) fn permission_deltas_for(&self, preview: &InstallPreview) -> Vec<PermissionDelta> {
+        let host = self.host();
+        let Some(existing) = host.plugin(preview.descriptor.id()) else {
+            return Vec::new();
+        };
+        preview
+            .descriptor
+            .permissions()
+            .added_over(existing.descriptor().permissions())
+    }
+
     pub(crate) fn set_enabled(&self, id: &PluginId, enabled: bool) -> Result<(), ServiceError> {
         let changes = self.lock_changes();
         if self.host().plugin(id).is_none() {
@@ -570,6 +671,10 @@ impl PluginManager {
             guard.disabled.remove(id);
             guard.order.retain(|x| x != id);
         }
+        self.fetch_hosts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
         self.reload_locked(&changes, |_| false);
         drop(changes);
         self.bus.publish(BusEvent::PluginChanged { id: id.clone() });
@@ -639,10 +744,16 @@ impl PluginManager {
     /// The user's plugin choices, for `settings.json`.
     pub(crate) fn settings(&self) -> PluginSettings {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let fetch_hosts = self
+            .fetch_hosts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         PluginSettings {
             disabled: state.disabled.clone(),
             order: state.order.clone(),
             repositories: state.repositories.clone(),
+            fetch_hosts,
         }
     }
 
@@ -680,10 +791,12 @@ fn build_host(
     state: &MutableState,
     script_limits: ScriptLimits,
     callbacks: &ScriptHostCallbacks,
+    preserved_logs: HashMap<PluginId, Arc<mitmora_plugins::PluginLogBuffer>>,
 ) -> PluginHost {
     let mut builder = PluginHost::builder()
         .script_limits(script_limits)
-        .callbacks(callbacks.clone());
+        .callbacks(callbacks.clone())
+        .preserve_logs(preserved_logs);
     for plugin in bundled {
         builder = builder.bundled(Arc::clone(plugin));
     }

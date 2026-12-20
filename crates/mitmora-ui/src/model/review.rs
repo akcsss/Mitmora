@@ -2,11 +2,18 @@
 
 use mitmora_runtime::{BatchFormat, FlowBatch, FlowService, HarSummary};
 
-use super::AppViewModel;
+use super::{AppViewModel, PluginExporter};
+
+/// Export format selected in the review modal: built-in or contributed by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExportTarget {
+    Builtin(BatchFormat),
+    Plugin(PluginExporter),
+}
 
 pub(crate) enum FlowReview {
     Clear,
-    Export(FlowBatch, BatchFormat),
+    Export(FlowBatch, ExportTarget),
 }
 
 /// Information to display before an operation can proceed.
@@ -61,7 +68,12 @@ impl AppViewModel {
                 self.runtime().clear();
                 self.forget_rows();
             }
-            Some(FlowReview::Export(export, format)) => self.save_export(export, format),
+            Some(FlowReview::Export(export, ExportTarget::Builtin(format))) => {
+                self.save_export(export, format);
+            }
+            Some(FlowReview::Export(export, ExportTarget::Plugin(exporter))) => {
+                self.save_plugin_export(export, exporter);
+            }
             None => {}
         }
     }

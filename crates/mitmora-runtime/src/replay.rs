@@ -72,6 +72,14 @@ impl Replayer {
         self.start(id, None)
     }
 
+    /// Replays a cloned snapshot under a brand-new [`FlowId`], leaving the original flow untouched.
+    pub(crate) fn replay_copy(
+        &self,
+        source: Arc<Flow>,
+    ) -> Result<impl Future<Output = HttpFlow> + Send + 'static + use<>, ReplayError> {
+        self.start(FlowId::new(), Some(source))
+    }
+
     /// A batch supplies a frozen snapshot and fresh id, otherwise claim the live store entry.
     fn start(
         &self,

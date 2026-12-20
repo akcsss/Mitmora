@@ -169,6 +169,10 @@ pub struct AppViewModel {
     pub plugin_theme: Option<String>,
     /// Themes contributed by resource plugins (FR-PLUG-011).
     pub plugin_themes: Vec<PluginTheme>,
+    /// Selected plugin keymap key ([`PluginKeymap::key`]), overriding built-in shortcuts.
+    pub plugin_keymap: Option<String>,
+    /// Keymaps contributed by resource plugins (`mitmora.keymap`).
+    pub plugin_keymaps: Vec<super::PluginKeymap>,
     /// Plugins page state.
     pub plugin_page: PluginPage,
     /// Preferences as last saved, to write only changes.
@@ -356,6 +360,8 @@ impl AppViewModel {
             theme_pref: ThemePreference::System,
             plugin_theme: None,
             plugin_themes: Vec::new(),
+            plugin_keymap: None,
+            plugin_keymaps: Vec::new(),
             plugin_page: PluginPage::with_repositories(repositories),
             about: super::about::AboutPage::default(),
             saved_preferences: super::preferences::UiPreferences::default(),
@@ -580,22 +586,25 @@ impl AppViewModel {
         }
 
         if needs_reload {
+            self.search_cache.invalidate_ext();
             if self.capture_paused {
                 self.reload_listed_flows();
             } else {
                 self.reload_all_flows();
             }
         } else if needs_refilter {
+            self.search_cache.invalidate_ext();
             self.rebuild_visible();
         }
         if plugins_changed {
+            self.search_cache.invalidate_ext();
             self.refresh_plugins();
         }
         if selected_changed {
             self.plugin_tasks.live_tab_dirty = true;
             self.refresh_selected_detail();
         }
-        changed | self.poll_plugin_tasks()
+        changed | self.poll_plugin_tasks() | self.poll_filter_tasks()
     }
 
     /// Replaces the local row table from the store's full snapshot list.
@@ -604,6 +613,7 @@ impl AppViewModel {
         self.rows.clear();
         self.row_index_by_id.clear();
         self.search_cache.rows.clear();
+        self.search_cache.invalidate_ext();
         self.hosts.reset();
         self.next_seq = 1;
         for flow in self.runtime.all_flows() {
@@ -1104,9 +1114,8 @@ impl AppViewModel {
                 }
             }
             UiActionId::DeleteFlow => {
-                if let Some(id) = self.selected_flow {
-                    self.runtime.delete(id);
-                    self.poll_events();
+                if !self.selection.is_empty() || self.selected_flow.is_some() {
+                    self.delete_selected();
                 }
             }
             UiActionId::PinForDiff => {
@@ -1149,7 +1158,10 @@ impl AppViewModel {
                 self.set_active_page(next);
             }
             UiActionId::CycleTheme => self.cycle_theme(),
-            UiActionId::ToggleLocale => self.i18n.cycle_language(),
+            UiActionId::ToggleLocale => {
+                self.i18n.cycle_language();
+                self.refresh_plugin_contributions();
+            }
         }
     }
 
@@ -1446,7 +1458,14 @@ impl AppViewModel {
         }
     }
 
-    /// Opens the Settings page on the MCP server category (e.g. from the status bar).
+    /// Opens Settings → About (from the status bar update notice).
+    pub fn open_about_settings(&mut self) {
+        self.settings_search.clear();
+        self.set_settings_category(SettingsCategory::About);
+        self.set_active_page(ActivePage::Settings);
+    }
+
+    /// Opens Settings → MCP server (no-op when MCP is unavailable).
     pub fn open_mcp_settings(&mut self) {
         if !self.mcp_available {
             return;

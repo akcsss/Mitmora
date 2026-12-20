@@ -22,7 +22,8 @@ mod tool;
 pub use action::ActionEffects;
 use action::{ActionContext, ActionResult};
 pub use contributions::{
-    PLUGIN_VIEW_PREFIX, PluginActionItem, PluginContentView, PluginContributions, PluginDetailTab,
+    PLUGIN_VIEW_PREFIX, PluginActionItem, PluginCodeGenerator, PluginContentView,
+    PluginContributions, PluginDetailTab, PluginExporter, PluginImporter,
 };
 pub use tool::PluginTool;
 use tool::ToolSession;
@@ -33,6 +34,10 @@ enum Outcome {
     Action {
         tool_generation: Option<u64>,
         action: ActionResult,
+    },
+    CodeGenerated {
+        label: String,
+        result: Result<String, ServiceError>,
     },
     ContentView {
         for_response: bool,
@@ -417,6 +422,59 @@ impl AppViewModel {
         }
     }
 
+    /// Generates code for `flow` using plugin code generator `index` and copies it to clipboard.
+    pub fn copy_flow_with_plugin_generator(&mut self, flow: FlowId, index: usize) {
+        let Some(generator) = self
+            .plugin_contributions
+            .code_generators
+            .get(index)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(activation) = self.runtime().plugin_activation(&generator.plugin) else {
+            return;
+        };
+        let runtime = std::sync::Arc::clone(self.runtime());
+        let label = generator.name.clone();
+        let _ = self.plugin_tasks.spawn(activation, async move {
+            let result = runtime
+                .generate_code_with_plugin(flow, &generator.plugin, &generator.id)
+                .await;
+            Outcome::CodeGenerated { label, result }
+        });
+    }
+
+    /// Generates code for the current unsaved editor draft using plugin code generator `index`.
+    pub fn copy_draft_with_plugin_generator(&mut self, index: usize) {
+        let Some(generator) = self
+            .plugin_contributions
+            .code_generators
+            .get(index)
+            .cloned()
+        else {
+            return;
+        };
+        let draft = match self.preview_draft(!self.draft.status_code.is_empty()) {
+            Ok(http) => http,
+            Err(err) => {
+                self.notify_error(err);
+                return;
+            }
+        };
+        let Some(activation) = self.runtime().plugin_activation(&generator.plugin) else {
+            return;
+        };
+        let runtime = std::sync::Arc::clone(self.runtime());
+        let label = generator.name.clone();
+        let _ = self.plugin_tasks.spawn(activation, async move {
+            let result = runtime
+                .generate_draft_code_with_plugin(&draft, &generator.plugin, &generator.id)
+                .await;
+            Outcome::CodeGenerated { label, result }
+        });
+    }
+
     /// Collects finished plugin calls. Returns `true` when something changed.
     pub fn poll_plugin_calls(&mut self) -> bool {
         // Labels follow the interface language, however it was switched.
@@ -462,6 +520,15 @@ impl AppViewModel {
                 }
                 self.apply_plugin_action_result(action);
             }
+            Outcome::CodeGenerated { label, result } => match result {
+                Ok(code) => {
+                    self.plugin_tasks.clipboard = Some(code);
+                    self.notify(self.i18n.t("mcp-copied"));
+                }
+                Err(error) => {
+                    self.notify_error(format!("{label}: {}", error.message));
+                }
+            },
             Outcome::ToolView { generation, result } => {
                 if generation == self.plugin_tasks.tool_generation
                     && let Some(session) = &mut self.plugin_tasks.tool

@@ -17,9 +17,9 @@ use mitmora_runtime::{
 use tokio::sync::oneshot;
 
 use crate::model::clock::file_stamp;
-use crate::model::review::FlowReview;
+use crate::model::review::{ExportTarget, FlowReview};
 use crate::model::toast::ToastLevel;
-use crate::model::{ActivePage, AppViewModel, PluginTab};
+use crate::model::{ActivePage, AppViewModel, PluginExporter, PluginImporter, PluginTab};
 
 /// Which rows are included in a capture operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +129,9 @@ enum FileWork {
     Save(SaveData),
     Load(LoadTarget),
     Export(FlowBatch, BatchFormat),
+    PluginExport(FlowBatch, PluginExporter),
     Import,
+    PluginImport(PluginImporter),
 }
 
 /// Finished background file work.
@@ -250,7 +252,10 @@ impl AppViewModel {
         }
         let export = self.snapshot(scope);
         if export.count(BatchFormat::Mitm) > 0 {
-            self.flow_review = Some(FlowReview::Export(export, BatchFormat::Har));
+            self.flow_review = Some(FlowReview::Export(
+                export,
+                ExportTarget::Builtin(BatchFormat::Har),
+            ));
         }
     }
 
@@ -283,6 +288,32 @@ impl AppViewModel {
         } else {
             FileDialogRequest::SaveFile { file_name }
         });
+    }
+
+    pub(super) fn save_plugin_export(&mut self, export: FlowBatch, exporter: PluginExporter) {
+        if export.count(BatchFormat::Mitm) == 0 || self.files.busy() {
+            return;
+        }
+        let stamp = time_stamp(export.timestamps());
+        let source = export
+            .source
+            .map(|ip| self.sources.filename(ip))
+            .unwrap_or_default();
+        let file_name = format!("mitmora-{stamp}{source}.{}", exporter.extension);
+        self.files.pending = Some(Pending::Work(FileWork::PluginExport(export, exporter)));
+        self.files.dialog = Some(FileDialogRequest::SaveFile { file_name });
+    }
+
+    /// Asks for a file to import through plugin importer `index`.
+    pub fn request_plugin_import(&mut self, index: usize) {
+        if self.files.busy() {
+            return;
+        }
+        let Some(importer) = self.plugin_contributions.importers.get(index).cloned() else {
+            return;
+        };
+        self.files.pending = Some(Pending::Work(FileWork::PluginImport(importer)));
+        self.files.dialog = Some(FileDialogRequest::OpenFile);
     }
 
     pub(crate) fn export_saved_sessions(&mut self, ids: Vec<String>) {
@@ -380,18 +411,47 @@ impl AppViewModel {
                 self.install_plugin_from_path(&plugin.to_string_lossy(), false);
             }
         }
-        let paths: Vec<PathBuf> = paths
-            .into_iter()
-            .filter(|path| has_extension(path, "har") || has_extension(path, "mitm"))
-            .collect();
-        if paths.is_empty() {
+        let mut builtin_paths = Vec::new();
+        let mut plugin_drop: Option<(PluginImporter, Vec<PathBuf>)> = None;
+        for path in paths {
+            if has_extension(&path, "har") || has_extension(&path, "mitm") {
+                builtin_paths.push(path);
+            } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                let lower = ext.to_ascii_lowercase();
+                if let Some(importer) = self
+                    .plugin_contributions
+                    .importers
+                    .iter()
+                    .find(|imp| imp.extensions.iter().any(|e| e == &lower))
+                    .cloned()
+                {
+                    match &mut plugin_drop {
+                        Some((current, files))
+                            if current.plugin == importer.plugin && current.id == importer.id =>
+                        {
+                            files.push(path);
+                        }
+                        None => plugin_drop = Some((importer, vec![path])),
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+        if !builtin_paths.is_empty() {
+            if self.files.busy() {
+                self.notify(self.i18n.t("har-busy"));
+                return;
+            }
+            self.spawn_file_task(FileWork::Import, builtin_paths);
             return;
         }
-        if self.files.busy() {
-            self.notify(self.i18n.t("har-busy"));
-            return;
+        if let Some((importer, files)) = plugin_drop {
+            if self.files.busy() {
+                self.notify(self.i18n.t("har-busy"));
+                return;
+            }
+            self.spawn_file_task(FileWork::PluginImport(importer), files);
         }
-        self.spawn_file_task(FileWork::Import, paths);
     }
 
     /// Starts work for picked paths and collects finished work. Returns `true` if state
@@ -429,64 +489,148 @@ impl AppViewModel {
 
     fn spawn_file_task(&mut self, work: FileWork, paths: Vec<PathBuf>) {
         let runtime = Arc::clone(self.runtime());
-        let work = move || match work {
-            FileWork::ExportSessions(ids) => {
-                Outcome::Saved(runtime.export_sessions(&ids, &paths[0]).map(|()| {
-                    paths[0]
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned()
-                }))
+        match work {
+            FileWork::PluginExport(export, exporter) => {
+                let ids = export.flow_ids();
+                let count = ids.len();
+                let path = paths.into_iter().next();
+                self.files.task = Some(super::worker::run_async(async move {
+                    let Some(path) = path else {
+                        return Outcome::Exported(Err(ServiceError::new(
+                            "no_file",
+                            "no path selected",
+                        )));
+                    };
+                    let res = async {
+                        let exported = runtime
+                            .export_flows_with_plugin(&ids, &exporter.plugin, &exporter.id)
+                            .await?;
+                        let bytes = exported.bytes.len() as u64;
+                        mitmora_runtime::save_bytes(&path, &exported.bytes).map_err(|err| {
+                            ServiceError::new("plugin_export_write_failed", err.to_string())
+                        })?;
+                        Ok(BatchReport { count, bytes })
+                    }
+                    .await;
+                    Outcome::Exported(res)
+                }));
+                self.poll_file_tasks();
             }
-            FileWork::ImportFavorite => {
-                Outcome::Favorite(runtime.import_favorite(&paths[0]).map(|_| ()))
-            }
-            FileWork::Load(target) => {
-                use std::io::Read as _;
-                let read = || -> std::io::Result<_> {
-                    let mut bytes = Vec::new();
-                    std::fs::File::open(&paths[0])?
-                        .take(target.byte_limit() as u64 + 1)
-                        .read_to_end(&mut bytes)?;
-                    Ok(bytes)
-                };
-                let result = read().map_err(|e| e.to_string());
-                Outcome::Loaded(target, result)
-            }
-            FileWork::Save(data) => Outcome::Saved(
-                paths
-                    .first()
-                    .ok_or_else(|| ServiceError::new("no_file", "no path selected"))
-                    .and_then(|path| data.write(&runtime, path)),
-            ),
-            FileWork::Export(export, format) => Outcome::Exported(
-                paths
-                    .first()
-                    .ok_or_else(|| ServiceError::new("no_file", "no path selected"))
-                    .and_then(|path| export.write(path, format)),
-            ),
-            FileWork::Import => Outcome::Imported(
-                paths
-                    .iter()
-                    .map(|path| {
-                        if path
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("mitm"))
-                        {
-                            let mut file = std::fs::File::open(path).map_err(|err| {
-                                ServiceError::new("mitm_read_failed", err.to_string())
+            FileWork::PluginImport(importer) => {
+                self.files.task = Some(super::worker::run_async(async move {
+                    use std::io::Read as _;
+                    let max_bytes = mitmora_runtime::MAX_SCRIPT_BODY_BYTES;
+                    let mut outcomes = Vec::with_capacity(paths.len());
+                    for path in &paths {
+                        let read_res = (|| -> Result<Vec<u8>, ServiceError> {
+                            let file = std::fs::File::open(path).map_err(|err| {
+                                ServiceError::new("plugin_import_read_failed", err.to_string())
                             })?;
-                            runtime.read_flow_file(FlowFileFormat::Mitm, &mut file)
-                        } else {
-                            runtime.import_har(path)
+                            let mut bytes = Vec::new();
+                            file.take((max_bytes as u64).saturating_add(1))
+                                .read_to_end(&mut bytes)
+                                .map_err(|err| {
+                                    ServiceError::new("plugin_import_read_failed", err.to_string())
+                                })?;
+                            if bytes.len() > max_bytes {
+                                return Err(ServiceError::new(
+                                    "plugin_import_too_large",
+                                    format!(
+                                        "file exceeds plugin import limit of {max_bytes} bytes"
+                                    ),
+                                ));
+                            }
+                            Ok(bytes)
+                        })();
+                        match read_res {
+                            Ok(bytes) => {
+                                let name = path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                outcomes.push(
+                                    runtime
+                                        .import_bytes_with_plugin(
+                                            &importer.plugin,
+                                            &importer.id,
+                                            &name,
+                                            &bytes,
+                                        )
+                                        .await,
+                                );
+                            }
+                            Err(err) => outcomes.push(Err(err)),
                         }
-                    })
-                    .collect(),
-            ),
-        };
-        self.files.task = Some(super::worker::run(work));
-        self.poll_file_tasks();
+                    }
+                    Outcome::Imported(outcomes)
+                }));
+                self.poll_file_tasks();
+            }
+            sync_work => {
+                let work = move || match sync_work {
+                    FileWork::ExportSessions(ids) => {
+                        Outcome::Saved(runtime.export_sessions(&ids, &paths[0]).map(|()| {
+                            paths[0]
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
+                        }))
+                    }
+                    FileWork::ImportFavorite => {
+                        Outcome::Favorite(runtime.import_favorite(&paths[0]).map(|_| ()))
+                    }
+                    FileWork::Load(target) => {
+                        use std::io::Read as _;
+                        let read = || -> std::io::Result<_> {
+                            let mut bytes = Vec::new();
+                            std::fs::File::open(&paths[0])?
+                                .take(target.byte_limit() as u64 + 1)
+                                .read_to_end(&mut bytes)?;
+                            Ok(bytes)
+                        };
+                        let result = read().map_err(|e| e.to_string());
+                        Outcome::Loaded(target, result)
+                    }
+                    FileWork::Save(data) => Outcome::Saved(
+                        paths
+                            .first()
+                            .ok_or_else(|| ServiceError::new("no_file", "no path selected"))
+                            .and_then(|path| data.write(&runtime, path)),
+                    ),
+                    FileWork::Export(export, format) => Outcome::Exported(
+                        paths
+                            .first()
+                            .ok_or_else(|| ServiceError::new("no_file", "no path selected"))
+                            .and_then(|path| export.write(path, format)),
+                    ),
+                    FileWork::Import => Outcome::Imported(
+                        paths
+                            .iter()
+                            .map(|path| {
+                                if path
+                                    .extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mitm"))
+                                {
+                                    let mut file = std::fs::File::open(path).map_err(|err| {
+                                        ServiceError::new("mitm_read_failed", err.to_string())
+                                    })?;
+                                    runtime.read_flow_file(FlowFileFormat::Mitm, &mut file)
+                                } else {
+                                    runtime.import_har(path)
+                                }
+                            })
+                            .collect(),
+                    ),
+                    FileWork::PluginExport(..) | FileWork::PluginImport(..) => {
+                        unreachable!("handled asynchronously above")
+                    }
+                };
+                self.files.task = Some(super::worker::run(work));
+                self.poll_file_tasks();
+            }
+        }
     }
 
     fn report_file_outcome(&mut self, outcome: Outcome) {
@@ -556,7 +700,7 @@ impl AppViewModel {
         );
         let failed = failure.is_some();
         if let Some(err) = failure {
-            tracing::warn!(code = %err.code, "HAR import failed");
+            tracing::warn!(code = %err.code, "capture import failed");
             toast = format!(
                 "{toast} · {}: {}",
                 self.i18n.t("har-import-failed"),

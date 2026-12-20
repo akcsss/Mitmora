@@ -205,7 +205,10 @@ fn failures_are_explained_and_spread_to_dependents() {
     );
     assert_eq!(
         failure("mitmora.future"),
-        "needs plugin API >=2, but this Mitmora provides 1.1.0"
+        format!(
+            "needs plugin API >=2, but this Mitmora provides {}",
+            mitmora_plugin_api::API_VERSION
+        )
     );
     assert_eq!(status(&host, "mitmora.off"), PluginStatus::Disabled);
     assert_eq!(

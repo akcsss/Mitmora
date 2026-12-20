@@ -57,6 +57,11 @@ fn listed(plugin_id: &str, version: &str, official: bool, repository: &str) -> C
             name: format!("Listed {plugin_id}"),
             version: version.parse().unwrap(),
             description: Some("Listed by a repository".into()),
+            category: Some("tools".into()),
+            tags: vec!["network".into()],
+            author: Some("Mitmora".into()),
+            homepage: None,
+            permissions: None,
             api_version: "^1.0.0".parse().unwrap(),
             download_url: format!("https://plugins.mitmora.com/{plugin_id}.mitmora-plugin"),
             sha256: None,
@@ -209,7 +214,11 @@ fn appearance_lists_plugin_theme_and_language_and_applies_them() {
         app.vm.settings_category = SettingsCategory::Appearance;
         app.vm.set_active_page(ActivePage::Settings);
         let t = |key: &str| app.vm.i18n.t(key);
-        let cards = [t("appearance-theme"), t("appearance-language")];
+        let cards = [
+            t("appearance-theme"),
+            t("appearance-language"),
+            t("appearance-keymap"),
+        ];
         let use_label = t("appearance-use");
         let in_use = t("appearance-current");
         let items = render_items(app, size);
@@ -222,8 +231,8 @@ fn appearance_lists_plugin_theme_and_language_and_applies_them() {
         assert!(language.rect.top() > theme.rect.bottom());
         assert_eq!(
             find_all(&items, &in_use).len(),
-            2,
-            "one theme and one language in use"
+            3,
+            "one theme, one language and one keymap in use"
         );
         for button in find_all(&items, &use_label) {
             assert!(button.rect.left() >= theme.rect.right());
@@ -266,6 +275,28 @@ fn declarative_tree() -> UiNode {
             UiNode::Table {
                 columns: (0..12).map(|i| format!("column-{i}")).collect(),
                 rows: vec![(0..12).map(|i| format!("cell-value-{i}")).collect()],
+                weights: Vec::new(),
+            },
+            UiNode::Collapsible {
+                title: "Extra".into(),
+                open: true,
+                children: vec![UiNode::Bar {
+                    label: "TTFB".into(),
+                    value: 60,
+                    detail: Some("120 ms".into()),
+                    tone: TextTone::Accent,
+                }],
+            },
+            UiNode::Tabs {
+                id: "demo-tabs".into(),
+                tabs: vec![mitmora_runtime::TabItem {
+                    id: "t1".into(),
+                    label: "Summary".into(),
+                    content: Box::new(UiNode::Text {
+                        text: "Tab body".into(),
+                        tone: TextTone::Muted,
+                    }),
+                }],
             },
             UiNode::Code {
                 language: Some("json".into()),
@@ -357,5 +388,53 @@ fn render_ui_node_survives_hostile_nesting() {
     assert!(
         harness.query_by_label("deepest").is_none(),
         "nesting is cut off"
+    );
+}
+
+#[test]
+fn bundled_plugins_follow_locale_and_show_real_permissions_and_logs() {
+    let mut app = MitmoraApp::new(runtime_with_examples(), Arc::new(NoopMcpController));
+    app.vm.set_active_page(ActivePage::Plugins);
+    app.vm.i18n.set_locale(Locale::ZhCn);
+    app.vm.refresh_plugin_contributions();
+    app.vm.refresh_plugins();
+    let onboarding = id("mitmora.onboarding");
+    app.vm.toggle_plugin_details(&onboarding);
+    let zh_items = render_items(app, SIZES[0]);
+    assert!(
+        zh_items.iter().any(|item| item.text == "证书引导页"),
+        "bundled plugin name should localize to zh-CN"
+    );
+    assert!(
+        zh_items
+            .iter()
+            .any(|item| item.text.contains("读取并修改流量")),
+        "bundled plugin should display real declared flow permissions"
+    );
+    assert!(
+        zh_items
+            .iter()
+            .any(|item| item.text.contains("Loaded bundled plugin")),
+        "bundled plugin should display its lifecycle log entry"
+    );
+
+    let mut en_app = MitmoraApp::new(runtime_with_examples(), Arc::new(NoopMcpController));
+    en_app.vm.set_active_page(ActivePage::Plugins);
+    en_app.vm.i18n.set_locale(Locale::En);
+    en_app.vm.refresh_plugin_contributions();
+    en_app.vm.refresh_plugins();
+    en_app.vm.toggle_plugin_details(&onboarding);
+    let en_items = render_items(en_app, SIZES[0]);
+    assert!(
+        en_items
+            .iter()
+            .any(|item| item.text == "Certificate Onboarding"),
+        "bundled plugin name should switch back to English"
+    );
+    assert!(
+        en_items
+            .iter()
+            .any(|item| item.text.contains("Read and modify flows")),
+        "bundled plugin permission text should follow English locale"
     );
 }

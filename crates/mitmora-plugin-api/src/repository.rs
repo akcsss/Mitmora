@@ -7,6 +7,7 @@ use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
 use crate::id::PluginId;
+use crate::permissions::Permissions;
 
 /// JSON index document served by a plugin repository.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +41,21 @@ pub struct RepositoryPlugin {
     /// Short description.
     #[serde(default)]
     pub description: Option<String>,
+    /// Optional catalog category (e.g. `security`, `protocol`, `export`, `ui`).
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Optional searchable tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Optional author display name.
+    #[serde(default)]
+    pub author: Option<String>,
+    /// Optional homepage or repository URL.
+    #[serde(default)]
+    pub homepage: Option<String>,
+    /// Optional declared permissions preview shown before download.
+    #[serde(default)]
+    pub permissions: Option<Permissions>,
     /// Required plugin API version range.
     #[serde(default = "default_api_req")]
     pub api_version: VersionReq,
@@ -66,6 +82,12 @@ pub struct PluginUpdate {
     pub available: Version,
     /// Archive download URL.
     pub download_url: String,
+    /// Optional hex-encoded SHA-256 checksum of the archive.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// Optional declared permissions of the newer release.
+    #[serde(default)]
+    pub permissions: Option<Permissions>,
     /// Repository source URL where the update was found.
     pub repository_url: String,
 }
@@ -96,6 +118,8 @@ impl RepositoryIndex {
                     installed: current.clone(),
                     available: entry.version.clone(),
                     download_url: entry.download_url.clone(),
+                    sha256: entry.sha256.clone(),
+                    permissions: entry.permissions.clone(),
                     repository_url: repository_url.to_owned(),
                 });
             }
@@ -143,5 +167,51 @@ mod tests {
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].id.as_str(), "com.mitmora.mock");
         assert_eq!(updates[0].available, Version::new(1, 2, 0));
+    }
+
+    #[test]
+    fn parses_optional_catalog_metadata_and_propagates_permissions() {
+        let json = r#"{
+            "schemaVersion": 1,
+            "name": "Official",
+            "plugins": [
+                {
+                    "id": "com.mitmora.jwt",
+                    "name": "JWT Inspector",
+                    "version": "1.1.0",
+                    "category": "security",
+                    "tags": ["jwt", "auth"],
+                    "author": "Mitmora",
+                    "homepage": "https://mitmora.com/plugins/jwt",
+                    "permissions": { "flows": "annotate", "fetchUserHosts": true },
+                    "apiVersion": "^1",
+                    "downloadUrl": "https://mitmora.com/jwt.mitmora-plugin",
+                    "sha256": "deadbeef"
+                }
+            ]
+        }"#;
+        let idx = RepositoryIndex::parse(json).unwrap();
+        let entry = &idx.plugins[0];
+        assert_eq!(entry.category.as_deref(), Some("security"));
+        assert_eq!(entry.tags, vec!["jwt", "auth"]);
+        assert_eq!(entry.author.as_deref(), Some("Mitmora"));
+        assert_eq!(
+            entry.homepage.as_deref(),
+            Some("https://mitmora.com/plugins/jwt")
+        );
+        assert!(
+            entry
+                .permissions
+                .as_ref()
+                .is_some_and(|p| p.fetch_user_hosts)
+        );
+        let updates = idx.find_updates(
+            &[("com.mitmora.jwt".parse().unwrap(), Version::new(1, 0, 0))],
+            &Version::new(1, 2, 0),
+            "https://repo.local/index.json",
+        );
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].sha256.as_deref(), Some("deadbeef"));
+        assert_eq!(updates[0].permissions, entry.permissions);
     }
 }

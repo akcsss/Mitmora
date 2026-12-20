@@ -7,12 +7,14 @@ use std::time::Duration;
 
 use egui::{Align, CornerRadius, Layout, RichText, Stroke, Ui, vec2};
 use egui_phosphor::regular as icons;
-use mitmora_runtime::Permissions;
+use mitmora_runtime::{FlowAccess, PermissionDelta, Permissions};
 
 use crate::i18n::I18n;
 use crate::model::{AppViewModel, PendingInstall, PluginTab, PluginTask, format_size};
 use crate::theme::DesignTokens;
-use crate::views::plugin_list::{permission_lines, show_installed_card};
+use crate::views::plugin_list::{
+    localized_plugin_desc_by_id, localized_plugin_name_by_id, permission_lines, show_installed_card,
+};
 use crate::views::plugin_repository::show_repository_tab;
 use crate::views::widgets::{
     CONTROL_HEIGHT, banner, primary_button, split_row, subtle_button, title_block, underline_tab,
@@ -217,13 +219,17 @@ fn preview_panel(
         );
         ui.add_space(4.0);
         let tag = format!("{} · v{}", desc.id(), desc.version());
-        title_block(
-            ui,
-            desc.name(),
-            Some(&tag),
+        let name = localized_plugin_name_by_id(desc.id().as_str(), desc.name(), i18n);
+        let description = localized_plugin_desc_by_id(
+            desc.id().as_str(),
             desc.description().unwrap_or_default(),
-            tokens,
+            i18n,
         );
+        title_block(ui, &name, Some(&tag), &description, tokens);
+        if !pending.permission_deltas.is_empty() {
+            ui.add_space(tokens.spacing_sm);
+            permission_delta_banner(ui, &pending.permission_deltas, i18n, tokens);
+        }
         ui.add_space(tokens.spacing_sm);
         permission_list(ui, &preview.permissions, i18n, tokens);
         ui.add_space(tokens.spacing_sm);
@@ -272,6 +278,54 @@ fn preview_panel(
         });
     });
     action
+}
+
+/// Highlighted warning banner listing every privilege increase over an installed version.
+fn permission_delta_banner(
+    ui: &mut Ui,
+    deltas: &[PermissionDelta],
+    i18n: &I18n,
+    tokens: &DesignTokens,
+) {
+    banner(ui, tokens.warning_bg, tokens, |ui| {
+        ui.label(
+            RichText::new(format!(
+                "{} {}",
+                icons::WARNING,
+                i18n.t("plugin-upgrade-perm-warning")
+            ))
+            .strong()
+            .color(tokens.warning_fg),
+        );
+        ui.add_space(4.0);
+        for delta in deltas {
+            let line = format_permission_delta(delta, i18n);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("• {line}"))
+                        .size(12.5)
+                        .color(tokens.warning_fg),
+                )
+                .wrap(),
+            );
+        }
+    });
+}
+
+fn format_permission_delta(delta: &PermissionDelta, i18n: &I18n) -> String {
+    match delta {
+        PermissionDelta::Flows { to, .. } => match to {
+            FlowAccess::None => i18n.t("plugin-perm-none"),
+            FlowAccess::Read => i18n.t("plugin-perm-flows-read"),
+            FlowAccess::Annotate => i18n.t("plugin-perm-flows-annotate"),
+            FlowAccess::Write => i18n.t("plugin-perm-flows-write"),
+        },
+        PermissionDelta::Storage => i18n.t("plugin-perm-storage"),
+        PermissionDelta::FetchHost(host) => format!("{}: {host}", i18n.t("plugin-perm-fetch")),
+        PermissionDelta::FetchUserHosts => i18n.t("plugin-perm-fetch-user-hosts"),
+        PermissionDelta::Clipboard => i18n.t("plugin-perm-clipboard"),
+        PermissionDelta::Notifications => i18n.t("plugin-perm-notifications"),
+    }
 }
 
 /// Bulleted permission list; shared by the install preview and plugin details.

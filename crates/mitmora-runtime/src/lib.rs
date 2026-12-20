@@ -72,8 +72,9 @@ pub use mitmora_platform::{
     default_root, default_system_proxy, detect_existing_upstream, mitmproxy_dir, show_fatal_error,
 };
 pub use mitmora_plugins::{
-    BuiltinPlugin, FlowHookHandler, InstallTrust, PackageError, PluginActivation, inspect_archive,
-    install_from_archive, install_from_dir, pack_plugin, uninstall_plugin,
+    BuiltinPlugin, FlowHookHandler, InstallTrust, MAX_EXPORT_BYTES, MAX_EXPORTED_FLOWS,
+    MAX_SCRIPT_BODY_BYTES, PackageError, PluginActivation, inspect_archive, install_from_archive,
+    install_from_dir, pack_plugin, uninstall_plugin,
 };
 pub use mitmora_proxy::{Options, RunningProxy};
 pub use mitmora_store::{FlowStore, SpillConfig, StoreEvent, StoreLimits, StoreUsage};
@@ -97,11 +98,11 @@ pub use crate::service::{
     FlowFileFormat, FlowFileImportSummary, FlowPatch, FlowService, HeaderDiff, HostPattern,
     InstallPreview, KeymapDecl, KeymapFile, LoadedKeymap, LoadedLocale, LoadedTheme, LocalId,
     LocaleDecl, MCP_RESTRICTED_OPTIONS, MessageBus, MessagePatch, ModeService, ModeState,
-    ModeStatus, OptionGroup, OptionKind, OptionMeta, OptionService, OptionValue, Permissions,
-    PluginId, PluginKind, PluginLogEntry, PluginLogLevel, PluginService, PluginStatus,
-    PluginSummary, PluginUpdate, RawExtension, RepositoryIndex, RepositoryPlugin, ScriptLimits,
-    ServiceError, Shortcut, SystemProxyStatus, SystemService, Text, TextTone, ThemeDecl,
-    TlsFailureRecord, UiNode,
+    ModeStatus, OptionGroup, OptionKind, OptionMeta, OptionService, OptionValue, PermissionDelta,
+    Permissions, PluginExportData, PluginId, PluginKind, PluginLogEntry, PluginLogLevel,
+    PluginService, PluginStatus, PluginSummary, PluginUpdate, RawExtension, RepositoryIndex,
+    RepositoryPlugin, ScriptLimits, ServiceError, Shortcut, SystemProxyStatus, SystemService,
+    TabItem, Text, TextTone, ThemeDecl, TlsFailureRecord, UiNode,
 };
 pub use mitmora_contentview::multipart_header_ranges;
 
@@ -422,6 +423,8 @@ impl Runtime {
             })),
         ));
         let tls_failures = Arc::new(TlsFailureLog::default());
+        let flow_replayer = Arc::new(std::sync::OnceLock::new());
+        let flow_plugins = Arc::new(std::sync::OnceLock::new());
         let plugins = Arc::new(PluginManager::new(PluginManagerConfig {
             onboarding,
             rule_options: rules,
@@ -436,8 +439,11 @@ impl Runtime {
             bus: bus.clone(),
             flows: Arc::new(plugins::flow_source::RuntimeFlowSource {
                 store: Arc::clone(&store),
+                replayer: Arc::clone(&flow_replayer),
+                plugins: Arc::clone(&flow_plugins),
             }),
         }));
+        let _ = flow_plugins.set(Arc::clone(&plugins));
         let local_pages = local_pages::LocalPages::new(virtual_hosts, Arc::clone(&plugins));
         let devices = Arc::new(diagnostics::DeviceLog::new(local_pages.clone()));
         // Plugins change flows before the console and the store see them.
@@ -475,6 +481,7 @@ impl Runtime {
         let control = proxy.flow_control().clone();
         let interception = Interception::new(intercept, control, Arc::clone(&store));
         let replayer = Replayer::new(proxy.clone(), Arc::clone(&store));
+        let _ = flow_replayer.set(replayer.clone());
         let system_proxy = config.system_proxy.map(|(backend, restore)| {
             let mgr = ManagedSystemProxy::new(backend, restore);
             // Crash recovery (FR-SYS-002): restore any proxy left behind by an abnormal exit.
@@ -646,6 +653,125 @@ impl Runtime {
         host.invoke_ui_render(plugin_id, id, context)
             .await
             .map_err(|e| ServiceError::new("plugin_script_error", e.to_string()))
+    }
+
+    /// Appends a structured log entry to a plugin's log buffer (used by bundled subsystems such
+    /// as MCP server start/stop).
+    pub fn push_plugin_log(
+        &self,
+        plugin_id: &str,
+        level: PluginLogLevel,
+        message: impl Into<String>,
+    ) {
+        self.plugins.push_log_str(plugin_id, level, message);
+    }
+
+    /// Generates code for a stored HTTP flow via a `mitmora.codeGenerator` plugin.
+    pub async fn generate_code_with_plugin(
+        &self,
+        id: FlowId,
+        plugin_id: &PluginId,
+        generator_id: &str,
+    ) -> Result<String, ServiceError> {
+        let flow = self
+            .store
+            .get(id)
+            .ok_or_else(|| ServiceError::flow_not_found(id))?;
+        let mitmora_model::Flow::Http(http) = flow.as_ref() else {
+            return Err(ServiceError::new(
+                "not_http_flow",
+                "only HTTP flows can be converted to code",
+            ));
+        };
+        self.generate_draft_code_with_plugin(http, plugin_id, generator_id)
+            .await
+    }
+
+    /// Generates code for an unsaved HTTP draft via a `mitmora.codeGenerator` plugin.
+    pub async fn generate_draft_code_with_plugin(
+        &self,
+        http: &HttpFlow,
+        plugin_id: &PluginId,
+        generator_id: &str,
+    ) -> Result<String, ServiceError> {
+        let detail = plugins::flow_source::http_flow_detail_json(
+            &self.store,
+            http,
+            mitmora_plugins::FlowBodies::All,
+        );
+        let host = self.plugins.host();
+        host.invoke_code_generator(plugin_id, generator_id, &detail)
+            .await
+            .map_err(|e| ServiceError::new("plugin_script_error", e.to_string()))
+    }
+
+    /// Exports `ids` through a `mitmora.exporter` plugin, returning exact text or binary bytes.
+    pub async fn export_flows_with_plugin(
+        &self,
+        ids: &[FlowId],
+        plugin_id: &PluginId,
+        exporter_id: &str,
+    ) -> Result<PluginExportData, ServiceError> {
+        let flow_ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        let host = self.plugins.host();
+        host.invoke_exporter(plugin_id, exporter_id, &flow_ids)
+            .await
+            .map_err(|e| ServiceError::new("plugin_script_error", e.to_string()))
+    }
+
+    /// Imports raw file bytes through a `mitmora.importer` plugin into the flow store.
+    pub async fn import_bytes_with_plugin(
+        &self,
+        plugin_id: &PluginId,
+        importer_id: &str,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<FlowFileImportSummary, ServiceError> {
+        let host = self.plugins.host();
+        let specs = host
+            .invoke_importer(plugin_id, importer_id, file_name, bytes)
+            .await
+            .map_err(|e| ServiceError::new("plugin_script_error", e.to_string()))?;
+        const MAX_IMPORT_BATCH_BYTES: u64 = 32 << 20;
+        let mut imported = 0usize;
+        let mut skipped = 0usize;
+        let mut total_body_bytes = 0u64;
+        for spec in specs {
+            match plugins::flow_source::build_imported_http_flow(spec) {
+                Ok(flow) => {
+                    let flow_bytes = flow.request.body.size()
+                        + flow.response.as_ref().map_or(0, |r| r.body.size());
+                    if total_body_bytes.saturating_add(flow_bytes) > MAX_IMPORT_BATCH_BYTES {
+                        skipped += 1;
+                        host.push_log(
+                            plugin_id,
+                            PluginLogLevel::Warn,
+                            format!(
+                                "importer `{importer_id}` stopped: batch body budget ({MAX_IMPORT_BATCH_BYTES} bytes) exceeded"
+                            ),
+                        );
+                        continue;
+                    }
+                    total_body_bytes += flow_bytes;
+                    self.store.upsert(mitmora_model::Flow::Http(flow));
+                    imported += 1;
+                }
+                Err(reason) => {
+                    skipped += 1;
+                    host.push_log(
+                        plugin_id,
+                        PluginLogLevel::Warn,
+                        format!("importer `{importer_id}` skipped invalid flow: {reason}"),
+                    );
+                }
+            }
+        }
+        host.push_log(
+            plugin_id,
+            PluginLogLevel::Info,
+            format!("Imported {imported} flow(s) from `{file_name}` ({skipped} skipped)"),
+        );
+        Ok(FlowFileImportSummary { imported, skipped })
     }
 
     /// Spawns a background task forwarding [`BusEvent`]s to script plugins declaring

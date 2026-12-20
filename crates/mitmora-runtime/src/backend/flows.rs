@@ -9,7 +9,7 @@ use mitmora_contentview::Metadata as ViewMetadata;
 use mitmora_filter::{ContentDecoder, Filter, FlowRef};
 use mitmora_formats::ExportFormat;
 use mitmora_model::{Body, Flow, FlowId, Headers, HttpFlow, Response};
-use mitmora_plugins::BusEvent;
+use mitmora_plugins::{BusEvent, PluginHost, PluginLogLevel};
 
 use crate::Runtime;
 use crate::service::{
@@ -31,33 +31,47 @@ pub struct InspectedBody {
 
 impl Runtime {
     /// Decode once for the inspector, retaining the original if the codec or size limit fails.
+    ///
+    /// Runs built-in `Content-Encoding` decoders first and then gives active `mitmora.bodyCodec`
+    /// plugins a chance to decode custom encodings or content types for inspection and search.
     pub fn inspect_body(
         &self,
         headers: &Headers,
         body: &Body,
     ) -> Result<InspectedBody, ServiceError> {
         let raw = self.read_body(body)?;
-        let Some(encoding) = headers
-            .get_str("content-encoding")
-            .filter(|_| !raw.is_empty())
-        else {
+        if raw.is_empty() {
             return Ok(InspectedBody {
                 bytes: raw,
                 decoded: true,
             });
-        };
-        Ok(
-            match mitmora_proto::encoding::decode(&raw, encoding, MAX_DECODED_BYTES) {
-                Ok(bytes) => InspectedBody {
-                    bytes: bytes.into(),
-                    decoded: true,
-                },
-                Err(_) => InspectedBody {
-                    bytes: raw,
-                    decoded: false,
-                },
+        }
+        let encoding = headers
+            .get_str("content-encoding")
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("identity"));
+        let (stage_bytes, stage_decoded, encoding_consumed) = match encoding {
+            Some(enc) => match mitmora_proto::encoding::decode(&raw, enc, MAX_DECODED_BYTES) {
+                Ok(bytes) => (Bytes::from(bytes), true, true),
+                Err(_) => (raw, false, false),
             },
-        )
+            None => (raw, true, false),
+        };
+        let host = self.plugins.host();
+        let codec_encoding = if encoding_consumed { None } else { encoding };
+        if let Some(plugin_bytes) =
+            try_plugin_body_codecs(&host, headers, codec_encoding, &stage_bytes)
+        {
+            return Ok(InspectedBody {
+                bytes: Bytes::from(plugin_bytes),
+                // Custom plugin codecs are inspect-only; keep original bytes immutable in editor.
+                decoded: false,
+            });
+        }
+        Ok(InspectedBody {
+            bytes: stage_bytes,
+            decoded: stage_decoded,
+        })
     }
 
     /// Applies edits to a private copy for clipboard and file export. No store events are emitted.
@@ -117,9 +131,45 @@ impl Runtime {
     }
 }
 
-/// Decoder passed to `mitmora-filter` so `~b` matches decoded bodies, including bodies the
-/// store spilled to disk.
-struct ProtoDecoder<'s>(&'s mitmora_store::FlowStore);
+/// Runs matching active `mitmora.bodyCodec` plugins on `data`, returning the first decoded output.
+///
+/// `effective_encoding` is `None` when a built-in decoder already stripped `Content-Encoding`,
+/// preventing codecs registered for standard encodings from double-decoding plain bytes.
+fn try_plugin_body_codecs(
+    host: &PluginHost,
+    headers: &Headers,
+    effective_encoding: Option<&str>,
+    data: &[u8],
+) -> Option<Vec<u8>> {
+    if data.is_empty() {
+        return None;
+    }
+    let content_type = headers.get_str("content-type").map(str::trim);
+    let codecs = host.find_body_codecs(effective_encoding, content_type);
+    for (plugin_id, codec_id) in codecs {
+        match host.invoke_body_codec_blocking(
+            &plugin_id,
+            &codec_id,
+            effective_encoding,
+            content_type,
+            data,
+        ) {
+            Ok(Some(decoded)) => return Some(decoded),
+            Ok(None) => {}
+            Err(err) => {
+                tracing::debug!(plugin = %plugin_id, codec = %codec_id, %err, "bodyCodec skipped");
+            }
+        }
+    }
+    None
+}
+
+/// Decoder passed to `mitmora-filter` so `~b` matches decoded bodies (including spilled bodies
+/// and plugin `mitmora.bodyCodec` decoders) and `~ext` evaluates `mitmora.filterPredicate`.
+struct ProtoDecoder<'s> {
+    store: &'s mitmora_store::FlowStore,
+    host: Option<&'s PluginHost>,
+}
 
 impl ContentDecoder for ProtoDecoder<'_> {
     fn decode<'a>(&self, encoding: &str, body: &'a [u8]) -> Option<std::borrow::Cow<'a, [u8]>> {
@@ -128,8 +178,70 @@ impl ContentDecoder for ProtoDecoder<'_> {
             .map(std::borrow::Cow::Owned)
     }
 
+    fn decode_body<'a>(
+        &self,
+        headers: &Headers,
+        body: &'a [u8],
+    ) -> Option<std::borrow::Cow<'a, [u8]>> {
+        let encoding = headers
+            .get_str("content-encoding")
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("identity"));
+        let standard = encoding.and_then(|enc| self.decode(enc, body));
+        if let Some(host) = self.host {
+            let input: &[u8] = standard.as_deref().unwrap_or(body);
+            let codec_encoding = if standard.is_some() { None } else { encoding };
+            if let Some(plugin_decoded) =
+                try_plugin_body_codecs(host, headers, codec_encoding, input)
+            {
+                return Some(std::borrow::Cow::Owned(plugin_decoded));
+            }
+        }
+        standard
+    }
+
     fn load(&self, body: &Body) -> Option<Vec<u8>> {
-        self.0.read_body(body).ok().map(|bytes| bytes.to_vec())
+        self.store.read_body(body).ok().map(|bytes| bytes.to_vec())
+    }
+
+    fn eval_extension(&self, name: &str, arg: Option<&str>, flow: FlowRef<'_>) -> bool {
+        let Some(host) = self.host else {
+            return false;
+        };
+        let Some((plugin_id, pred_id, effective_arg)) = host.resolve_filter_predicate(name, arg)
+        else {
+            return false;
+        };
+        let flow_json = match flow {
+            FlowRef::Http(http) => crate::plugins::flow_source::http_flow_detail_json(
+                self.store,
+                http,
+                mitmora_plugins::FlowBodies::None,
+            ),
+            FlowRef::Tcp(tcp) => serde_json::json!({
+                "id": tcp.id.to_string(),
+                "type": "tcp",
+                "clientIp": tcp.client_conn.peername.ip().to_canonical(),
+                "mark": tcp.marked,
+                "comment": tcp.comment,
+            }),
+            FlowRef::Udp(udp) => serde_json::json!({
+                "id": udp.id.to_string(),
+                "type": "udp",
+                "clientIp": udp.client_conn.peername.ip().to_canonical(),
+                "mark": udp.marked,
+                "comment": udp.comment,
+            }),
+            FlowRef::Dns(dns) => serde_json::json!({
+                "id": dns.id.to_string(),
+                "type": "dns",
+                "clientIp": dns.client_conn.peername.ip().to_canonical(),
+                "mark": dns.marked,
+                "comment": dns.comment,
+            }),
+        };
+        host.invoke_filter_predicate_blocking(&plugin_id, &pred_id, effective_arg, &flow_json)
+            .unwrap_or(false)
     }
 }
 
@@ -171,8 +283,14 @@ pub(crate) fn materialize_http_flow(
     Ok(())
 }
 
-pub(crate) fn flow_matches(store: &mitmora_store::FlowStore, flow: &Flow, filter: &Filter) -> bool {
-    FlowRef::of(flow).is_some_and(|flow| filter.matches_with(flow, &ProtoDecoder(store)))
+pub(crate) fn flow_matches_with_host(
+    store: &mitmora_store::FlowStore,
+    host: Option<&PluginHost>,
+    flow: &Flow,
+    filter: &Filter,
+) -> bool {
+    let decoder = ProtoDecoder { store, host };
+    FlowRef::of(flow).is_some_and(|flow| filter.matches_with(flow, &decoder))
 }
 
 pub(crate) fn apply_patch(flow: &mut HttpFlow, patch: &FlowPatch) -> Result<(), ServiceError> {
@@ -446,11 +564,12 @@ impl FlowService for Runtime {
         let Some(compiled) = compiled else {
             return Ok(self.store.list(offset, limit));
         };
+        let host = self.plugins.host();
         let matched = self
             .store
             .all()
             .into_iter()
-            .filter(|flow| flow_matches(&self.store, flow, &compiled))
+            .filter(|flow| flow_matches_with_host(&self.store, Some(&host), flow, &compiled))
             .skip(offset)
             .take(limit)
             .collect();
@@ -462,11 +581,12 @@ impl FlowService for Runtime {
             return Ok(self.store.len());
         };
         let compiled = Filter::parse(expr).map_err(|err| ServiceError::invalid_filter(&err))?;
+        let host = self.plugins.host();
         Ok(self
             .store
             .all()
             .iter()
-            .filter(|flow| flow_matches(&self.store, flow, &compiled))
+            .filter(|flow| flow_matches_with_host(&self.store, Some(&host), flow, &compiled))
             .count())
     }
 
@@ -694,6 +814,14 @@ impl FlowService for Runtime {
         self.interception
             .set_filter(normalized)
             .map_err(|err| ServiceError::invalid_filter(&err))?;
+        self.plugins.push_log_str(
+            crate::INTERCEPT_PLUGIN_ID,
+            PluginLogLevel::Info,
+            match normalized {
+                Some(expr) => format!("Intercept filter set to `{expr}`"),
+                None => "Intercept filter cleared".to_owned(),
+            },
+        );
         self.bus.publish(BusEvent::OptionChanged {
             name: "intercept".into(),
         });
@@ -709,6 +837,15 @@ impl FlowService for Runtime {
             return;
         }
         self.interception.set_active(active);
+        self.plugins.push_log_str(
+            crate::INTERCEPT_PLUGIN_ID,
+            PluginLogLevel::Info,
+            if active {
+                "Interception enabled"
+            } else {
+                "Interception paused"
+            },
+        );
         self.bus.publish(BusEvent::OptionChanged {
             name: "intercept_active".into(),
         });

@@ -4,8 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use mitmora_model::{Flow, FlowId};
-use mitmora_runtime::{FlowService, SearchMatches, SearchPart};
+use mitmora_runtime::{Filter, FlowService, SearchMatches, SearchPart};
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 
 use super::{AppViewModel, QuickFilter, SortDirection};
 use crate::extensions::{DetailTabId, FlowColumnId};
@@ -26,11 +27,26 @@ pub struct SavedFilter {
     pub source: Option<std::net::IpAddr>,
 }
 
-/// Per-query body matches. A flow update invalidates just that row.
+/// Per-query body matches and asynchronous plugin-predicate (`~ext`) evaluation state.
 #[derive(Default)]
 pub(super) struct SearchCache {
     query: String,
     pub(super) rows: HashMap<FlowId, bool>,
+    /// Expression whose `~ext` plugin predicate matches are cached in `ext_matches`.
+    ext_expr: String,
+    /// Last completed `~ext` filter result set (evaluated off the UI thread).
+    ext_matches: Option<HashSet<FlowId>>,
+    /// In-flight background `~ext` filter worker.
+    pending_ext: Option<(String, oneshot::Receiver<HashSet<FlowId>>)>,
+}
+
+impl SearchCache {
+    /// Clears cached `~ext` results when flows change so the next rebuild refreshes them.
+    pub(super) fn invalidate_ext(&mut self) {
+        self.ext_expr.clear();
+        self.ext_matches = None;
+        self.pending_ext = None;
+    }
 }
 
 /// One selected occurrence with bounded, UTF-8 safe context for the view.
@@ -269,26 +285,85 @@ impl AppViewModel {
         self.sort_visible();
     }
 
+    /// Polls any background `~ext` plugin filter evaluation, rebuilding visible rows on arrival.
+    pub(crate) fn poll_filter_tasks(&mut self) -> bool {
+        let Some((expr, rx)) = &mut self.search_cache.pending_ext else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(matches) => {
+                let matches_current = expr == self.filter_text.trim();
+                self.search_cache.pending_ext = None;
+                if matches_current {
+                    self.search_cache.ext_expr = self.filter_text.trim().to_owned();
+                    self.search_cache.ext_matches = Some(matches);
+                    self.rebuild_visible();
+                    return true;
+                }
+                false
+            }
+            Err(oneshot::error::TryRecvError::Empty) => false,
+            Err(oneshot::error::TryRecvError::Closed) => {
+                self.search_cache.pending_ext = None;
+                false
+            }
+        }
+    }
+
     /// Recomputes `self.visible` using quick filter, mitmproxy filter expression, search and sort.
     pub fn rebuild_visible(&mut self) {
         let filter_expr = self.filter_text.trim();
         let filter_match_set: Option<HashSet<FlowId>> =
             if !filter_expr.is_empty() && self.filter_error.is_none() {
-                self.runtime()
-                    .list(Some(filter_expr), 0, usize::MAX)
-                    .ok()
-                    .map(|flows| flows.into_iter().map(|f| f.id()).collect())
+                let uses_ext = Filter::parse(filter_expr)
+                    .is_ok_and(|parsed| parsed.uses_extension_predicates());
+                if uses_ext {
+                    // Offload `~ext` plugin predicates to a background worker so the egui render
+                    // thread never blocks on script evaluation over large capture stores.
+                    if self.search_cache.ext_expr != filter_expr {
+                        let already_pending = self
+                            .search_cache
+                            .pending_ext
+                            .as_ref()
+                            .is_some_and(|(expr, _)| expr == filter_expr);
+                        if !already_pending {
+                            let expr_owned = filter_expr.to_owned();
+                            let runtime = Arc::clone(self.runtime());
+                            let mut rx = super::worker::run(move || {
+                                runtime
+                                    .list(Some(&expr_owned), 0, usize::MAX)
+                                    .map(|flows| flows.into_iter().map(|f| f.id()).collect())
+                                    .unwrap_or_default()
+                            });
+                            // In headless / synchronous test environments `worker::run` completes
+                            // immediately; harvest the ready result without requiring an extra frame.
+                            if let Ok(ready) = rx.try_recv() {
+                                self.search_cache.ext_expr = filter_expr.to_owned();
+                                self.search_cache.ext_matches = Some(ready);
+                                self.search_cache.pending_ext = None;
+                            } else {
+                                self.search_cache.pending_ext = Some((filter_expr.to_owned(), rx));
+                            }
+                        }
+                    }
+                    self.search_cache.ext_matches.clone()
+                } else {
+                    self.search_cache.invalidate_ext();
+                    self.runtime()
+                        .list(Some(filter_expr), 0, usize::MAX)
+                        .ok()
+                        .map(|flows| flows.into_iter().map(|f| f.id()).collect())
+                }
             } else {
+                self.search_cache.invalidate_ext();
                 None
             };
 
         let search_trimmed = self.search_text.trim().to_ascii_lowercase();
         let runtime = Arc::clone(self.runtime());
         if self.search_cache.query != search_trimmed {
-            self.search_cache = SearchCache {
-                query: search_trimmed.clone(),
-                ..SearchCache::default()
-            };
+            self.search_cache.query = search_trimmed.clone();
+            self.search_cache.rows.clear();
         }
 
         self.visible.clear();

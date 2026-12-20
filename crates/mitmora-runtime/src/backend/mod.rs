@@ -1306,6 +1306,27 @@ impl PluginService for Runtime {
         self.plugins.inspect_archive(path)
     }
 
+    fn permission_deltas_for_install(
+        &self,
+        preview: &InstallPreview,
+    ) -> Vec<crate::PermissionDelta> {
+        self.plugins.permission_deltas_for(preview)
+    }
+
+    fn plugin_fetch_hosts(&self, id: &PluginId) -> Vec<crate::HostPattern> {
+        self.plugins.fetch_hosts(id)
+    }
+
+    fn set_plugin_fetch_hosts(
+        &self,
+        id: &PluginId,
+        hosts: Vec<crate::HostPattern>,
+    ) -> Result<(), ServiceError> {
+        self.plugins.set_fetch_hosts(id, hosts)?;
+        self.save_plugin_settings();
+        Ok(())
+    }
+
     fn install_plugin_archive(&self, path: &Path) -> Result<PluginSummary, ServiceError> {
         self.plugins.install_archive(path)
     }

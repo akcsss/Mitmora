@@ -11,6 +11,7 @@ use crate::descriptor::{Origin, PluginKind, Raw};
 use crate::error::{Error, Issue};
 use crate::extension::{FlowHook, RawExtension, core_point};
 use crate::id::{ExtensionPointName, LocalId};
+use crate::permissions::FlowAccess;
 use crate::resources::{KeymapDecl, LocaleDecl, ThemeDecl};
 use crate::rule::{RuleAction, RuleDecl};
 
@@ -111,10 +112,49 @@ impl Checker {
                 LocaleDecl::POINT => typed.locales = self.locales(extensions, &path),
                 ThemeDecl::POINT => typed.themes = self.themes(extensions, &path),
                 KeymapDecl::POINT => typed.keymaps = self.keymaps(extensions, &path),
+                "mitmora.bodyCodec" => self.check_body_codecs(raw, extensions, &path),
+                "mitmora.filterPredicate" | "mitmora.codeGenerator" => {
+                    self.require_flow_read(raw, point.as_str(), &path);
+                }
                 _ => {}
             }
         }
         typed
+    }
+
+    fn require_flow_read(&mut self, raw: &Raw, point: &str, path: &str) {
+        if raw.permissions.flows < FlowAccess::Read {
+            self.issue(
+                path,
+                format!("`{point}` extensions require `permissions.flows` of at least `read`"),
+            );
+        }
+    }
+
+    fn check_body_codecs(&mut self, raw: &Raw, extensions: &[RawExtension], path: &str) {
+        self.require_flow_read(raw, "mitmora.bodyCodec", path);
+        for (index, ext) in extensions.iter().enumerate() {
+            let encodings_ok = ext
+                .get("contentEncodings")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                });
+            let types_ok = ext
+                .get("contentTypes")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                });
+            if !encodings_ok && !types_ok {
+                self.issue(
+                    format!("{path}[{index}]"),
+                    "`mitmora.bodyCodec` must declare at least one non-empty entry in `contentEncodings` or `contentTypes`",
+                );
+            }
+        }
     }
 
     /// Whether the plugin may extend `point`; reports why not.

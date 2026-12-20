@@ -43,6 +43,43 @@ pub struct PluginDetailTab {
     pub live: bool,
 }
 
+/// A plugin code generator (`mitmora.codeGenerator`) shown in "Copy as…" menus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginCodeGenerator {
+    /// The plugin.
+    pub plugin: PluginId,
+    /// The `onCodeGenerator` handler id.
+    pub id: String,
+    /// Localized display label.
+    pub name: String,
+}
+
+/// A plugin flow exporter (`mitmora.exporter`) shown in the export dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginExporter {
+    /// The plugin.
+    pub plugin: PluginId,
+    /// The `onExporter` handler id.
+    pub id: String,
+    /// Localized display label.
+    pub name: String,
+    /// Suggested file extension without a leading dot (defaults to `"txt"`).
+    pub extension: String,
+}
+
+/// A plugin flow importer (`mitmora.importer`) shown in the import menu and file drops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginImporter {
+    /// The plugin.
+    pub plugin: PluginId,
+    /// The `onImporter` handler id.
+    pub id: String,
+    /// Localized display label.
+    pub name: String,
+    /// Lowercase file extensions handled automatically on drop (without leading dot).
+    pub extensions: Vec<String>,
+}
+
 /// A plugin body view (`mitmora.contentView`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginContentView {
@@ -93,6 +130,12 @@ pub struct PluginContributions {
     pub settings_pages: Vec<PluginTool>,
     /// Derived traffic columns.
     pub columns: Vec<column::PluginColumn>,
+    /// Code generators shown under "Copy as…" menus (`mitmora.codeGenerator`).
+    pub code_generators: Vec<PluginCodeGenerator>,
+    /// Custom batch exporters shown in the export dialog (`mitmora.exporter`).
+    pub exporters: Vec<PluginExporter>,
+    /// Custom importers shown in the "More" menu and matched on file drops (`mitmora.importer`).
+    pub importers: Vec<PluginImporter>,
     /// The interface language the labels were translated to.
     pub language: String,
 }
@@ -110,6 +153,13 @@ impl PluginContributions {
                     translated
                 }
             }
+        };
+        let localized = |ext: &serde_json::Map<String, Value>, key: &str| -> Option<String> {
+            let val = ext.get(key)?;
+            if let Ok(pt) = serde_json::from_value::<PluginText>(val.clone()) {
+                return Some(text(&pt));
+            }
+            val.as_str().map(str::to_owned)
         };
         let actions = plugins
             .plugin_actions()
@@ -137,7 +187,7 @@ impl PluginContributions {
             .into_iter()
             .filter_map(|(plugin, ext)| {
                 let id = string(&ext, "id")?;
-                let title = string(&ext, "title").unwrap_or_else(|| id.clone());
+                let title = localized(&ext, "title").unwrap_or_else(|| id.clone());
                 let live = ext.get("live").and_then(Value::as_bool).unwrap_or(false);
                 Some(PluginDetailTab {
                     plugin,
@@ -162,10 +212,80 @@ impl PluginContributions {
                     .collect();
                 Some(PluginContentView {
                     key: format!("{PLUGIN_VIEW_PREFIX}{plugin}/{id}"),
-                    name: string(&ext, "name").unwrap_or_else(|| id.clone()),
+                    name: localized(&ext, "name").unwrap_or_else(|| id.clone()),
                     plugin,
                     id,
                     content_types,
+                })
+            })
+            .collect();
+        let code_generators = plugins
+            .extensions("mitmora.codeGenerator")
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(plugin, ext)| {
+                let id = string(&ext, "id")?;
+                let name = localized(&ext, "name")
+                    .or_else(|| localized(&ext, "label"))
+                    .unwrap_or_else(|| id.clone());
+                Some(PluginCodeGenerator { plugin, id, name })
+            })
+            .collect();
+        let exporters = plugins
+            .extensions("mitmora.exporter")
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(plugin, ext)| {
+                let id = string(&ext, "id")?;
+                let name = localized(&ext, "name").unwrap_or_else(|| id.clone());
+                let raw_ext = string(&ext, "extension")
+                    .or_else(|| string(&ext, "ext"))
+                    .unwrap_or_else(|| "txt".to_owned());
+                let extension = raw_ext
+                    .trim()
+                    .trim_start_matches('.')
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect::<String>();
+                let extension = if extension.is_empty() {
+                    "txt".to_owned()
+                } else {
+                    extension
+                };
+                Some(PluginExporter {
+                    plugin,
+                    id,
+                    name,
+                    extension,
+                })
+            })
+            .collect();
+        let importers = plugins
+            .extensions("mitmora.importer")
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(plugin, ext)| {
+                let id = string(&ext, "id")?;
+                let name = localized(&ext, "name").unwrap_or_else(|| id.clone());
+                let extensions = ext
+                    .get("extensions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| {
+                        let clean = v
+                            .as_str()?
+                            .trim()
+                            .trim_start_matches('.')
+                            .to_ascii_lowercase();
+                        (!clean.is_empty()).then_some(clean)
+                    })
+                    .collect();
+                Some(PluginImporter {
+                    plugin,
+                    id,
+                    name,
+                    extensions,
                 })
             })
             .collect();
@@ -179,6 +299,9 @@ impl PluginContributions {
             tools,
             settings_pages,
             columns,
+            code_generators,
+            exporters,
+            importers,
             language: i18n.language_code().to_owned(),
         }
     }

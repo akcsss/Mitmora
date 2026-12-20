@@ -78,6 +78,11 @@ impl FlowBatch {
         Self::from_flows(store, flows)
     }
 
+    /// Returns the ordered ids of every flow frozen in this batch.
+    pub fn flow_ids(&self) -> Vec<FlowId> {
+        self.flows.iter().map(|flow| flow.id()).collect()
+    }
+
     pub(crate) fn from_flows(store: Arc<FlowStore>, flows: Vec<Arc<Flow>>) -> Self {
         let mut summary = HarSummary::default();
         let mut request_bytes = 0u64;

@@ -3,5 +3,6 @@
   "name": "MCP Server",
   "version": "1.0.0",
   "description": "Exposes Mitmora flows, interception, replay and options over the Model Context Protocol.",
-  "compatibility": { "apiVersion": "^1.0.0" }
+  "compatibility": { "apiVersion": "^1.0.0" },
+  "permissions": { "flows": "write" }
 }

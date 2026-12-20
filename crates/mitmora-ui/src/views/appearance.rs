@@ -3,8 +3,9 @@
 
 use egui::Ui;
 
-use crate::model::{AppViewModel, ThemeChoice};
+use crate::model::{AppViewModel, KeymapChoice, ThemeChoice};
 use crate::theme::{DesignTokens, ThemePreference};
+use crate::views::plugin_list::localized_plugin_name_by_id;
 use crate::views::widgets::{
     card_header, pill_badge, row_divider, section_card, subtle_button, title_block, two_col_row,
 };
@@ -78,8 +79,59 @@ pub(crate) fn show_appearance_cards(ui: &mut Ui, vm: &mut AppViewModel, tokens: 
     );
     if let Some(code) = picked {
         vm.i18n.set_language(&code);
+        vm.refresh_plugin_contributions();
         vm.toasts.clear();
         vm.system.notice = None;
+    }
+    ui.add_space(tokens.spacing_md);
+
+    let current_keymap = vm.keymap_choice();
+    let keymaps: Vec<(KeymapChoice, Choice)> = vm
+        .keymap_choices()
+        .into_iter()
+        .map(|choice| {
+            let (title, desc) = match &choice {
+                KeymapChoice::Builtin => (
+                    vm.i18n.t("appearance-keymap-default"),
+                    vm.i18n.t("appearance-builtin"),
+                ),
+                KeymapChoice::Plugin(key) => {
+                    let km = vm.plugin_keymaps.iter().find(|k| &k.key == key);
+                    let name = km.map_or_else(|| key.clone(), |k| k.name.clone());
+                    let plugin = km.map_or_else(String::new, |k| {
+                        vm.plugin(&k.plugin).map_or_else(
+                            || k.plugin.to_string(),
+                            |p| localized_plugin_name_by_id(p.id.as_str(), &p.name, &vm.i18n),
+                        )
+                    });
+                    let count = km.map_or(0, |k| k.keymap.bindings.len());
+                    let desc = format!(
+                        "{} · {plugin} ({count})",
+                        vm.i18n.t("appearance-from-plugin")
+                    );
+                    (name, desc)
+                }
+            };
+            let selected = choice == current_keymap;
+            (
+                choice,
+                Choice {
+                    title,
+                    desc,
+                    selected,
+                },
+            )
+        })
+        .collect();
+    let picked = choice_card(
+        ui,
+        vm,
+        ("appearance-keymap", "appearance-keymap-desc"),
+        &keymaps,
+        tokens,
+    );
+    if let Some(choice) = picked {
+        vm.set_keymap_choice(choice);
     }
     ui.add_space(tokens.spacing_md);
 }
@@ -98,8 +150,10 @@ fn theme_text(vm: &AppViewModel, choice: &ThemeChoice) -> (String, String) {
             let theme = vm.plugin_themes.iter().find(|t| &t.key == key);
             let name = theme.map_or_else(|| key.clone(), |t| t.name.clone());
             let plugin = theme.map_or_else(String::new, |t| {
-                vm.plugin(&t.plugin)
-                    .map_or_else(|| t.plugin.to_string(), |p| p.name.clone())
+                vm.plugin(&t.plugin).map_or_else(
+                    || t.plugin.to_string(),
+                    |p| localized_plugin_name_by_id(p.id.as_str(), &p.name, &vm.i18n),
+                )
             });
             let desc = format!("{} · {plugin}", vm.i18n.t("appearance-from-plugin"));
             (name, desc)

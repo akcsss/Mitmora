@@ -311,6 +311,22 @@ fn show_action_bar(ui: &mut Ui, vm: &mut AppViewModel, flow: &Flow, tokens: &Des
                         ui.close();
                     }
                 }
+                if !vm.plugin_contributions.code_generators.is_empty() {
+                    ui.separator();
+                    let generators: Vec<(usize, String)> = vm
+                        .plugin_contributions
+                        .code_generators
+                        .iter()
+                        .enumerate()
+                        .map(|(i, g)| (i, g.name.clone()))
+                        .collect();
+                    for (idx, name) in generators {
+                        if ui.button(name).clicked() {
+                            vm.copy_flow_with_plugin_generator(flow_id, idx);
+                            ui.close();
+                        }
+                    }
+                }
             },
         );
     });

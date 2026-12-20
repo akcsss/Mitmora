@@ -13,7 +13,6 @@ use egui::{
 };
 use mitmora_runtime::{EventService, Runtime, SystemService};
 
-use crate::extensions::UiActionId;
 use crate::icon::app_icon;
 use crate::model::{ActivePage, AppViewModel, McpController};
 use crate::theme::{DesignTokens, ThemePreference, apply_theme};
@@ -79,6 +78,9 @@ impl MitmoraApp {
         let mut vm = AppViewModel::new(runtime, mcp);
         vm.files.dialogs_available = host.supports_file_dialogs();
         vm.about.installs_available = host.supports_application_updates();
+        if host.checks_updates_on_start() {
+            vm.about.schedule_startup_check(std::time::Instant::now());
+        }
         Self {
             vm,
             host,
@@ -233,6 +235,9 @@ impl MitmoraApp {
             ctx.request_repaint_after(interval);
         }
         self.vm.poll_about_tasks();
+        if let Some(wait) = self.vm.poll_startup_update_check() {
+            ctx.request_repaint_after(wait);
+        }
         self.poll_application_update(ctx);
         self.vm.poll_plugin_calls();
         self.vm.poll_detail_jobs();
@@ -449,41 +454,28 @@ impl MitmoraApp {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let shortcuts: Vec<(KeyboardShortcut, UiActionId)> = self
-            .vm
-            .extensions
-            .actions
-            .iter()
-            .filter_map(|entry| {
-                let key = entry.shortcut?;
-                Some((KeyboardShortcut::new(Modifiers::COMMAND, key), entry.id))
-            })
-            .collect();
+        let on_flows = self.vm.active_page == ActivePage::Flows;
+        let shortcuts = self.vm.effective_shortcuts(on_flows);
         for (shortcut, action) in shortcuts {
             if ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
                 self.vm.dispatch_action(action);
             }
         }
-        if self.vm.active_page == ActivePage::Flows {
+        if on_flows {
             self.handle_flow_shortcuts(ctx);
         }
     }
 
-    /// Ctrl+A selects every visible flow, Delete removes the selection and Escape restores a
-    /// maximized detail panel.
+    /// Ctrl+A selects every visible flow and Escape restores a maximized detail panel.
     fn handle_flow_shortcuts(&mut self, ctx: &egui::Context) {
-        let (select_all, delete, escape) = ctx.input_mut(|i| {
+        let (select_all, escape) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::A)),
-                i.consume_key(Modifiers::NONE, Key::Delete),
                 i.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
         if select_all {
             self.vm.select_all_visible();
-        }
-        if delete && (!self.vm.selection.is_empty() || self.vm.selected_flow.is_some()) {
-            self.vm.delete_selected();
         }
         if escape {
             self.vm.detail_maximized = false;

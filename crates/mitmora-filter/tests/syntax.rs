@@ -227,8 +227,52 @@ fn process_filter_matches_the_captured_process_name_or_pid() {
 #[test]
 fn the_filter_table_is_complete() {
     let codes: Vec<&str> = FILTERS.iter().map(|filter| filter.code).collect();
-    assert_eq!(codes.len(), 33);
-    for code in ["q", "s", "b", "websocket", "replays", "marker"] {
+    assert_eq!(codes.len(), 34);
+    for code in ["q", "s", "b", "ext", "websocket", "replays", "marker"] {
         assert!(codes.contains(&code), "{code}");
     }
+}
+
+#[test]
+fn extension_predicate_parses_name_and_optional_arg() {
+    use mitmora_filter::{ContentDecoder, FlowRef};
+    use std::borrow::Cow;
+
+    struct CustomExt;
+    impl ContentDecoder for CustomExt {
+        fn decode<'a>(&self, _encoding: &str, _body: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+            None
+        }
+
+        fn eval_extension(&self, name: &str, arg: Option<&str>, flow: FlowRef<'_>) -> bool {
+            let FlowRef::Http(http) = flow else {
+                return false;
+            };
+            match (name, arg) {
+                ("has_jwt", None) => http.request.headers.get_str("authorization").is_some(),
+                ("header_eq", Some(spec)) => spec
+                    .split_once('=')
+                    .is_some_and(|(k, v)| http.request.headers.get_str(k) == Some(v)),
+                _ => false,
+            }
+        }
+    }
+
+    let mut f = flow();
+    f.request.headers.set("authorization", "Bearer abc");
+    f.request.headers.set("x-env", "staging");
+
+    let f1 = Filter::parse("~ext has_jwt").unwrap();
+    assert!(f1.uses_extension_predicates());
+    assert!(f1.needs_late_fields());
+    assert!(!f1.matches(&f));
+    assert!(f1.matches_with(&f, &CustomExt));
+
+    let f2 = Filter::parse("~ext header_eq:x-env=staging & ~d mitmora.com").unwrap();
+    assert!(f2.matches_with(&f, &CustomExt));
+
+    let f3 = Filter::parse("~ext header_eq:x-env=prod").unwrap();
+    assert!(!f3.matches_with(&f, &CustomExt));
+
+    assert!(Filter::parse("~ext :onlyarg").is_err());
 }

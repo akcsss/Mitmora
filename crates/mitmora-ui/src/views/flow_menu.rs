@@ -22,6 +22,8 @@ pub(crate) enum RowAction {
     DeleteSelected,
     /// Run a plugin action (index into the plugin contributions) on the row or selection.
     Plugin(usize),
+    /// Run a plugin code generator (index into `code_generators`) on the row.
+    CodeGenerator(usize),
 }
 
 /// Context menu of a row; `bulk` is the selection size when the row is part of a
@@ -74,6 +76,15 @@ pub(crate) fn row_context_menu(
                 ui.close();
             }
         }
+        if !vm.plugin_contributions.code_generators.is_empty() {
+            ui.separator();
+            for (idx, generator) in vm.plugin_contributions.code_generators.iter().enumerate() {
+                if ui.button(&generator.name).clicked() {
+                    action = Some(RowAction::CodeGenerator(idx));
+                    ui.close();
+                }
+            }
+        }
     });
     let export = vm.i18n.t("har-export-one");
     if ui
@@ -123,6 +134,10 @@ pub(crate) fn apply_row_action(ui: &Ui, vm: &mut AppViewModel, id: FlowId, actio
                 vec![id]
             };
             vm.run_plugin_action(index, flows);
+        }
+        RowAction::CodeGenerator(index) => {
+            vm.select_flow(Some(id));
+            vm.copy_flow_with_plugin_generator(id, index);
         }
     }
 }

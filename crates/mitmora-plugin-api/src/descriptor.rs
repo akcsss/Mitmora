@@ -36,7 +36,7 @@ use crate::rule::RuleDecl;
 use crate::validate;
 
 /// The plugin API version this build implements. Descriptors state the range they support.
-pub const API_VERSION: Version = Version::new(1, 1, 0);
+pub const API_VERSION: Version = Version::new(1, 2, 0);
 
 /// Where a plugin comes from; it decides what the plugin may be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

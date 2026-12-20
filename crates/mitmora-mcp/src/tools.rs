@@ -334,14 +334,7 @@ impl MitmoraMcpHandler {
             .plugins()
             .into_iter()
             .find(|plugin| &plugin.id == plugin_id)
-            .is_some_and(|plugin| {
-                let permissions = &plugin.permissions;
-                permissions.flows != mitmora_runtime::FlowAccess::Write
-                    && !permissions.storage
-                    && !permissions.clipboard
-                    && !permissions.notifications
-                    && permissions.fetch.is_empty()
-            })
+            .is_some_and(|plugin| permissions_are_side_effect_free(&plugin.permissions))
     }
 
     /// Finds the plugin contribution of `point` whose public name is `name`
@@ -423,6 +416,9 @@ impl MitmoraMcpHandler {
                     .extensions("mitmora.exporter")
                     .unwrap_or_default()
                     .into_iter()
+                    .filter(|(plugin_id, _)| {
+                        !self.read_only || self.plugin_is_side_effect_free(plugin_id)
+                    })
                     .filter_map(|(plugin_id, ext)| {
                         let id = ext.get("id").and_then(Value::as_str)?;
                         Some(json!({
@@ -450,31 +446,49 @@ impl MitmoraMcpHandler {
                         format!("exporter `{exporter}` is disabled in read-only mode"),
                     ));
                 }
-                let ids: Vec<String> = args
+                let raw_ids = args
                     .get("flow_ids")
                     .and_then(Value::as_array)
-                    .ok_or_else(|| invalid("flow_ids", "must be an array of flow IDs"))?
+                    .ok_or_else(|| invalid("flow_ids", "must be an array of flow IDs"))?;
+                if raw_ids.len() > mitmora_runtime::MAX_EXPORTED_FLOWS {
+                    return Err(invalid(
+                        "flow_ids",
+                        &format!(
+                            "cannot export more than {} flows in one call",
+                            mitmora_runtime::MAX_EXPORTED_FLOWS
+                        ),
+                    ));
+                }
+                let ids: Vec<FlowId> = raw_ids
                     .iter()
                     .map(|id| {
                         id.as_str()
-                            .filter(|id| id.parse::<FlowId>().is_ok())
-                            .map(str::to_owned)
+                            .and_then(|id| id.parse::<FlowId>().ok())
                             .ok_or_else(|| invalid("flow_ids", "must contain valid flow IDs"))
                     })
                     .collect::<Result<_, _>>()?;
-                let output = self
+                let exported = self
                     .runtime
-                    .call_plugin_extension(
-                        &plugin_id,
-                        "exporter",
-                        &handler,
-                        &json!({ "flowIds": ids }),
-                    )
+                    .export_flows_with_plugin(&ids, &plugin_id, &handler)
                     .await?;
-                let text = output.as_str().ok_or_else(|| {
-                    ServiceError::new("plugin_script_error", "exporter must return a string")
-                })?;
-                Ok(json!({ "text": text }))
+                let mut out = match String::from_utf8(exported.bytes) {
+                    Ok(text) => json!({ "text": text }),
+                    Err(err) => {
+                        let bytes = err.into_bytes();
+                        let b64 = base64::Engine::encode(
+                            &base64::engine::general_purpose::STANDARD,
+                            &bytes,
+                        );
+                        json!({ "base64": b64 })
+                    }
+                };
+                if let Some(filename) = exported.filename {
+                    out["filename"] = json!(filename);
+                }
+                if let Some(mime_type) = exported.mime_type {
+                    out["mimeType"] = json!(mime_type);
+                }
+                Ok(out)
             }
             "list_flows" => {
                 let filter = args.get("filter").and_then(Value::as_str);
@@ -654,12 +668,7 @@ impl MitmoraMcpHandler {
                         .get("readOnly")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    let is_ro = declared_ro
-                        && perms.flows != mitmora_runtime::FlowAccess::Write
-                        && !perms.storage
-                        && !perms.clipboard
-                        && !perms.notifications
-                        && perms.fetch.is_empty();
+                    let is_ro = declared_ro && permissions_are_side_effect_free(&perms);
                     if self.read_only && !is_ro {
                         return Err(ServiceError::new(
                             "read_only_mode",
@@ -911,6 +920,17 @@ fn schema_req(properties: Value, required: &[&str]) -> JsonObject {
     let mut map = schema_obj(properties);
     map.insert("required".into(), json!(required));
     map
+}
+
+fn permissions_are_side_effect_free(permissions: &mitmora_runtime::Permissions) -> bool {
+    matches!(
+        permissions.flows,
+        mitmora_runtime::FlowAccess::None | mitmora_runtime::FlowAccess::Read
+    ) && !permissions.storage
+        && !permissions.clipboard
+        && !permissions.notifications
+        && permissions.fetch.is_empty()
+        && !permissions.fetch_user_hosts
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, ServiceError> {

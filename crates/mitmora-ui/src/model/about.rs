@@ -1,8 +1,9 @@
 //! About settings: the application version and update check.
 //!
-//! Checks started on entry or by the user run on a worker thread.
+//! Checks started on entry, by the user or shortly after start-up run on a worker thread.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use mitmora_runtime::{ApplicationUpdate, PROJECT_URL, ServiceError};
 use tokio::sync::oneshot;
@@ -11,6 +12,9 @@ use crate::model::AppViewModel;
 
 /// Version of this build.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Delay before the automatic check, so it never competes with start-up work.
+const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(5);
 
 /// Progress of the update check.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -46,6 +50,12 @@ pub struct AboutPage {
     pending: Option<oneshot::Receiver<CheckResult>>,
     pub(crate) installs_available: bool,
     install: InstallState,
+    /// Check automatically shortly after start-up (user preference, on by default).
+    pub check_on_start: bool,
+    /// Version whose status bar notice the user closed; newer versions are announced again.
+    pub dismissed_version: Option<String>,
+    /// When the automatic start-up check is due; armed only by real desktop hosts.
+    startup_due: Option<Instant>,
 }
 
 impl AboutPage {
@@ -93,6 +103,31 @@ impl AboutPage {
         };
         self.pending = None;
         true
+    }
+
+    /// Arms the automatic check, run once [`STARTUP_CHECK_DELAY`] after `now`.
+    pub(crate) fn schedule_startup_check(&mut self, now: Instant) {
+        self.startup_due = Some(now + STARTUP_CHECK_DELAY);
+    }
+
+    /// Newer version to announce in the status bar, unless the user closed that version's notice.
+    pub fn update_notice(&self) -> Option<&str> {
+        match &self.state {
+            UpdateState::Finished(ApplicationUpdate::Available { version, url, .. })
+                if is_project_release(url)
+                    && self.dismissed_version.as_deref() != Some(version.as_str()) =>
+            {
+                Some(version)
+            }
+            _ => None,
+        }
+    }
+
+    /// Hides the status bar notice for the announced version only.
+    pub fn dismiss_update_notice(&mut self) {
+        if let Some(version) = self.update_notice() {
+            self.dismissed_version = Some(version.to_owned());
+        }
     }
 
     /// Release page to open, only when it belongs to the project's own releases.
@@ -196,6 +231,22 @@ impl AppViewModel {
     pub fn poll_about_tasks(&mut self) -> bool {
         self.about.poll()
     }
+
+    /// Starts the scheduled start-up check once due; returns how long to wait otherwise.
+    ///
+    /// The check is silent: a failure only shows on the About page, never as a notice.
+    pub fn poll_startup_update_check(&mut self) -> Option<Duration> {
+        let due = self.about.startup_due?;
+        let now = Instant::now();
+        if now < due {
+            return Some(due - now);
+        }
+        self.about.startup_due = None;
+        if self.about.check_on_start && self.about.state == UpdateState::Idle {
+            self.check_for_update();
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -266,6 +317,38 @@ mod tests {
         assert_eq!(page.release_url(), Some(url.as_str()));
         page.request_install();
         assert_eq!(page.take_install_request(), None);
+    }
+
+    #[test]
+    fn a_dismissed_notice_returns_only_for_a_newer_version() {
+        let mut page = AboutPage::default();
+        assert_eq!(page.update_notice(), None);
+        page.state =
+            UpdateState::Finished(available(&format!("{PROJECT_URL}/releases/tag/v1.1.0")));
+        assert_eq!(page.update_notice(), Some("1.1.0"));
+        page.dismiss_update_notice();
+        assert_eq!(page.dismissed_version.as_deref(), Some("1.1.0"));
+        assert_eq!(page.update_notice(), None);
+        page.state = UpdateState::Finished(ApplicationUpdate::Available {
+            version: "1.2.0".into(),
+            url: format!("{PROJECT_URL}/releases/tag/v1.2.0"),
+            notes: None,
+        });
+        assert_eq!(page.update_notice(), Some("1.2.0"));
+        page.state = UpdateState::Finished(available("https://evil.mitmora/releases/tag/v9"));
+        assert_eq!(
+            page.update_notice(),
+            None,
+            "foreign release pages are never announced"
+        );
+    }
+
+    #[test]
+    fn the_startup_check_waits_for_its_delay() {
+        let mut page = AboutPage::default();
+        let now = Instant::now();
+        page.schedule_startup_check(now);
+        assert_eq!(page.startup_due, Some(now + STARTUP_CHECK_DELAY));
     }
 
     #[test]

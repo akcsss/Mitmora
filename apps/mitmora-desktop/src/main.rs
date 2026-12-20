@@ -220,6 +220,10 @@ impl DesktopHost for DesktopShellHost {
         self.updater.is_some()
     }
 
+    fn checks_updates_on_start(&self) -> bool {
+        true
+    }
+
     fn stage_application_update(&self, version: String, done: mitmora_ui::UpdateStaged) {
         let Some(updater) = self.updater.clone() else {
             done(Err("update-error-package"));

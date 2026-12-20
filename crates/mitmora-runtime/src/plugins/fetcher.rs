@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use mitmora_plugins::{PluginFetchRequest, PluginFetchResponse, PluginFetcher};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -54,6 +56,7 @@ impl RuntimePluginFetcher {
             method: "GET".to_owned(),
             headers: BTreeMap::new(),
             body: None,
+            body_base64: None,
             budget: None,
         })?;
         if !(200..300).contains(&resp.status) {
@@ -70,10 +73,32 @@ impl PluginFetcher for RuntimePluginFetcher {
             .budget
             .map_or(FETCH_TIMEOUT, |left| left.min(FETCH_TIMEOUT));
         let response = self.request(req, MAX_FETCH_BYTES, timeout)?;
+        // Avoid doubling large responses in the 16 MiB QuickJS heap: keep both fields for
+        // small payloads, omit redundant base64 for large valid UTF-8, and omit 3x-expanded
+        // lossy UTF-8 for large binary payloads.
+        const DUAL_REPRESENTATION_LIMIT: usize = 512 << 10;
+        let (body, body_base64) = match String::from_utf8(response.body) {
+            Ok(text) => {
+                let b64 = (text.len() <= DUAL_REPRESENTATION_LIMIT)
+                    .then(|| STANDARD.encode(text.as_bytes()));
+                (text, b64)
+            }
+            Err(err) => {
+                let raw = err.into_bytes();
+                let b64 = Some(STANDARD.encode(&raw));
+                let lossy = if raw.len() <= DUAL_REPRESENTATION_LIMIT {
+                    String::from_utf8_lossy(&raw).into_owned()
+                } else {
+                    String::new()
+                };
+                (lossy, b64)
+            }
+        };
         Ok(PluginFetchResponse {
             status: response.status,
             headers: response.headers,
-            body: String::from_utf8_lossy(&response.body).into_owned(),
+            body,
+            body_base64,
         })
     }
 }
@@ -108,6 +133,7 @@ impl RuntimePluginFetcher {
                     method: "GET".to_owned(),
                     headers: BTreeMap::new(),
                     body: None,
+                    body_base64: None,
                     budget: None,
                 },
                 limit,
@@ -241,7 +267,17 @@ fn build_http1_request(
     } else {
         format!("{host}:{port}")
     };
-    let body_bytes = req.body.as_deref().unwrap_or("").as_bytes();
+    let decoded_body: Vec<u8> = match (&req.body, &req.body_base64) {
+        (Some(_), Some(_)) => {
+            return Err("fetch request cannot specify both `body` and `bodyBase64`".to_owned());
+        }
+        (None, Some(b64)) => STANDARD
+            .decode(b64.trim())
+            .map_err(|e| format!("invalid fetch `bodyBase64`: {e}"))?,
+        (Some(text), None) => text.as_bytes().to_vec(),
+        (None, None) => Vec::new(),
+    };
+    let body_bytes = decoded_body.as_slice();
     let mut out = format!(
         "{} {} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\nUser-Agent: Mitmora/1.0\r\n",
         req.method, path_and_query
@@ -384,6 +420,7 @@ mod tests {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
             body: None,
+            body_base64: None,
             budget: None,
         }
     }

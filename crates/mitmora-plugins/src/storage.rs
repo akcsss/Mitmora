@@ -15,6 +15,8 @@ const MAX_KV_KEYS: usize = 256;
 const MAX_KV_BYTES: usize = 1 << 20;
 /// Maximum log entries kept in memory per plugin.
 const MAX_LOG_ENTRIES: usize = 200;
+/// Maximum UTF-8 bytes stored per individual log entry (4 KiB).
+const MAX_LOG_MESSAGE_BYTES: usize = 4096;
 
 /// Severity level of a plugin log entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,12 +49,13 @@ pub struct PluginLogBuffer {
 }
 
 impl PluginLogBuffer {
-    /// Appends one entry, dropping the oldest when full.
+    /// Appends one entry, truncating oversized messages and dropping the oldest when full.
     pub fn push(&self, level: PluginLogLevel, message: impl Into<String>) {
         let timestamp_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
+        let message = truncate_log_message(message.into());
         let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.len() >= MAX_LOG_ENTRIES {
             guard.pop_front();
@@ -60,8 +63,16 @@ impl PluginLogBuffer {
         guard.push_back(PluginLogEntry {
             timestamp_ms,
             level,
-            message: message.into(),
+            message,
         });
+    }
+
+    /// Whether no entries are currently stored.
+    pub fn is_empty(&self) -> bool {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
     }
 
     /// Returns a snapshot of all recorded log entries (oldest first).
@@ -81,6 +92,19 @@ impl PluginLogBuffer {
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
     }
+}
+
+fn truncate_log_message(mut message: String) -> String {
+    if message.len() <= MAX_LOG_MESSAGE_BYTES {
+        return message;
+    }
+    let mut end = MAX_LOG_MESSAGE_BYTES;
+    while end > 0 && !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    message.truncate(end);
+    message.push_str("… [truncated]");
+    message
 }
 
 /// Per-plugin private key-value store, optionally persisted as JSON on disk.

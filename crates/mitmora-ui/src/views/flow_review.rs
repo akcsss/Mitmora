@@ -2,8 +2,7 @@
 
 use egui::{Align, Button, Context, Id, Layout, Modal, RichText, Ui, vec2};
 
-use crate::model::review::FlowReview;
-use crate::model::review::ReviewSummary;
+use crate::model::review::{ExportTarget, FlowReview, ReviewSummary};
 use crate::model::{AppViewModel, format_size};
 use crate::theme::DesignTokens;
 use crate::views::widgets::{CONTROL_HEIGHT, primary_button, subtle_button};
@@ -14,7 +13,7 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
         return;
     };
     let response = Modal::new(Id::new("flow-review")).show(ctx, |ui| {
-        ui.set_width((ctx.content_rect().width() - 64.0).clamp(240.0, 400.0));
+        ui.set_width((ctx.content_rect().width() - 64.0).clamp(240.0, 420.0));
         let t = &vm.i18n;
         match review {
             ReviewSummary::Clear {
@@ -35,13 +34,15 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
                 ui.label(t.t("flows-clear-warning"));
             }
             ReviewSummary::Export(stats) => {
-                let Some(FlowReview::Export(batch, format)) = &mut vm.flow_review else {
+                let plugin_exporters = vm.plugin_contributions.exporters.clone();
+                let Some(FlowReview::Export(batch, target)) = &mut vm.flow_review else {
                     return None;
                 };
-                ui.heading(t.t_with(
-                    "har-review-title",
-                    &[("count", batch.count(*format) as i64)],
-                ));
+                let count = match target {
+                    ExportTarget::Builtin(format) => batch.count(*format),
+                    ExportTarget::Plugin(_) => batch.count(BatchFormat::Mitm),
+                };
+                ui.heading(t.t_with("har-review-title", &[("count", count as i64)]));
                 ui.horizontal_wrapped(|ui| {
                     for (choice, name) in [
                         (BatchFormat::Har, "HAR"),
@@ -49,7 +50,11 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
                         (BatchFormat::Http, "HTTP"),
                         (BatchFormat::Curl, "cURL"),
                     ] {
-                        ui.selectable_value(format, choice, name);
+                        ui.selectable_value(target, ExportTarget::Builtin(choice), name);
+                    }
+                    for exporter in plugin_exporters {
+                        let label = exporter.name.clone();
+                        ui.selectable_value(target, ExportTarget::Plugin(exporter), label);
                     }
                 });
                 ui.label(t.t_text(
@@ -59,17 +64,20 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
                         ("response", &format_size(batch.response_bytes)),
                     ],
                 ));
-                if *format == BatchFormat::Mitm {
-                    ui.label(t.t_with("export-native", &[("count", stats.excluded as i64)]));
-                } else {
-                    ui.label(t.t_with(
-                        "har-review-summary",
-                        &[
-                            ("truncated", stats.truncated as i64),
-                            ("incomplete", stats.incomplete as i64),
-                            ("excluded", stats.excluded as i64),
-                        ],
-                    ));
+                match target {
+                    ExportTarget::Builtin(BatchFormat::Mitm) | ExportTarget::Plugin(_) => {
+                        ui.label(t.t_with("export-native", &[("count", stats.excluded as i64)]));
+                    }
+                    ExportTarget::Builtin(_) => {
+                        ui.label(t.t_with(
+                            "har-review-summary",
+                            &[
+                                ("truncated", stats.truncated as i64),
+                                ("incomplete", stats.incomplete as i64),
+                                ("excluded", stats.excluded as i64),
+                            ],
+                        ));
+                    }
                 }
                 if stats.truncated > 0 {
                     ui.colored_label(tokens.warning_fg, t.t("har-review-truncated"));
@@ -117,11 +125,21 @@ fn confirm_button(
                 .min_size(vec2(0.0, CONTROL_HEIGHT)),
             )
             .clicked(),
-        ReviewSummary::Export(_) => ui
-            .add_enabled_ui(matches!(&vm.flow_review, Some(FlowReview::Export(batch, format)) if batch.count(*format) > 0), |ui| {
+        ReviewSummary::Export(_) => {
+            let can_save = match &vm.flow_review {
+                Some(FlowReview::Export(batch, ExportTarget::Builtin(format))) => {
+                    batch.count(*format) > 0
+                }
+                Some(FlowReview::Export(batch, ExportTarget::Plugin(_))) => {
+                    batch.count(BatchFormat::Mitm) > 0
+                }
+                _ => false,
+            };
+            ui.add_enabled_ui(can_save, |ui| {
                 primary_button(ui, &vm.i18n.t("har-review-save"), tokens)
             })
             .inner
-            .clicked(),
+            .clicked()
+        }
     }
 }

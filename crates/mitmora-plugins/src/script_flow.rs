@@ -107,6 +107,19 @@ struct FlowHookPatch {
     message_text: Option<String>,
 }
 
+impl FlowHookPatch {
+    /// Whether the patch attempts traffic mutations that require `flows: write`.
+    fn has_write_mutations(&self) -> bool {
+        self.request.is_some()
+            || self.response.is_some()
+            || self.respond.is_some()
+            || self.kill
+            || self.intercept
+            || self.drop_message
+            || self.message_text.is_some()
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RequestPatch {
@@ -157,13 +170,6 @@ impl FlowHookHandler for ScriptFlowHook {
     async fn http(&self, stage: HookName, flow: &mut HttpFlow) {
         let access = self.runtime.permissions().flows;
         if access == FlowAccess::None {
-            self.runtime.logs().push(
-                PluginLogLevel::Warn,
-                format!(
-                    "flow hook `{}` skipped: `flows` permission is `none`",
-                    self.id
-                ),
-            );
             return;
         }
         let snapshot = snapshot_http(stage, flow);
@@ -178,10 +184,25 @@ impl FlowHookHandler for ScriptFlowHook {
             Ok(v) => v,
             Err(_) => return, // Discard all mutations on error or timeout.
         };
-        if !self.activation.is_active() || value.is_null() || access != FlowAccess::Write {
+        if !self.activation.is_active() || value.is_null() || access < FlowAccess::Annotate {
             return;
         }
         match serde_json::from_value::<FlowHookPatch>(value) {
+            Ok(patch) if access == FlowAccess::Annotate => {
+                if patch.has_write_mutations() {
+                    let msg = format!(
+                        "flow hook `{}` ignored traffic mutations because `flows` permission is `annotate`",
+                        self.id
+                    );
+                    self.runtime.logs().push(PluginLogLevel::Warn, msg);
+                }
+                if let Some(mark) = patch.mark {
+                    flow.marked = mark;
+                }
+                if let Some(comment) = patch.comment {
+                    flow.comment = comment;
+                }
+            }
             Ok(patch) => {
                 if matches!(stage, HookName::Request | HookName::RequestHeaders)
                     && patch.response.is_some()
@@ -239,10 +260,28 @@ impl FlowHookHandler for ScriptFlowHook {
         else {
             return;
         };
-        if !self.activation.is_active() || value.is_null() || access != FlowAccess::Write {
+        if !self.activation.is_active() || value.is_null() || access < FlowAccess::Annotate {
             return;
         }
         if let Ok(patch) = serde_json::from_value::<FlowHookPatch>(value) {
+            if let Some(mark) = patch.mark.clone() {
+                flow.marked = mark;
+            }
+            if let Some(comment) = patch.comment.clone() {
+                flow.comment = comment;
+            }
+            if access == FlowAccess::Annotate {
+                if patch.has_write_mutations() {
+                    self.runtime.logs().push(
+                        PluginLogLevel::Warn,
+                        format!(
+                            "flow hook `{}` ignored TCP mutations because `flows` permission is `annotate`",
+                            self.id
+                        ),
+                    );
+                }
+                return;
+            }
             if patch.kill {
                 flow.error = Some(FlowError::killed(now_secs()));
             }

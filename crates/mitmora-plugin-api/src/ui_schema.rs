@@ -3,7 +3,7 @@
 //! Plugins never draw `egui` directly; they emit a tree of [`UiNode`] values that `mitmora-ui`
 //! renders using the active design tokens.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// A declarative UI node rendered by the host UI using the active theme.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +37,9 @@ pub enum UiNode {
         columns: Vec<String>,
         /// Row values (same length as `columns`).
         rows: Vec<Vec<String>>,
+        /// Optional relative column width weights (same length as `columns`; 0 means default).
+        #[serde(default, deserialize_with = "de_clamped_u8_vec")]
+        weights: Vec<u8>,
     },
     /// Compact status pill badge.
     Badge {
@@ -66,7 +69,8 @@ pub enum UiNode {
     },
     /// Rows that can dispatch a callback with their stable value.
     ActionTable {
-        /// Column headings, with an optional empty heading for the action.
+        /// Column headings for data columns (an optional trailing empty heading for the action
+        /// column is also accepted).
         columns: Vec<String>,
         /// Rows to display.
         rows: Vec<ActionRow>,
@@ -74,6 +78,40 @@ pub enum UiNode {
         label: String,
         /// Callback identifier.
         action: String,
+        /// Optional relative column width weights (for data columns; 0 means default).
+        #[serde(default, deserialize_with = "de_clamped_u8_vec")]
+        weights: Vec<u8>,
+    },
+    /// Collapsible section with a title and nested nodes.
+    Collapsible {
+        /// Section title.
+        title: String,
+        /// Whether the section starts expanded.
+        #[serde(default)]
+        open: bool,
+        /// Child nodes shown while expanded.
+        children: Vec<UiNode>,
+    },
+    /// Tab strip switching between named child views.
+    Tabs {
+        /// Stable identity for persisting the selected tab.
+        id: String,
+        /// Tabs rendered in order.
+        tabs: Vec<TabItem>,
+    },
+    /// Horizontal progress or proportion bar (`value` clamped to `0..=100`).
+    Bar {
+        /// Bar label.
+        label: String,
+        /// Percentage fill in `0..=100` (accepts integer or floating-point numbers and clamps).
+        #[serde(deserialize_with = "de_clamped_percent")]
+        value: u8,
+        /// Optional trailing detail text (e.g. `"42 ms"` or `"3 / 10"`).
+        #[serde(default)]
+        detail: Option<String>,
+        /// Semantic color tone.
+        #[serde(default)]
+        tone: TextTone,
     },
     /// Horizontal divider line.
     Divider,
@@ -87,6 +125,17 @@ pub enum UiNode {
         /// Child nodes in left-to-right order.
         children: Vec<UiNode>,
     },
+}
+
+/// One tab inside [`UiNode::Tabs`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabItem {
+    /// Stable tab identifier.
+    pub id: String,
+    /// Visible tab label.
+    pub label: String,
+    /// Tab body.
+    pub content: Box<UiNode>,
 }
 
 /// A labeled input in a plugin form.
@@ -109,6 +158,34 @@ pub enum FormControl {
     Text {
         /// Initial text.
         value: String,
+    },
+    /// A multi-line text input.
+    Textarea {
+        /// Initial text.
+        value: String,
+        /// Optional desired visible line count (clamped by the UI).
+        #[serde(default, deserialize_with = "de_opt_clamped_u8")]
+        rows: Option<u8>,
+    },
+    /// A masked single-line secret input (e.g. API key or token).
+    Secret {
+        /// Initial secret value.
+        value: String,
+    },
+    /// A signed integer input.
+    Number {
+        /// Initial numeric value.
+        #[serde(deserialize_with = "de_rounded_i64")]
+        value: i64,
+        /// Optional inclusive lower bound.
+        #[serde(default, deserialize_with = "de_opt_rounded_i64")]
+        min: Option<i64>,
+        /// Optional inclusive upper bound.
+        #[serde(default, deserialize_with = "de_opt_rounded_i64")]
+        max: Option<i64>,
+        /// Optional increment step.
+        #[serde(default, deserialize_with = "de_opt_rounded_i64")]
+        step: Option<i64>,
     },
     /// A boolean checkbox.
     Checkbox {
@@ -163,6 +240,64 @@ pub enum TextTone {
     Error,
 }
 
+fn clamp_number_to_u8(val: f64, max: u8) -> Result<u8, &'static str> {
+    if !val.is_finite() {
+        return Err("expected a finite number");
+    }
+    Ok(val.round().clamp(0.0, f64::from(max)) as u8)
+}
+
+fn de_clamped_percent<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = f64::deserialize(deserializer)?;
+    clamp_number_to_u8(val, 100).map_err(serde::de::Error::custom)
+}
+
+fn de_opt_clamped_u8<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<f64>::deserialize(deserializer)?;
+    val.map(|n| clamp_number_to_u8(n, u8::MAX).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+fn de_clamped_u8_vec<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Vec::<f64>::deserialize(deserializer)?;
+    raw.into_iter()
+        .map(|n| clamp_number_to_u8(n, u8::MAX).map_err(serde::de::Error::custom))
+        .collect()
+}
+
+fn round_finite_i64(val: f64) -> Result<i64, &'static str> {
+    if !val.is_finite() {
+        return Err("expected a finite number");
+    }
+    Ok(val.round().clamp(i64::MIN as f64, i64::MAX as f64) as i64)
+}
+
+fn de_rounded_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = f64::deserialize(deserializer)?;
+    round_finite_i64(val).map_err(serde::de::Error::custom)
+}
+
+fn de_opt_rounded_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<f64>::deserialize(deserializer)?;
+    val.map(|n| round_finite_i64(n).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +323,98 @@ mod tests {
         let json = serde_json::to_string(&tree).unwrap();
         let back: UiNode = serde_json::from_str(&json).unwrap();
         assert_eq!(back, tree);
+    }
+
+    #[test]
+    fn round_trips_v1_2_nodes_and_form_controls() {
+        let tree = UiNode::Column {
+            children: vec![
+                UiNode::Collapsible {
+                    title: "Details".into(),
+                    open: true,
+                    children: vec![UiNode::Bar {
+                        label: "TTFB".into(),
+                        value: 65,
+                        detail: Some("130 ms".into()),
+                        tone: TextTone::Accent,
+                    }],
+                },
+                UiNode::Tabs {
+                    id: "inspect".into(),
+                    tabs: vec![TabItem {
+                        id: "raw".into(),
+                        label: "Raw".into(),
+                        content: Box::new(UiNode::Code {
+                            language: Some("json".into()),
+                            content: r#"{"ok":true}"#.into(),
+                        }),
+                    }],
+                },
+                UiNode::Table {
+                    columns: vec!["Key".into(), "Value".into()],
+                    rows: vec![vec!["a".into(), "1".into()]],
+                    weights: vec![1, 3],
+                },
+                UiNode::Form {
+                    id: "cfg".into(),
+                    label: "Save".into(),
+                    action: "save".into(),
+                    fields: vec![
+                        FormField {
+                            id: "key".into(),
+                            label: "API Key".into(),
+                            control: FormControl::Secret {
+                                value: "sk-123".into(),
+                            },
+                        },
+                        FormField {
+                            id: "notes".into(),
+                            label: "Notes".into(),
+                            control: FormControl::Textarea {
+                                value: "line1\nline2".into(),
+                                rows: Some(4),
+                            },
+                        },
+                        FormField {
+                            id: "timeout".into(),
+                            label: "Timeout".into(),
+                            control: FormControl::Number {
+                                value: 5000,
+                                min: Some(100),
+                                max: Some(60_000),
+                                step: Some(100),
+                            },
+                        },
+                    ],
+                },
+            ],
+        };
+        let json = serde_json::to_string(&tree).unwrap();
+        let back: UiNode = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, tree);
+    }
+
+    #[test]
+    fn numeric_ui_fields_accept_floats_and_clamp_gracefully() {
+        let raw = r#"{
+            "type": "column",
+            "children": [
+                { "type": "bar", "label": "Ratio", "value": 65.6 },
+                { "type": "bar", "label": "Negative", "value": -12.3 },
+                { "type": "bar", "label": "Overflow", "value": 300 },
+                { "type": "table", "columns": ["A", "B"], "rows": [], "weights": [1.4, 999] }
+            ]
+        }"#;
+        let parsed: UiNode = serde_json::from_str(raw).unwrap();
+        let UiNode::Column { children } = parsed else {
+            panic!("expected column");
+        };
+        assert!(matches!(children[0], UiNode::Bar { value: 66, .. }));
+        assert!(matches!(children[1], UiNode::Bar { value: 0, .. }));
+        assert!(matches!(children[2], UiNode::Bar { value: 100, .. }));
+        assert!(matches!(
+            &children[3],
+            UiNode::Table { weights, .. } if weights == &[1, 255]
+        ));
     }
 }

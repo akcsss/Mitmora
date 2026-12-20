@@ -16,7 +16,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use mitmora_plugin_api::PluginId;
+use mitmora_plugin_api::{HostPattern, PluginId};
 use mitmora_proxy::Options;
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,8 @@ pub(crate) struct PluginSettings {
     pub(crate) disabled: BTreeSet<PluginId>,
     pub(crate) order: Vec<PluginId>,
     pub(crate) repositories: Vec<String>,
+    /// User-granted extra outbound hosts for plugins declaring `fetchUserHosts: true`.
+    pub(crate) fetch_hosts: BTreeMap<PluginId, Vec<HostPattern>>,
 }
 
 /// Everything persisted in `settings.json`.

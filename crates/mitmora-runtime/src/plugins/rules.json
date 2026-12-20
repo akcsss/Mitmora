@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "Map local, map remote, header and body rewriting, block list, anticache, anticomp and sticky cookies, configured with the mitmproxy options of the same names.",
   "compatibility": { "apiVersion": "^1" },
+  "permissions": { "flows": "write" },
   "extensions": {
     "mitmora.flowHook": [
       {

@@ -33,7 +33,7 @@ pub(crate) mod websocket;
 pub(crate) mod worker;
 
 pub use about::{APP_VERSION, AboutPage, UpdateState};
-pub use appearance::{PluginTheme, ThemeChoice};
+pub use appearance::{KeymapChoice, PluginKeymap, PluginTheme, ThemeChoice};
 pub use capture::{CaptureKind, CaptureState, DEFAULT_WIREGUARD_PORT, QrMatrix, WireGuardBind};
 pub use clock::format_clock;
 pub use files::{FileDialogRequest, FileTasks, FlowScope, PickedFiles};
@@ -41,8 +41,9 @@ pub use hosts::{HostList, HostSort, HostStats};
 pub use plugin_catalog::CatalogAction;
 pub(crate) use plugin_ext::job::JobStatus;
 pub use plugin_ext::{
-    ActionEffects, PLUGIN_VIEW_PREFIX, PluginActionItem, PluginContentView, PluginContributions,
-    PluginDetailTab, PluginTabView, PluginTasks, PluginTool,
+    ActionEffects, PLUGIN_VIEW_PREFIX, PluginActionItem, PluginCodeGenerator, PluginContentView,
+    PluginContributions, PluginDetailTab, PluginExporter, PluginImporter, PluginTabView,
+    PluginTasks, PluginTool,
 };
 pub use plugins::{
     InstallPathKind, PendingInstall, PluginNotice, PluginPage, PluginTab, PluginTask, reorder,

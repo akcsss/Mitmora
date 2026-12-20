@@ -9,7 +9,7 @@ use crate::model::{APP_VERSION, ActivePage, AppViewModel, UpdateState};
 use crate::theme::DesignTokens;
 use crate::views::widgets::{
     card_header, centered_column, page_header, page_title, primary_button, row_divider,
-    section_card, subtle_button, two_col_row,
+    section_card, subtle_button, title_block, toggle_switch, two_col_row,
 };
 use crate::views::{capture, plugins, release_notes};
 
@@ -92,6 +92,8 @@ pub(crate) fn show_about(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignToke
             ui.add_space(4.0);
             release_notes::show(ui, notes, tokens);
         }
+        row_divider(ui, tokens);
+        auto_check_row(ui, vm, tokens);
         action
     });
     match identity.or(update) {
@@ -103,6 +105,22 @@ pub(crate) fn show_about(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignToke
         }
         Some(AboutAction::Install) => vm.about.request_install(),
         None => {}
+    }
+}
+
+/// "Check for updates on start-up" switch; takes effect from the next launch.
+fn auto_check_row(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
+    let title = vm.i18n.t("update-auto-check");
+    let desc = vm.i18n.t("update-auto-check-desc");
+    let mut on = vm.about.check_on_start;
+    let changed = two_col_row(
+        ui,
+        52.0,
+        |ui| title_block(ui, &title, None, &desc, tokens),
+        |ui| toggle_switch(ui, &mut on, &title, tokens).changed(),
+    );
+    if changed {
+        vm.about.check_on_start = on;
     }
 }
 

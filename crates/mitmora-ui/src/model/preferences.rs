@@ -7,7 +7,7 @@
 use mitmora_runtime::SystemService as _;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AppViewModel, HostSort, ThemeChoice};
+use crate::model::{AppViewModel, HostSort, KeymapChoice, ThemeChoice};
 use crate::theme::ThemePreference;
 
 /// The saved preferences; absent fields keep the defaults.
@@ -32,6 +32,8 @@ pub struct UiPreferences {
     pub theme: Option<String>,
     /// Key of the plugin theme in use, if any.
     pub plugin_theme: Option<String>,
+    /// Key of the plugin keymap in use, if any.
+    pub plugin_keymap: Option<String>,
     /// Interface language code (built in or from a language pack).
     pub language: Option<String>,
     /// Hosts pinned to the top of the host list.
@@ -46,6 +48,10 @@ pub struct UiPreferences {
     pub mcp_read_only: Option<bool>,
     /// Whether the MCP server requires a token.
     pub mcp_require_token: Option<bool>,
+    /// Whether to check for updates shortly after start-up (`None` means on).
+    pub check_updates_on_start: Option<bool>,
+    /// Version whose update notice the user closed.
+    pub dismissed_update: Option<String>,
 }
 
 fn theme_name(theme: ThemePreference) -> &'static str {
@@ -90,6 +96,7 @@ impl AppViewModel {
             saved_filters: self.saved_filters.clone(),
             theme: Some(theme_name(self.theme_pref).to_owned()),
             plugin_theme: self.plugin_theme.clone(),
+            plugin_keymap: self.plugin_keymap.clone(),
             language: Some(self.i18n.language_code().to_owned()),
             pinned_hosts: self.hosts.pinned_hosts(),
             host_sort: Some(sort.to_owned()),
@@ -97,6 +104,8 @@ impl AppViewModel {
             mcp_port: self.mcp_port_input.trim().parse().ok(),
             mcp_read_only: Some(self.mcp_read_only_input),
             mcp_require_token: Some(self.mcp_require_token_input),
+            check_updates_on_start: Some(self.about.check_on_start),
+            dismissed_update: self.about.dismissed_version.clone(),
         }
     }
 
@@ -116,6 +125,9 @@ impl AppViewModel {
         }
         if let Some(key) = prefs.plugin_theme.clone() {
             self.set_theme_choice(ThemeChoice::Plugin(key));
+        }
+        if let Some(key) = prefs.plugin_keymap.clone() {
+            self.set_keymap_choice(KeymapChoice::Plugin(key));
         }
         if let Some(code) = &prefs.language {
             self.i18n.set_language(code);
@@ -141,6 +153,8 @@ impl AppViewModel {
         if prefs.host_sort.as_deref() == Some("name") {
             self.hosts.set_sort(HostSort::Name);
         }
+        self.about.check_on_start = prefs.check_updates_on_start.unwrap_or(true);
+        self.about.dismissed_version = prefs.dismissed_update;
         if let Some(close_to_tray) = prefs.close_to_tray {
             self.close_to_tray = close_to_tray;
         }

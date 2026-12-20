@@ -68,6 +68,7 @@ impl PluginFetcher for MockFetcher {
             status: 200,
             headers: BTreeMap::from([("x-mock".into(), "yes".into())]),
             body: format!("fetched:{}", req.url),
+            body_base64: None,
         })
     }
 }
@@ -162,6 +163,7 @@ async fn script_plugin_rewrites_matching_flow_and_enforces_permissions() {
             bus: Some(bus),
             clipboard: None,
             fetcher: Some(Arc::new(MockFetcher)),
+            user_fetch_allowed: None,
             flows: None,
         })
         .build();

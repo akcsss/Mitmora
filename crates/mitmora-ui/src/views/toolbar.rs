@@ -213,6 +213,23 @@ fn show_more_menu(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
             vm.request_capture_import();
             ui.close();
         }
+        if !vm.plugin_contributions.importers.is_empty() {
+            let importers: Vec<(usize, String)> = vm
+                .plugin_contributions
+                .importers
+                .iter()
+                .enumerate()
+                .map(|(i, imp)| (i, imp.name.clone()))
+                .collect();
+            ui.menu_button(vm.i18n.t("plugin-import-menu"), |ui| {
+                for (idx, name) in importers {
+                    if ui.add_enabled(enabled, egui::Button::new(name)).clicked() {
+                        vm.request_plugin_import(idx);
+                        ui.close();
+                    }
+                }
+            });
+        }
         ui.label(
             RichText::new(vm.i18n.t("har-drop-hint"))
                 .size(11.5)

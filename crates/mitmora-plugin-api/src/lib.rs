@@ -34,9 +34,9 @@ pub use extension::{
 pub use id::{
     CORE_NAMESPACE, ExtensionPointName, LocalId, OFFICIAL_NAMESPACE, PluginId, ResourcePath,
 };
-pub use permissions::{FlowAccess, HostPattern, Permissions};
+pub use permissions::{FlowAccess, HostPattern, PermissionDelta, Permissions};
 pub use repository::{PluginUpdate, RepositoryIndex, RepositoryPlugin};
 pub use resources::{KeymapDecl, KeymapFile, LocaleDecl, ThemeDecl};
 pub use rule::{RuleAction, RuleDecl};
 pub use semver::{Version, VersionReq};
-pub use ui_schema::{ActionRow, FormControl, FormField, SelectOption, TextTone, UiNode};
+pub use ui_schema::{ActionRow, FormControl, FormField, SelectOption, TabItem, TextTone, UiNode};

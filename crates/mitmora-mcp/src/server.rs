@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 
 use crate::security::{client_config_json, generate_token, validate_request};
 use crate::tools::MitmoraMcpHandler;
-use crate::{Error, MCP_ENDPOINT_PATH};
+use crate::{Error, MCP_ENDPOINT_PATH, McpPlugin};
 
 // The file tools carry at most 16 MiB decoded. Allow for Base64 expansion and JSON framing.
 const MAX_REQUEST_BYTES: usize = 24 * 1024 * 1024;
@@ -167,6 +167,7 @@ pub async fn start_server(
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let expected_token = token.clone().map(Arc::<str>::from);
 
+    let runtime_for_shutdown = Arc::clone(&runtime);
     let task = tokio::spawn(async move {
         let mut connections = tokio::task::JoinSet::new();
         loop {
@@ -204,7 +205,21 @@ pub async fn start_server(
             }
         }
         connections.shutdown().await;
+        runtime_for_shutdown.push_plugin_log(
+            McpPlugin::ID,
+            mitmora_runtime::PluginLogLevel::Info,
+            format!("MCP server stopped (was http://{local_addr}{MCP_ENDPOINT_PATH})"),
+        );
     });
+
+    runtime.push_plugin_log(
+        McpPlugin::ID,
+        mitmora_runtime::PluginLogLevel::Info,
+        format!(
+            "MCP server listening on http://{local_addr}{MCP_ENDPOINT_PATH} ({})",
+            if read_only { "read-only" } else { "read-write" }
+        ),
+    );
 
     tracing::info!(
         url = %format!("http://{local_addr}{MCP_ENDPOINT_PATH}"),

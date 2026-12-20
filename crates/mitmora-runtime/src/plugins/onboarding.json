@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "Serves the CA certificate download page at c.mitmora.com.",
   "compatibility": { "apiVersion": "^1.0.0" },
+  "permissions": { "flows": "write" },
   "extensions": {
     "mitmora.flowHook": [
       {

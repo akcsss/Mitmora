@@ -1,21 +1,22 @@
 //! The plugin registry: loads bundled, resource and QuickJS script plugins, resolves
 //! dependencies, validates resources and answers which extensions are active.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use mitmora_contentview::{Line, Span, TokenKind, View};
 use mitmora_filter::Filter;
 use mitmora_plugin_api::{
-    API_VERSION, Descriptor, Error as DescriptorError, ExtensionPointName, Origin, PluginId,
-    PluginKind, RawExtension, RuleDecl, UiNode, Version,
+    API_VERSION, Descriptor, Error as DescriptorError, ExtensionPointName, FlowAccess, Origin,
+    PluginId, PluginKind, RawExtension, RuleDecl, UiNode, Version,
 };
 use serde::Deserialize;
 
 use crate::PluginActivation;
+use crate::body::MAX_SCRIPT_BODY_BYTES;
 use crate::builtin::{BuiltinPlugin, FlowHookHandler};
 use crate::bus::BusEvent;
 use crate::dispatch::{FlowHookAddon, Hook};
@@ -23,12 +24,79 @@ use crate::resolve::{LoadFailure, PluginStatus, resolve};
 use crate::resources::{
     LoadedKeymap, LoadedLocale, LoadedTheme, load_external_resources, read_plugin_text,
 };
-use crate::script::{ScriptError, ScriptHostCallbacks, ScriptLimits, ScriptRuntime};
+use crate::script::{
+    ExtensionSnapshot, ExtensionSnapshotEntry, ScriptError, ScriptHostCallbacks, ScriptLimits,
+    ScriptRuntime,
+};
 use crate::script_flow::ScriptFlowHook;
-use crate::storage::{PluginKvStore, PluginLogBuffer, PluginLogEntry};
+use crate::storage::{PluginKvStore, PluginLogBuffer, PluginLogEntry, PluginLogLevel};
+use crate::util;
 
 /// Maximum JavaScript entry file size accepted for a script plugin (4 MiB).
 const MAX_SCRIPT_BYTES: usize = 4 << 20;
+/// Maximum number of flows accepted from a single `mitmora.importer` invocation.
+pub const MAX_IMPORTED_FLOWS: usize = 5_000;
+/// Maximum byte length accepted from a `mitmora.exporter` output (16 MiB).
+pub const MAX_EXPORT_BYTES: usize = 16 << 20;
+
+/// Bytes returned by a `mitmora.exporter` script handler.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginExportData {
+    /// Raw exported bytes (UTF-8 text or decoded Base64 binary).
+    pub bytes: Vec<u8>,
+    /// Optional suggested file name returned by the script.
+    pub filename: Option<String>,
+    /// Optional MIME type returned by the script.
+    pub mime_type: Option<String>,
+}
+
+/// One HTTP flow returned by a `mitmora.importer` script handler.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedFlowSpec {
+    /// HTTP request method (defaults to `GET`).
+    #[serde(default = "default_import_method")]
+    pub method: String,
+    /// Full request URL (`http://...` or `https://...`).
+    pub url: String,
+    /// Optional request headers.
+    #[serde(default)]
+    pub request_headers: Vec<(String, String)>,
+    /// Optional UTF-8 request body.
+    #[serde(default)]
+    pub request_body_text: Option<String>,
+    /// Optional Base64-encoded binary request body.
+    #[serde(default)]
+    pub request_body_base64: Option<String>,
+    /// Optional response status code (omit for request-only flows).
+    #[serde(default)]
+    pub status_code: Option<u16>,
+    /// Optional response reason phrase.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// Optional response headers.
+    #[serde(default)]
+    pub response_headers: Vec<(String, String)>,
+    /// Optional UTF-8 response body.
+    #[serde(default)]
+    pub response_body_text: Option<String>,
+    /// Optional Base64-encoded binary response body.
+    #[serde(default)]
+    pub response_body_base64: Option<String>,
+    /// Optional flow comment.
+    #[serde(default)]
+    pub comment: Option<String>,
+    /// Optional flow marker.
+    #[serde(default)]
+    pub mark: Option<String>,
+    /// Optional Unix timestamp in seconds.
+    #[serde(default)]
+    pub timestamp: Option<f64>,
+}
+
+fn default_import_method() -> String {
+    "GET".to_owned()
+}
 
 /// A plugin whose descriptor could not even be read.
 #[derive(Debug)]
@@ -174,6 +242,7 @@ pub struct PluginHostBuilder {
     data_dir: Option<PathBuf>,
     script_limits: ScriptLimits,
     callbacks: ScriptHostCallbacks,
+    preserved_logs: HashMap<PluginId, Arc<PluginLogBuffer>>,
 }
 
 impl PluginHostBuilder {
@@ -228,6 +297,12 @@ impl PluginHostBuilder {
     /// Supplies host callbacks (`MessageBus`, clipboard, restricted `fetch`) for script plugins.
     pub fn callbacks(mut self, callbacks: ScriptHostCallbacks) -> Self {
         self.callbacks = callbacks;
+        self
+    }
+
+    /// Reuses existing per-plugin log buffers across host reloads so runtime history is retained.
+    pub fn preserve_logs(mut self, logs: HashMap<PluginId, Arc<PluginLogBuffer>>) -> Self {
+        self.preserved_logs = logs;
         self
     }
 
@@ -361,17 +436,26 @@ impl PluginHostBuilder {
         }
         let logs: Vec<Arc<PluginLogBuffer>> = candidates
             .iter()
-            .map(|_| Arc::new(PluginLogBuffer::default()))
+            .map(|(desc, _)| {
+                self.preserved_logs
+                    .get(desc.id())
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(PluginLogBuffer::default()))
+            })
             .collect();
 
         // Scripts start in load order. A script that fails to start fails like an unmet
         // dependency, so the plugins requiring it do not load either: resolve
         // again with the failure and go on from there.
+        let extensions_snapshot: Arc<ExtensionSnapshot> = Arc::new(RwLock::new(BTreeMap::new()));
         let mut runtimes: Vec<Option<Result<ScriptRuntime, String>>> =
             candidates.iter().map(|_| None).collect();
         let resolution = loop {
             let descriptors: Vec<&Descriptor> = candidates.iter().map(|(d, _)| d).collect();
             let resolution = resolve(&descriptors, preset.clone());
+            // Keep the discovery snapshot populated before spawning scripts so top-level init
+            // code calling `mitmora.extensions.list` sees the currently resolved plugins.
+            populate_provisional_snapshot(&extensions_snapshot, &candidates, &resolution.order);
             let failed = resolution.order.iter().copied().find_map(|index| {
                 let (descriptor, source) = &candidates[index];
                 let CandidateSource::ExternalDir(root) = source else {
@@ -387,6 +471,7 @@ impl PluginHostBuilder {
                     self.script_limits,
                     Arc::clone(&logs[index]),
                     self.callbacks.clone(),
+                    Arc::clone(&extensions_snapshot),
                 );
                 let failure = spawned.as_ref().err().cloned();
                 runtimes[index] = Some(spawned);
@@ -429,7 +514,13 @@ impl PluginHostBuilder {
             })
             .collect();
 
-        PluginHost::assemble(&mut plugins, resolution.order, filters, rejected)
+        PluginHost::assemble(
+            &mut plugins,
+            resolution.order,
+            filters,
+            rejected,
+            &extensions_snapshot,
+        )
     }
 }
 
@@ -440,13 +531,14 @@ fn spawn_script_plugin(
     limits: ScriptLimits,
     logs: Arc<PluginLogBuffer>,
     callbacks: ScriptHostCallbacks,
+    extensions_snapshot: Arc<ExtensionSnapshot>,
 ) -> Result<ScriptRuntime, String> {
     let main = descriptor
         .main()
         .ok_or_else(|| "script plugin is missing `main`".to_owned())?;
     let source = read_plugin_text(root, main, MAX_SCRIPT_BYTES)?;
     let kv = Arc::new(PluginKvStore::open(descriptor.id(), data_dir));
-    ScriptRuntime::spawn(
+    ScriptRuntime::spawn_with_context(
         descriptor.id().clone(),
         source,
         descriptor.permissions().clone(),
@@ -454,6 +546,8 @@ fn spawn_script_plugin(
         kv,
         logs,
         callbacks,
+        Some(root.to_path_buf()),
+        Some(extensions_snapshot),
     )
     .map_err(|e| e.to_string())
 }
@@ -525,6 +619,7 @@ impl PluginHost {
         order: Vec<usize>,
         mut filters: Vec<Compiled>,
         rejected: Vec<Rejected>,
+        extensions_snapshot: &Arc<ExtensionSnapshot>,
     ) -> Self {
         let retired = Arc::new(AtomicBool::new(false));
         let mut activations: HashMap<PluginId, PluginActivation> = HashMap::new();
@@ -572,6 +667,14 @@ impl PluginHost {
                 },
             ));
 
+            if !plugin.descriptor.flow_hooks().is_empty()
+                && plugin.descriptor.permissions().flows == FlowAccess::None
+                && plugin.descriptor.kind() == PluginKind::Script
+            {
+                plugin
+                    .warnings
+                    .push("flow hooks will not run because `permissions.flows` is `none`".into());
+            }
             for (hook, filter) in plugin.descriptor.flow_hooks().iter().zip(compiled.hooks) {
                 let handler: Option<Arc<dyn FlowHookHandler>> = match &plugin.backend {
                     PluginBackend::Bundled(b) => b.flow_hook(hook.id.as_str()),
@@ -611,6 +714,79 @@ impl PluginHost {
                 .warnings
                 .extend(inactive_extensions(&plugin.descriptor, &active_points));
         }
+
+        // Populate the live discovery snapshot with active plugins and their auto-disable flags.
+        let mut snapshot: BTreeMap<String, Vec<ExtensionSnapshotEntry>> = BTreeMap::new();
+        for &index in &order {
+            let plugin = &plugins[index];
+            let plugin_id = plugin.descriptor.id().as_str();
+            let disabled = plugin
+                .script_runtime()
+                .map(|runtime| runtime.disabled_flag());
+            for (point, items) in plugin.descriptor.extensions() {
+                if !point.is_core() && !active_points.contains(point) {
+                    continue;
+                }
+                let bucket = snapshot.entry(point.as_str().to_owned()).or_default();
+                for ext in items {
+                    bucket.push(ExtensionSnapshotEntry {
+                        entry: serde_json::json!({
+                            "plugin": plugin_id,
+                            "extension": ext,
+                        }),
+                        disabled: disabled.clone(),
+                    });
+                }
+            }
+        }
+        *extensions_snapshot
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = snapshot;
+
+        // Record a concise lifecycle entry when a plugin has no prior logs (or failed to load)
+        // so users inspecting plugin details see real diagnostics while retaining history across reloads.
+        for plugin in plugins.iter() {
+            let kind = match plugin.descriptor.kind() {
+                PluginKind::Bundled => "bundled",
+                PluginKind::Script => "script",
+                PluginKind::Resource => "resource",
+            };
+            let version = plugin.descriptor.version();
+            match &plugin.status {
+                PluginStatus::Loaded => {
+                    if plugin.logs.is_empty() {
+                        let ext_count: usize =
+                            plugin.descriptor.extensions().values().map(Vec::len).sum();
+                        let msg = if ext_count > 0 {
+                            format!(
+                                "Loaded {kind} plugin v{version} ({ext_count} extension{})",
+                                if ext_count == 1 { "" } else { "s" }
+                            )
+                        } else {
+                            format!("Loaded {kind} plugin v{version}")
+                        };
+                        plugin.logs.push(PluginLogLevel::Info, msg);
+                    }
+                    for warning in &plugin.warnings {
+                        plugin.logs.push(PluginLogLevel::Warn, warning.clone());
+                    }
+                }
+                PluginStatus::Disabled => {
+                    if plugin.logs.is_empty() {
+                        plugin.logs.push(
+                            PluginLogLevel::Info,
+                            format!("Plugin v{version} is disabled"),
+                        );
+                    }
+                }
+                PluginStatus::Failed(failure) => {
+                    plugin
+                        .logs
+                        .push(PluginLogLevel::Error, format!("Load failed: {failure}"));
+                }
+            }
+        }
+
         Self {
             plugins: std::mem::take(plugins),
             order,
@@ -717,11 +893,31 @@ impl PluginHost {
         self.plugin(plugin_id).map(Plugin::logs).unwrap_or_default()
     }
 
+    /// Appends a structured log line to `plugin_id`'s bounded log buffer.
+    pub fn push_log(
+        &self,
+        plugin_id: &PluginId,
+        level: PluginLogLevel,
+        message: impl Into<String>,
+    ) {
+        if let Some(plugin) = self.plugin(plugin_id) {
+            plugin.logs.push(level, message);
+        }
+    }
+
     /// Clears recorded logs for `plugin_id`.
     pub fn clear_plugin_logs(&self, plugin_id: &PluginId) {
         if let Some(plugin) = self.plugin(plugin_id) {
             plugin.logs.clear();
         }
+    }
+
+    /// Returns shared handles to all per-plugin log buffers so reloads can preserve log history.
+    pub fn log_buffers(&self) -> HashMap<PluginId, Arc<PluginLogBuffer>> {
+        self.plugins
+            .iter()
+            .map(|plugin| (plugin.descriptor.id().clone(), Arc::clone(&plugin.logs)))
+            .collect()
     }
 
     /// Returns the running QuickJS runtime for a loaded script plugin, if any.
@@ -755,6 +951,407 @@ impl PluginHost {
         } else {
             Err(plugin.refusal())
         }
+    }
+
+    /// Synchronously invokes a script plugin handler without requiring a Tokio runtime.
+    pub fn call_script_extension_blocking(
+        &self,
+        plugin_id: &PluginId,
+        category: &str,
+        id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<serde_json::Value, ScriptError> {
+        self.call_script_extension_blocking_inner(plugin_id, category, id, payload, false)
+    }
+
+    fn call_script_extension_blocking_read_only(
+        &self,
+        plugin_id: &PluginId,
+        category: &str,
+        id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<serde_json::Value, ScriptError> {
+        self.call_script_extension_blocking_inner(plugin_id, category, id, payload, true)
+    }
+
+    fn call_script_extension_blocking_inner(
+        &self,
+        plugin_id: &PluginId,
+        category: &str,
+        id: &str,
+        payload: &serde_json::Value,
+        read_only: bool,
+    ) -> Result<serde_json::Value, ScriptError> {
+        let Some(plugin) = self.plugin(plugin_id) else {
+            return Err(ScriptError::Closed);
+        };
+        if !plugin.is_active() {
+            return Err(plugin.refusal());
+        }
+        let Some(rt) = plugin.script_runtime() else {
+            return Err(ScriptError::Closed);
+        };
+        let result = if read_only {
+            rt.call_blocking_read_only(category, id, payload)?
+        } else {
+            rt.call_blocking(category, id, payload)?
+        };
+        if plugin.is_active() {
+            Ok(result)
+        } else {
+            Err(plugin.refusal())
+        }
+    }
+
+    fn require_flow_read(&self, plugin_id: &PluginId, point: &str) -> Result<(), ScriptError> {
+        let Some(plugin) = self.plugin(plugin_id) else {
+            return Err(ScriptError::Closed);
+        };
+        if plugin.descriptor.permissions().flows < FlowAccess::Read {
+            return Err(ScriptError::Execution(format!(
+                "permission denied: `{point}` requires `flows: read` permission"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Finds active `mitmora.bodyCodec` extensions matching `content_encoding` or `content_type`.
+    /// Only plugins declaring `permissions.flows >= read` are eligible.
+    pub fn find_body_codecs(
+        &self,
+        content_encoding: Option<&str>,
+        content_type: Option<&str>,
+    ) -> Vec<(PluginId, String)> {
+        let Ok(point) = "mitmora.bodyCodec".parse::<ExtensionPointName>() else {
+            return Vec::new();
+        };
+        let enc_lower = content_encoding
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty());
+        let ct_lower = content_type
+            .map(|v| v.split(';').next().unwrap_or(v).trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty());
+
+        let mut matched = Vec::new();
+        for (pid, ext) in self.extensions(&point) {
+            if self
+                .plugin(pid)
+                .is_none_or(|p| p.descriptor.permissions().flows < FlowAccess::Read)
+            {
+                continue;
+            }
+            let Some(id) = ext.get("id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let encodings: Vec<String> = ext
+                .get("contentEncodings")
+                .or_else(|| ext.get("encodings"))
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                .filter(|s| !s.is_empty())
+                .collect();
+            let types: Vec<String> = ext
+                .get("contentTypes")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                .filter(|s| !s.is_empty())
+                .collect();
+
+            let enc_ok = enc_lower
+                .as_ref()
+                .is_some_and(|e| encodings.iter().any(|c| c == e));
+            let ct_ok = ct_lower
+                .as_ref()
+                .is_some_and(|ct| types.iter().any(|pat| mime_pattern_matches(pat, ct)));
+            if enc_ok || ct_ok {
+                matched.push((pid.clone(), id.to_owned()));
+            }
+        }
+        matched
+    }
+
+    /// Invokes a `mitmora.bodyCodec` script handler synchronously in read-only evaluation mode and
+    /// returns decoded bytes.
+    pub fn invoke_body_codec_blocking(
+        &self,
+        plugin_id: &PluginId,
+        id: &str,
+        content_encoding: Option<&str>,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Result<Option<Vec<u8>>, ScriptError> {
+        self.require_flow_read(plugin_id, "mitmora.bodyCodec")?;
+        if body.len() > MAX_SCRIPT_BODY_BYTES {
+            return Ok(None);
+        }
+        // Send either UTF-8 text or Base64 bytes (mutually exclusive) so large bodies stay well
+        // within the 16 MiB QuickJS heap during JSON.parse.
+        let (body_text, body_base64) = match std::str::from_utf8(body) {
+            Ok(text) => (Some(text), None),
+            Err(_) => (None, Some(util::base64_encode(body))),
+        };
+        let payload = serde_json::json!({
+            "contentEncoding": content_encoding,
+            "contentType": content_type,
+            "bodyBase64": body_base64,
+            "bodyText": body_text,
+            "size": body.len(),
+        });
+        let val =
+            self.call_script_extension_blocking_read_only(plugin_id, "bodyCodec", id, &payload)?;
+        if val.is_null() {
+            return Ok(None);
+        }
+        if let Some(text) = val.as_str() {
+            if text.len() > util::MAX_CODEC_BYTES {
+                return Err(ScriptError::Execution(format!(
+                    "bodyCodec output exceeds {} bytes",
+                    util::MAX_CODEC_BYTES
+                )));
+            }
+            return Ok(Some(text.as_bytes().to_vec()));
+        }
+        let parsed: ScriptCodecOutput = serde_json::from_value(val)
+            .map_err(|e| ScriptError::Execution(format!("invalid bodyCodec output: {e}")))?;
+        match (parsed.body_text, parsed.body_base64) {
+            (Some(_), Some(_)) => Err(ScriptError::Execution(
+                "bodyCodec cannot return both `bodyText` and `bodyBase64`".into(),
+            )),
+            (Some(text), None) => {
+                if text.len() > util::MAX_CODEC_BYTES {
+                    return Err(ScriptError::Execution(format!(
+                        "bodyCodec output exceeds {} bytes",
+                        util::MAX_CODEC_BYTES
+                    )));
+                }
+                Ok(Some(text.into_bytes()))
+            }
+            (None, Some(b64)) => util::base64_decode(&b64)
+                .map(Some)
+                .map_err(ScriptError::Execution),
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// Resolves a `mitmora.filterPredicate` expression (`name`, `name:arg`, `<pluginId>:<id>`,
+    /// `<pluginId>:<id>:<arg>`, or `<pluginId>/<id>[:<arg>]`) to `(plugin_id, extension_id, effective_arg)`.
+    /// Only plugins declaring `permissions.flows >= read` are eligible.
+    pub fn resolve_filter_predicate<'a>(
+        &self,
+        name: &'a str,
+        arg: Option<&'a str>,
+    ) -> Option<(PluginId, String, Option<&'a str>)> {
+        let point: ExtensionPointName = "mitmora.filterPredicate".parse().ok()?;
+        let mut fallback = None;
+        for (pid, ext) in self.extensions(&point) {
+            if self
+                .plugin(pid)
+                .is_none_or(|p| p.descriptor.permissions().flows < FlowAccess::Read)
+            {
+                continue;
+            }
+            let Some(id) = ext.get("id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            // Support `~ext plugin.id:extId` and `~ext plugin.id:extId:arg` where the filter
+            // parser split the first `:` between `name` (plugin id) and `arg` (`extId[:arg]`).
+            if pid.as_str() == name
+                && let Some(raw_arg) = arg
+            {
+                if raw_arg == id {
+                    return Some((pid.clone(), id.to_owned(), None));
+                }
+                if let Some(rest) = raw_arg
+                    .strip_prefix(id)
+                    .and_then(|tail| tail.strip_prefix(':'))
+                {
+                    return Some((pid.clone(), id.to_owned(), Some(rest)));
+                }
+            }
+            // Support `~ext plugin.id/extId` and `~ext plugin.id/extId:arg`.
+            if let Some((ns, ext_id)) = name.split_once('/')
+                && pid.as_str() == ns
+                && id == ext_id
+            {
+                return Some((pid.clone(), id.to_owned(), arg));
+            }
+            let declared_name = ext.get("name").and_then(serde_json::Value::as_str);
+            let qualified = format!("{}:{id}", pid.as_str());
+            if qualified == name || declared_name == Some(name) {
+                return Some((pid.clone(), id.to_owned(), arg));
+            }
+            if id == name && fallback.is_none() {
+                fallback = Some((pid.clone(), id.to_owned(), arg));
+            }
+        }
+        fallback
+    }
+
+    /// Resolves a `mitmora.filterPredicate` name (`name`, `id`, `<pluginId>/<id>` or `<pluginId>:<id>`).
+    pub fn find_filter_predicate(&self, name: &str) -> Option<(PluginId, String)> {
+        let (head, tail) = match name.split_once(':') {
+            Some((h, t)) => (h, Some(t)),
+            None => (name, None),
+        };
+        let (pid, id, _) = self.resolve_filter_predicate(head, tail)?;
+        Some((pid, id))
+    }
+
+    /// Invokes a `mitmora.filterPredicate` script handler synchronously in read-only evaluation mode.
+    pub fn invoke_filter_predicate_blocking(
+        &self,
+        plugin_id: &PluginId,
+        id: &str,
+        arg: Option<&str>,
+        flow: &serde_json::Value,
+    ) -> Result<bool, ScriptError> {
+        self.require_flow_read(plugin_id, "mitmora.filterPredicate")?;
+        let payload = serde_json::json!({
+            "arg": arg,
+            "flow": flow,
+        });
+        let val = self.call_script_extension_blocking_read_only(
+            plugin_id,
+            "filterPredicate",
+            id,
+            &payload,
+        )?;
+        Ok(val.as_bool().unwrap_or(false))
+    }
+
+    /// Invokes a `mitmora.codeGenerator` script handler and returns generated source text.
+    pub async fn invoke_code_generator(
+        &self,
+        plugin_id: &PluginId,
+        id: &str,
+        flow: &serde_json::Value,
+    ) -> Result<String, ScriptError> {
+        self.require_flow_read(plugin_id, "mitmora.codeGenerator")?;
+        let val = self
+            .call_script_extension(plugin_id, "codeGenerator", id, flow)
+            .await?;
+        if let Some(code) = val.as_str() {
+            return Ok(code.to_owned());
+        }
+        if let Some(code) = val.get("code").and_then(serde_json::Value::as_str) {
+            return Ok(code.to_owned());
+        }
+        Err(ScriptError::Execution(
+            "codeGenerator must return a string or `{ code: string }`".into(),
+        ))
+    }
+
+    /// Invokes a `mitmora.exporter` script handler and decodes either text or Base64 binary output,
+    /// enforcing [`MAX_EXPORT_BYTES`].
+    pub async fn invoke_exporter(
+        &self,
+        plugin_id: &PluginId,
+        id: &str,
+        flow_ids: &[String],
+    ) -> Result<PluginExportData, ScriptError> {
+        let payload = serde_json::json!({ "flowIds": flow_ids });
+        let val = self
+            .call_script_extension(plugin_id, "exporter", id, &payload)
+            .await?;
+        if let Some(text) = val.as_str() {
+            if text.len() > MAX_EXPORT_BYTES {
+                return Err(ScriptError::Execution(format!(
+                    "exporter output is {} bytes, exceeding limit of {MAX_EXPORT_BYTES} bytes",
+                    text.len()
+                )));
+            }
+            return Ok(PluginExportData {
+                bytes: text.as_bytes().to_vec(),
+                filename: None,
+                mime_type: None,
+            });
+        }
+        let parsed: ScriptExportOutput = serde_json::from_value(val)
+            .map_err(|e| ScriptError::Execution(format!("invalid exporter output: {e}")))?;
+        let bytes = match (parsed.text, parsed.base64) {
+            (Some(_), Some(_)) => {
+                return Err(ScriptError::Execution(
+                    "exporter cannot return both `text` and `base64`".into(),
+                ));
+            }
+            (Some(text), None) => {
+                if text.len() > MAX_EXPORT_BYTES {
+                    return Err(ScriptError::Execution(format!(
+                        "exporter output is {} bytes, exceeding limit of {MAX_EXPORT_BYTES} bytes",
+                        text.len()
+                    )));
+                }
+                text.into_bytes()
+            }
+            (None, Some(b64)) => {
+                util::base64_decode_limit(&b64, MAX_EXPORT_BYTES).map_err(ScriptError::Execution)?
+            }
+            (None, None) => {
+                return Err(ScriptError::Execution(
+                    "exporter must return a string, `{ text }`, or `{ base64 }`".into(),
+                ));
+            }
+        };
+        Ok(PluginExportData {
+            bytes,
+            filename: parsed.filename,
+            mime_type: parsed.mime_type,
+        })
+    }
+
+    /// Invokes a `mitmora.importer` script handler and returns parsed flow specifications.
+    pub async fn invoke_importer(
+        &self,
+        plugin_id: &PluginId,
+        id: &str,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<ImportedFlowSpec>, ScriptError> {
+        if bytes.len() > MAX_SCRIPT_BODY_BYTES {
+            return Err(ScriptError::Execution(format!(
+                "import file is {} bytes, exceeding plugin limit of {MAX_SCRIPT_BODY_BYTES} bytes",
+                bytes.len(),
+            )));
+        }
+        // Pass either UTF-8 `text` or binary `base64` (mutually exclusive) so large import files
+        // never double-serialize inside the 16 MiB QuickJS heap.
+        let (text, base64) = match std::str::from_utf8(bytes) {
+            Ok(t) => (Some(t), None),
+            Err(_) => (None, Some(util::base64_encode(bytes))),
+        };
+        let payload = serde_json::json!({
+            "fileName": file_name,
+            "text": text,
+            "base64": base64,
+            "size": bytes.len(),
+        });
+        let val = self
+            .call_script_extension(plugin_id, "importer", id, &payload)
+            .await?;
+        let flows_val = match val {
+            serde_json::Value::Array(items) => serde_json::Value::Array(items),
+            serde_json::Value::Object(mut map) => map.remove("flows").ok_or_else(|| {
+                ScriptError::Execution("importer object output must contain a `flows` array".into())
+            })?,
+            _ => {
+                return Err(ScriptError::Execution(
+                    "importer must return an array of flows or `{ flows: [...] }`".into(),
+                ));
+            }
+        };
+        let specs: Vec<ImportedFlowSpec> = serde_json::from_value(flows_val)
+            .map_err(|e| ScriptError::Execution(format!("invalid importer output: {e}")))?;
+        if specs.len() > MAX_IMPORTED_FLOWS {
+            return Err(ScriptError::Execution(format!(
+                "importer returned {} flows, exceeding limit of {MAX_IMPORTED_FLOWS}",
+                specs.len()
+            )));
+        }
+        Ok(specs)
     }
 
     /// Invokes a script `mitmora.contentView` extension with a decoded body and converts its
@@ -829,6 +1426,28 @@ impl PluginHost {
                 .await;
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScriptCodecOutput {
+    #[serde(default)]
+    body_text: Option<String>,
+    #[serde(default)]
+    body_base64: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScriptExportOutput {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    base64: Option<String>,
+    #[serde(default)]
+    filename: Option<String>,
+    #[serde(default)]
+    mime_type: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -975,17 +1594,57 @@ fn is_hidden_dir(path: &Path) -> bool {
         .is_some_and(|n| n.starts_with('.'))
 }
 
+fn populate_provisional_snapshot(
+    snapshot: &ExtensionSnapshot,
+    candidates: &[(Descriptor, CandidateSource)],
+    order: &[usize],
+) {
+    let active_points: HashSet<ExtensionPointName> = order
+        .iter()
+        .flat_map(|&index| candidates[index].0.extension_points())
+        .map(|point| point.name.clone())
+        .collect();
+    let mut map: BTreeMap<String, Vec<ExtensionSnapshotEntry>> = BTreeMap::new();
+    for &index in order {
+        let descriptor = &candidates[index].0;
+        let plugin_id = descriptor.id().as_str();
+        for (point, items) in descriptor.extensions() {
+            if !point.is_core() && !active_points.contains(point) {
+                continue;
+            }
+            let bucket = map.entry(point.as_str().to_owned()).or_default();
+            for ext in items {
+                bucket.push(ExtensionSnapshotEntry {
+                    entry: serde_json::json!({
+                        "plugin": plugin_id,
+                        "extension": ext,
+                    }),
+                    disabled: None,
+                });
+            }
+        }
+    }
+    *snapshot.write().unwrap_or_else(PoisonError::into_inner) = map;
+}
+
+/// Matches a normalized media type `ct` against a declared `contentTypes` pattern:
+/// exact match (`"application/grpc"`), wildcard (`"*"` / `"*/*"`), or type wildcard (`"text/*"`).
+fn mime_pattern_matches(pattern: &str, ct: &str) -> bool {
+    if pattern == "*" || pattern == "*/*" {
+        return true;
+    }
+    if let Some(prefix) = pattern.strip_suffix("/*") {
+        return ct
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'));
+    }
+    ct == pattern
+}
+
 /// Core extension points this version registers but does not call from any product feature
-/// yet; they are reachable only through `call_script_extension`. `exporter` is
-/// used by the MCP tools `list_exporters` and `export_with_plugin`. Listed so a
+/// yet; they are reachable only through `call_script_extension`. Listed so a
 /// plugin author sees it on the plugin page instead of guessing why nothing happens.
-pub const NOT_YET_CONSUMED_POINTS: &[&str] = &[
-    "mitmora.ruleType",
-    "mitmora.bodyCodec",
-    "mitmora.filterPredicate",
-    "mitmora.importer",
-    "mitmora.codeGenerator",
-];
+pub const NOT_YET_CONSUMED_POINTS: &[&str] = &["mitmora.ruleType"];
 
 fn unconsumed_points(descriptor: &Descriptor) -> Vec<String> {
     descriptor

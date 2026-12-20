@@ -131,6 +131,7 @@ fn fetch_latest(fetcher: &impl PluginFetcher) -> Result<Option<Release>, Service
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                 .collect(),
             body: None,
+            body_base64: None,
             budget: None,
         })
         .map_err(|_| ServiceError::new("update_network", "Cannot reach GitHub"))?;

@@ -44,7 +44,10 @@ pub enum Navigation {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct SaveFile {
     name: String,
-    text: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    base64: Option<String>,
 }
 
 /// What a plugin action asked the host to do.
@@ -54,8 +57,8 @@ pub struct ActionEffects {
     pub notify: Option<String>,
     /// Copy text to the clipboard.
     pub copy: Option<String>,
-    /// Suggested filename and file content.
-    pub save_file: Option<(String, String)>,
+    /// Suggested filename and raw file bytes (UTF-8 text or decoded Base64).
+    pub save_file: Option<(String, Vec<u8>)>,
     /// Navigation from this action.
     pub navigate: Option<Navigation>,
 }
@@ -67,7 +70,26 @@ impl ActionEffects {
         let save_file = value
             .get("saveFile")
             .and_then(|file| serde_json::from_value::<SaveFile>(file.clone()).ok())
-            .map(|file| (file.name, file.text));
+            .and_then(|file| {
+                let name = sanitize_suggested_filename(&file.name)?;
+                match (file.text, file.base64) {
+                    (Some(text), None) if text.len() <= mitmora_runtime::MAX_EXPORT_BYTES => {
+                        Some((name, text.into_bytes()))
+                    }
+                    (None, Some(b64)) => {
+                        use base64::Engine as _;
+                        let trimmed = b64.trim();
+                        if trimmed.len() / 4 * 3 > mitmora_runtime::MAX_EXPORT_BYTES + 4 {
+                            return None;
+                        }
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(trimmed)
+                            .ok()?;
+                        (bytes.len() <= mitmora_runtime::MAX_EXPORT_BYTES).then_some((name, bytes))
+                    }
+                    _ => None,
+                }
+            });
         Self {
             notify: text("notify"),
             copy: text("copy"),
@@ -76,6 +98,55 @@ impl ActionEffects {
                 .get("navigate")
                 .and_then(|command| serde_json::from_value(command.clone()).ok()),
         }
+    }
+}
+
+/// Normalizes a plugin-suggested file name into a safe single file name component, rejecting
+/// path traversal, control characters and reserved Windows device names.
+fn sanitize_suggested_filename(raw: &str) -> Option<String> {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|&c| {
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .take(128)
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_owned();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return None;
+    }
+    let stem = cleaned.split('.').next().unwrap_or(&cleaned);
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if reserved {
+        Some(format!("plugin-{cleaned}"))
+    } else {
+        Some(cleaned)
     }
 }
 
@@ -117,8 +188,8 @@ impl AppViewModel {
             self.plugin_tasks.clipboard = Some(text);
             self.notify(self.i18n.t("mcp-copied"));
         }
-        if let Some((name, text)) = effects.save_file {
-            self.request_save_text(name, text);
+        if let Some((name, bytes)) = effects.save_file {
+            self.save_bytes(name, bytes.into());
         }
         if let Some(navigation) = effects.navigate {
             self.navigate_plugin_result(

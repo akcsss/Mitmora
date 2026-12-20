@@ -69,6 +69,11 @@ pub const FILTERS: &[FilterInfo] = &[
     info("dns", ValueKind::None, "Match DNS flows"),
     info("dst", ValueKind::Regex, "Match destination address"),
     info("e", ValueKind::None, "Match error"),
+    info(
+        "ext",
+        ValueKind::Regex,
+        "Match plugin filter predicate (name or name:arg)",
+    ),
     info("h", ValueKind::Regex, "Header"),
     info("hq", ValueKind::Regex, "Request header"),
     info("hs", ValueKind::Regex, "Response header"),
@@ -153,6 +158,10 @@ pub(crate) enum Predicate {
     Meta(Regex),
     Marker(Regex),
     Comment(Regex),
+    Extension {
+        name: String,
+        arg: Option<String>,
+    },
 }
 
 /// Regex flags, as mitmproxy sets them per filter.
@@ -202,6 +211,19 @@ impl Predicate {
             "meta" => Self::Meta(text(value, Lines)?),
             "marker" => Self::Marker(text(value, Plain)?),
             "comment" => Self::Comment(text(value, Lines)?),
+            "ext" => {
+                let (name, arg) = match value.split_once(':') {
+                    Some((name, arg)) => (name.trim(), Some(arg.to_owned())),
+                    None => (value.trim(), None),
+                };
+                if name.is_empty() {
+                    return Err(ErrorKind::MissingValue("ext"));
+                }
+                Self::Extension {
+                    name: name.to_owned(),
+                    arg,
+                }
+            }
             other => return Err(ErrorKind::UnknownFilter(other.to_owned())),
         };
         Ok(predicate)
@@ -230,6 +252,7 @@ impl Predicate {
             Self::Udp => matches!(subject.flow_kind(), crate::FlowRef::Udp(_)),
             Self::Dns => matches!(subject.flow_kind(), crate::FlowRef::Dns(_)),
             Self::Body(part, re) => body_matches(subject, *part, re),
+            Self::Extension { name, arg } => subject.eval_extension(name, arg.as_deref()),
             other => subject
                 .http()
                 .is_some_and(|flow| other.matches_http(subject, flow)),
