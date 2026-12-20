@@ -1,0 +1,47 @@
+{
+  "id": "com.mitmora.openapi",
+  "name": "OpenAPI & Type Generator",
+  "version": "1.0.0",
+  "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
+  "description": "Infers an API description from captured traffic: path parameters, query parameters and JSON schemas, exported as OpenAPI 3.1, TypeScript types or JSON Schema.",
+  "compatibility": { "apiVersion": "^1.2" },
+  "main": "main.js",
+  "permissions": { "flows": "read" },
+  "extensions": {
+    "mitmora.exporter": [
+      {
+        "id": "openapi",
+        "name": { "key": "openapi-export-openapi", "default": "OpenAPI 3.1 (inferred)" },
+        "extension": "json"
+      },
+      {
+        "id": "typescript",
+        "name": { "key": "openapi-export-typescript", "default": "TypeScript types (inferred)" },
+        "extension": "ts"
+      },
+      {
+        "id": "jsonschema",
+        "name": { "key": "openapi-export-jsonschema", "default": "JSON Schema (inferred)" },
+        "extension": "json"
+      }
+    ],
+    "mitmora.mcpTool": [
+      {
+        "id": "inferOpenapi",
+        "name": "infer_openapi",
+        "description": "Infers an OpenAPI 3.1 document (paths, parameters, JSON schemas; no example values) from captured HTTP flows matching a mitmproxy filter such as `~d api.example.com`.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "filter": { "type": "string", "description": "mitmproxy filter expression; all flows if omitted" },
+            "limit": { "type": "integer", "description": "newest flows to use, at most 1000 (default 500)" }
+          }
+        },
+        "readOnly": true
+      }
+    ],
+    "mitmora.locale": [
+      { "code": "zh-CN", "name": "简体中文", "resource": "locales/zh-CN.ftl" }
+    ]
+  }
+}

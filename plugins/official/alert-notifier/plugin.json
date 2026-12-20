@@ -1,0 +1,29 @@
+{
+  "id": "com.mitmora.alert-notifier",
+  "name": "Traffic Alerts",
+  "version": "1.0.0",
+  "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
+  "description": "Watches traffic for server errors, failed or slow requests and keywords; marks matching requests, shows a desktop notification, and sends a digest to Feishu, DingTalk, WeCom or Slack on demand.",
+  "compatibility": { "apiVersion": "^1.2" },
+  "main": "main.js",
+  "permissions": { "flows": "annotate", "storage": true, "notifications": true, "fetchUserHosts": true },
+  "actions": [
+    {
+      "id": "open",
+      "text": { "key": "alert-notifier-tool", "default": "Traffic alerts" },
+      "groups": ["MainToolbar"]
+    }
+  ],
+  "extensions": {
+    "mitmora.listener": [{ "topic": "flow.updated" }, { "topic": "flow.cleared" }],
+    "mitmora.toolWindow": [
+      { "id": "alerts", "title": { "key": "alert-notifier-tool", "default": "Traffic alerts" }, "icon": "chart" }
+    ],
+    "mitmora.settingsPage": [
+      { "id": "rules", "title": { "key": "alert-notifier-settings", "default": "Alert rules" } }
+    ],
+    "mitmora.locale": [
+      { "code": "zh-CN", "name": "简体中文", "resource": "locales/zh-CN.ftl" }
+    ]
+  }
+}

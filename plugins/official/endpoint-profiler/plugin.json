@@ -1,0 +1,40 @@
+{
+  "id": "com.mitmora.endpoint-profiler",
+  "name": "Endpoint Profiler",
+  "version": "1.0.0",
+  "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
+  "description": "Groups traffic by endpoint (/users/42 and /users/7 count as /users/{id}) with call counts, error rates, P50/P95/P99 latency and size, and spots repeated N+1 bursts.",
+  "compatibility": { "apiVersion": "^1.2" },
+  "main": "main.js",
+  "permissions": { "flows": "read" },
+  "actions": [
+    {
+      "id": "open",
+      "text": { "key": "endpoint-profiler-tool", "default": "Endpoint profiler" },
+      "groups": ["MainToolbar"]
+    }
+  ],
+  "extensions": {
+    "mitmora.toolWindow": [
+      { "id": "profiler", "title": { "key": "endpoint-profiler-tool", "default": "Endpoint profiler" }, "icon": "chart" }
+    ],
+    "mitmora.mcpTool": [
+      {
+        "id": "endpointStats",
+        "name": "endpoint_stats",
+        "description": "Per-endpoint statistics of captured HTTP traffic (path templates like /users/{id}): count, error rate, p50/p95/p99/max latency in ms, total response bytes, plus repeated-request bursts (possible N+1).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "filter": { "type": "string", "description": "mitmproxy filter expression; all flows if omitted" },
+            "limit": { "type": "integer", "description": "newest flows to analyze, at most 1000 (default 1000)" }
+          }
+        },
+        "readOnly": true
+      }
+    ],
+    "mitmora.locale": [
+      { "code": "zh-CN", "name": "简体中文", "resource": "locales/zh-CN.ftl" }
+    ]
+  }
+}

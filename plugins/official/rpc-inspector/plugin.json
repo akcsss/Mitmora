@@ -1,0 +1,22 @@
+{
+  "id": "com.mitmora.rpc-inspector",
+  "name": "MCP & JSON-RPC Inspector",
+  "version": "1.0.0",
+  "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
+  "description": "Shows the JSON-RPC method of each request in the traffic table and explains MCP calls (tools, resources, prompts), plus model, token usage and reasoning of LLM API calls.",
+  "compatibility": { "apiVersion": "^1.2" },
+  "main": "main.js",
+  "permissions": { "flows": "read" },
+  "extensions": {
+    "mitmora.flowColumn": [
+      { "id": "rpc", "title": { "key": "rpc-inspector-column", "default": "RPC / Model" } }
+    ],
+    "mitmora.flowDetailTab": [
+      { "id": "rpc", "title": { "key": "rpc-inspector-tab", "default": "RPC" }, "live": true }
+    ],
+    "mitmora.filterPredicate": [{ "id": "mcp", "name": "mcp" }],
+    "mitmora.locale": [
+      { "code": "zh-CN", "name": "简体中文", "resource": "locales/zh-CN.ftl" }
+    ]
+  }
+}

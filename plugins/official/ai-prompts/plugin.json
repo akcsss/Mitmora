@@ -1,0 +1,26 @@
+{
+  "id": "com.mitmora.ai-prompts",
+  "name": "AI Triage Prompts",
+  "version": "1.0.0",
+  "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
+  "description": "Ready-made MCP prompts and resources for AI assistants: triage recent errors, compare a failing request with a working one, review security and slow endpoints, summarize a session. Credentials are masked.",
+  "compatibility": { "apiVersion": "^1.2" },
+  "main": "main.js",
+  "permissions": { "flows": "read" },
+  "extensions": {
+    "mitmora.mcpPrompt": [
+      { "id": "triageErrors", "name": "triage_errors", "description": "Find the root cause of the most recent failing requests (4xx, 5xx and connection errors) with their details." },
+      { "id": "compareFailure", "name": "compare_failure", "description": "Compare the latest failing request with the latest successful call to the same endpoint and explain the difference." },
+      { "id": "securityReview", "name": "security_review", "description": "Review the endpoints of the busiest host for authentication, cookie, CORS and data-exposure issues." },
+      { "id": "slowEndpoints", "name": "slow_endpoints", "description": "Analyze the slowest endpoints by P95 latency and suggest where to optimize." },
+      { "id": "summarizeSession", "name": "summarize_session", "description": "Summarize what the captured traffic shows: hosts, endpoints, status codes and notable failures." }
+    ],
+    "mitmora.mcpResource": [
+      { "id": "summary", "uri": "mitmora://traffic/summary", "name": "Traffic summary", "mimeType": "text/markdown" },
+      { "id": "errors", "uri": "mitmora://traffic/errors", "name": "Recent failing requests", "mimeType": "application/json" }
+    ],
+    "mitmora.locale": [
+      { "code": "zh-CN", "name": "简体中文", "resource": "locales/zh-CN.ftl" }
+    ]
+  }
+}

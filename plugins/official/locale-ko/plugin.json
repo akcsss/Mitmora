@@ -1,0 +1,22 @@
+{
+  "id": "com.mitmora.locale.ko",
+  "name": "한국어 언어 팩",
+  "version": "1.0.0",
+  "author": {
+    "name": "Mitmora",
+    "url": "https://github.com/nomukii/Mitmora"
+  },
+  "description": "Complete Korean translation of the Mitmora interface.",
+  "compatibility": {
+    "apiVersion": "^1.0"
+  },
+  "extensions": {
+    "mitmora.locale": [
+      {
+        "code": "ko",
+        "name": "한국어",
+        "resource": "locales/ko.ftl"
+      }
+    ]
+  }
+}

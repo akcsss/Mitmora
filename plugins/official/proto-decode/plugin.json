@@ -1,0 +1,31 @@
+{
+  "id": "com.mitmora.proto-decode",
+  "name": "Protobuf & Binary Decoder",
+  "version": "1.0.0",
+  "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
+  "description": "Shows Protobuf (without a .proto), gRPC, gRPC-Web, MessagePack and CBOR bodies as readable JSON, searchable with ~b. Optional field names per field number.",
+  "compatibility": { "apiVersion": "^1.2" },
+  "main": "main.js",
+  "permissions": { "flows": "read", "storage": true },
+  "extensions": {
+    "mitmora.bodyCodec": [
+      {
+        "id": "protobuf",
+        "contentTypes": [
+          "application/x-protobuf", "application/protobuf", "application/x-google-protobuf",
+          "application/vnd.google.protobuf", "application/grpc", "application/grpc+proto",
+          "application/grpc-web", "application/grpc-web+proto", "application/grpc-web-text",
+          "application/grpc-web-text+proto"
+        ]
+      },
+      { "id": "msgpack", "contentTypes": ["application/msgpack", "application/x-msgpack", "application/vnd.msgpack"] },
+      { "id": "cbor", "contentTypes": ["application/cbor"] }
+    ],
+    "mitmora.settingsPage": [
+      { "id": "names", "title": { "key": "proto-decode-settings", "default": "Protobuf field names" } }
+    ],
+    "mitmora.locale": [
+      { "code": "zh-CN", "name": "简体中文", "resource": "locales/zh-CN.ftl" }
+    ]
+  }
+}

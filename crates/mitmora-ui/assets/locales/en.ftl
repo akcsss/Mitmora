@@ -868,6 +868,7 @@ plugin-upgrade-perm-warning = Privilege escalation warning: this version request
 plugin-catalog-all = All
 plugin-category-inspect = Inspect
 plugin-category-export = Export
+plugin-category-import = Import
 plugin-category-rewrite = Rewrite
 plugin-category-security = Security
 plugin-category-ai = AI

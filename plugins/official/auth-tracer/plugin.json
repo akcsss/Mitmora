@@ -1,0 +1,25 @@
+{
+  "id": "com.mitmora.auth-tracer",
+  "name": "Auth Flow Tracer",
+  "version": "1.0.0",
+  "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
+  "description": "Lines up the steps of a sign-in on one timeline: OAuth 2.0 / OIDC authorize, callback and token calls (PKCE, state, refresh), SAML requests and assertions, session cookies and 401 challenges, with warnings for risky choices.",
+  "compatibility": { "apiVersion": "^1.2" },
+  "main": "main.js",
+  "permissions": { "flows": "read" },
+  "actions": [
+    {
+      "id": "open",
+      "text": { "key": "auth-tracer-tool", "default": "Auth flow" },
+      "groups": ["MainToolbar"]
+    }
+  ],
+  "extensions": {
+    "mitmora.toolWindow": [
+      { "id": "auth", "title": { "key": "auth-tracer-tool", "default": "Auth flow" }, "icon": "shield" }
+    ],
+    "mitmora.locale": [
+      { "code": "zh-CN", "name": "简体中文", "resource": "locales/zh-CN.ftl" }
+    ]
+  }
+}

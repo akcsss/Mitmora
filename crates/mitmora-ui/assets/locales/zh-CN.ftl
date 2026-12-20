@@ -856,6 +856,7 @@ plugin-upgrade-perm-warning = 权限变更告警：此版本相比当前已安�
 plugin-catalog-all = 全部
 plugin-category-inspect = 检视
 plugin-category-export = 导出
+plugin-category-import = 导入
 plugin-category-rewrite = 改写
 plugin-category-security = 安全
 plugin-category-ai = AI

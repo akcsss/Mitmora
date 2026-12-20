@@ -6,6 +6,7 @@ All notable changes to Mitmora are documented in this file.
 
 - Plugin repository categories follow the interface language (`Inspect`, `Export`, `Rewrite`, `Security`, `AI`, `Themes`, `Languages`); unknown categories show as published.
 - Official plugins: **Code & Collection Export** (11 code generators; Postman, Insomnia and `.http` exporters) and **CORS Unblocker** (local preflight answers and allow headers for development origins).
+- Official plugins: **Mock & Fault Lab**, **OpenAPI & Type Generator**, **Secret & Security Scanner**, **Protobuf & Binary Decoder** (Protobuf, gRPC, gRPC-Web, MessagePack, CBOR), **Import from Other Tools** (Fiddler `.saz`, Charles `.chlsj`, Postman, Insomnia, `.http`), **MCP & JSON-RPC Inspector**, **Endpoint Profiler**, **Auth Flow Tracer**, **Traffic Alerts**, **AI Triage Prompts**, **Developer Themes** (8 themes) and complete **Japanese**, **Korean** and **Traditional Chinese** language packs.
 
 ## [1.3.0] - 2026-12-20
 

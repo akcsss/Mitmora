@@ -1,0 +1,64 @@
+{
+  "id": "com.mitmora.themes",
+  "name": "Developer Themes",
+  "version": "1.0.0",
+  "author": {
+    "name": "Mitmora",
+    "url": "https://github.com/nomukii/Mitmora"
+  },
+  "description": "Eight popular editor color schemes for Mitmora: Catppuccin Mocha and Latte, Tokyo Night, Nord, Dracula, One Dark, Solarized Light and a high-contrast dark theme.",
+  "compatibility": {
+    "apiVersion": "^1.0"
+  },
+  "extensions": {
+    "mitmora.theme": [
+      {
+        "id": "catppuccin-mocha",
+        "name": "Catppuccin Mocha",
+        "resource": "themes/catppuccin-mocha.json"
+      },
+      {
+        "id": "catppuccin-latte",
+        "name": "Catppuccin Latte",
+        "resource": "themes/catppuccin-latte.json"
+      },
+      {
+        "id": "tokyo-night",
+        "name": "Tokyo Night",
+        "resource": "themes/tokyo-night.json"
+      },
+      {
+        "id": "nord",
+        "name": "Nord",
+        "resource": "themes/nord.json"
+      },
+      {
+        "id": "dracula",
+        "name": "Dracula",
+        "resource": "themes/dracula.json"
+      },
+      {
+        "id": "one-dark",
+        "name": "One Dark",
+        "resource": "themes/one-dark.json"
+      },
+      {
+        "id": "solarized-light",
+        "name": "Solarized Light",
+        "resource": "themes/solarized-light.json"
+      },
+      {
+        "id": "high-contrast",
+        "name": "High Contrast Dark",
+        "resource": "themes/high-contrast.json"
+      }
+    ],
+    "mitmora.locale": [
+      {
+        "code": "zh-CN",
+        "name": "简体中文",
+        "resource": "locales/zh-CN.ftl"
+      }
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "id": "com.mitmora.locale.zh-tw",
+  "name": "繁體中文語言套件",
+  "version": "1.0.0",
+  "author": {
+    "name": "Mitmora",
+    "url": "https://github.com/nomukii/Mitmora"
+  },
+  "description": "Complete Traditional Chinese (Taiwan) translation of the Mitmora interface.",
+  "compatibility": {
+    "apiVersion": "^1.0"
+  },
+  "extensions": {
+    "mitmora.locale": [
+      {
+        "code": "zh-TW",
+        "name": "繁體中文",
+        "resource": "locales/zh-TW.ftl"
+      }
+    ]
+  }
+}

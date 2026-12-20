@@ -1,0 +1,37 @@
+{
+  "id": "com.mitmora.importers",
+  "name": "Import from Other Tools",
+  "version": "1.0.0",
+  "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
+  "description": "Opens Fiddler session archives (.saz), Charles JSON sessions (.chlsj), Postman and Insomnia collections and .http request files as flows.",
+  "compatibility": { "apiVersion": "^1.2" },
+  "main": "main.js",
+  "permissions": { "flows": "read" },
+  "extensions": {
+    "mitmora.importer": [
+      {
+        "id": "saz",
+        "name": { "key": "importers-saz", "default": "Fiddler session archive (.saz)" },
+        "extensions": ["saz"]
+      },
+      {
+        "id": "chlsj",
+        "name": { "key": "importers-chlsj", "default": "Charles JSON session (.chlsj)" },
+        "extensions": ["chlsj"]
+      },
+      {
+        "id": "collection",
+        "name": { "key": "importers-collection", "default": "Postman / Insomnia collection" },
+        "extensions": ["json", "postman_collection"]
+      },
+      {
+        "id": "http",
+        "name": { "key": "importers-http", "default": "HTTP request file (.http)" },
+        "extensions": ["http", "rest"]
+      }
+    ],
+    "mitmora.locale": [
+      { "code": "zh-CN", "name": "简体中文", "resource": "locales/zh-CN.ftl" }
+    ]
+  }
+}

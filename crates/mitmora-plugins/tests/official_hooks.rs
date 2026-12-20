@@ -3,7 +3,8 @@
     reason = "integration tests and their helpers fail by panicking"
 )]
 
-//! The official CORS Unblocker plugin (`plugins/official/cors-unblock`) on real flow hooks.
+//! Official plugins that rewrite traffic (`plugins/official/cors-unblock`, `mock-lab`), run on
+//! real flow hooks.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -16,11 +17,23 @@ use mitmora_plugins::{PluginHost, PluginStatus};
 use mitmora_proxy::Addon;
 use serde_json::json;
 
-fn plugin_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official/cors-unblock")
+fn plugin_dir(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../plugins/official/{name}"))
+}
+
+fn temp_data_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("mitmora-{tag}-{nanos}"))
 }
 
 fn request_flow(method: &str, host: &str, headers: &[(&str, &str)]) -> HttpFlow {
+    request_flow_at(method, host, "/v1/items", headers)
+}
+
+fn request_flow_at(method: &str, host: &str, path: &str, headers: &[(&str, &str)]) -> HttpFlow {
     let addr = SocketAddr::from(([127, 0, 0, 1], 45000));
     let mut request_headers = Headers::new();
     request_headers.append("Host", host.as_bytes().to_vec());
@@ -33,7 +46,7 @@ fn request_flow(method: &str, host: &str, headers: &[(&str, &str)]) -> HttpFlow 
         method: Bytes::copy_from_slice(method.as_bytes()),
         scheme: Bytes::from_static(b"https"),
         authority: Bytes::new(),
-        path: Bytes::from_static(b"/v1/items"),
+        path: Bytes::copy_from_slice(path.as_bytes()),
         http_version: Bytes::from_static(b"HTTP/1.1"),
         headers: request_headers,
         body: Body::Empty,
@@ -60,13 +73,9 @@ fn header(flow: &HttpFlow, name: &str) -> Option<String> {
 
 #[tokio::test]
 async fn cors_unblocker_answers_preflights_and_relaxes_allowed_responses() {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let data = std::env::temp_dir().join(format!("mitmora-cors-{nanos}"));
+    let data = temp_data_dir("cors");
     let host = PluginHost::builder()
-        .external_dir(plugin_dir())
+        .external_dir(plugin_dir("cors-unblock"))
         .data_dir(data.clone())
         .build();
     let pid: PluginId = "com.mitmora.cors-unblock".parse().unwrap();
@@ -236,6 +245,126 @@ async fn cors_unblocker_answers_preflights_and_relaxes_allowed_responses() {
     let rendered = page.to_string();
     assert!(rendered.contains("Unblocking is off"), "{rendered}");
     assert!(rendered.contains("*.mitmora.com"), "{rendered}");
+    drop(host);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[tokio::test]
+async fn mock_lab_answers_by_call_count_and_templates_request_values() {
+    let data = temp_data_dir("mock");
+    let host = PluginHost::builder()
+        .external_dir(plugin_dir("mock-lab"))
+        .data_dir(data.clone())
+        .build();
+    let pid: PluginId = "com.mitmora.mock-lab".parse().unwrap();
+    assert_eq!(host.plugin(&pid).unwrap().status(), &PluginStatus::Loaded);
+    let hooks = host.flow_hooks();
+
+    // Without rules every request goes upstream.
+    let mut untouched = request_flow_at("POST", "api.mitmora.com", "/v1/orders", &[]);
+    hooks.request_headers(&mut untouched).await;
+    assert!(untouched.response.is_none());
+
+    // Invalid rules are refused with the reason, and nothing is saved.
+    let save = async |rules: &str| {
+        host.call_script_extension(
+            &pid,
+            "action",
+            "saveRules",
+            &json!({"flowIds": [], "locale": "en", "values": {"enabled": true, "rules": rules}}),
+        )
+        .await
+        .unwrap()
+    };
+    let refused = save(r#"[{"status": 503}]"#).await;
+    assert_eq!(
+        refused["notify"],
+        "Rules not saved: #1: `match` is required"
+    );
+
+    let rules = r#"[
+        {"name": "retry", "match": "api.mitmora.com/v1/orders", "method": "post", "times": 2,
+         "status": 503, "headers": {"Retry-After": "1"}, "json": {"attempt": "{{n}}"}},
+        {"match": "api.mitmora.com/v1/items?*", "sequence": [
+            {"json": {"page": "{{query.page}}", "q": "{{query.q}}"}},
+            {"status": 204}
+        ]},
+        {"match": "*.mitmora.com/off", "status": 500, "enabled": false}
+    ]"#;
+    assert_eq!(save(rules).await["notify"], "Saved 3 mock rules");
+
+    // Fail the first two orders, then let the third through.
+    for attempt in 1..=3 {
+        let mut order = request_flow_at("POST", "api.mitmora.com", "/v1/orders?x=1", &[]);
+        hooks.request_headers(&mut order).await;
+        if attempt <= 2 {
+            let response = order.response.as_ref().unwrap();
+            assert_eq!(response.status_code, 503);
+            assert_eq!(response.headers.get_str("retry-after"), Some("1"));
+            assert_eq!(
+                response.headers.get_str("content-type"),
+                Some("application/json")
+            );
+            let body: serde_json::Value = serde_json::from_slice(response.body.as_bytes()).unwrap();
+            assert_eq!(body["attempt"], attempt.to_string());
+            assert_eq!(order.comment, format!("Mock Lab: retry (#{attempt})"));
+        } else {
+            assert!(
+                order.response.is_none(),
+                "the third order reaches the server"
+            );
+        }
+    }
+    // GET does not match the POST-only rule.
+    let mut get_order = request_flow_at("GET", "api.mitmora.com", "/v1/orders", &[]);
+    hooks.request_headers(&mut get_order).await;
+    assert!(get_order.response.is_none());
+
+    // A sequence answers call by call and its last response repeats; query values are escaped.
+    let mut first = request_flow_at("GET", "api.mitmora.com", "/v1/items?page=2&q=a%22b", &[]);
+    hooks.request_headers(&mut first).await;
+    let body: serde_json::Value =
+        serde_json::from_slice(first.response.as_ref().unwrap().body.as_bytes()).unwrap();
+    assert_eq!(body, json!({"page": "2", "q": "a\"b"}));
+    for _ in 0..2 {
+        let mut next = request_flow_at("GET", "api.mitmora.com", "/v1/items?page=3", &[]);
+        hooks.request_headers(&mut next).await;
+        assert_eq!(next.response.as_ref().unwrap().status_code, 204);
+    }
+    // Without a query the `?` rule does not match; disabled rules never answer.
+    let mut no_query = request_flow_at("GET", "api.mitmora.com", "/v1/items", &[]);
+    hooks.request_headers(&mut no_query).await;
+    assert!(no_query.response.is_none());
+    let mut off = request_flow_at("GET", "cdn.mitmora.com", "/off", &[]);
+    hooks.request_headers(&mut off).await;
+    assert!(off.response.is_none());
+
+    // The lab lists counts; resetting starts the retry rule over.
+    let lab = host
+        .call_script_extension(
+            &pid,
+            "uiRender",
+            "lab",
+            &json!({"toolWindowId": "lab", "flowIds": [], "locale": "zh-CN"}),
+        )
+        .await
+        .unwrap()
+        .to_string();
+    assert!(
+        lab.contains("2 / 3") && lab.contains("已应答 / 已匹配"),
+        "{lab}"
+    );
+    host.call_script_extension(
+        &pid,
+        "action",
+        "resetAll",
+        &json!({"flowIds": [], "locale": "en"}),
+    )
+    .await
+    .unwrap();
+    let mut again = request_flow_at("POST", "api.mitmora.com", "/v1/orders", &[]);
+    hooks.request_headers(&mut again).await;
+    assert_eq!(again.response.as_ref().unwrap().status_code, 503);
     drop(host);
     let _ = std::fs::remove_dir_all(data);
 }
