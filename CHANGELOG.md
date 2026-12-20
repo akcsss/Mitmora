@@ -2,6 +2,33 @@
 
 All notable changes to Mitmora are documented in this file.
 
+## [1.3.0] - 2026-12-20
+
+### Plugin API 1.2 (backward compatible with `^1.0` / `^1.1` plugins)
+
+- **Exporters & code generators in the desktop app**: `mitmora.exporter` plugins appear in the pre-export review dialog (text or `dataBase64` binary output); `mitmora.codeGenerator` plugins join "Copy as…" in flow details, the flow context menu and editor draft export.
+- **Body codecs, importers, filter predicates & keymaps**: `mitmora.bodyCodec` plugs into body inspection and `~b` filtering (decoded views stay read-only unless the codec can re-encode); `mitmora.importer` adds "More → Import via plugin" and drag-and-drop detection; `mitmora.filterPredicate` adds the namespaced `~ext <name>[:<arg>]` filter syntax evaluated off the UI thread; `mitmora.keymap` packs can be selected and persisted in Settings → Appearance.
+- **Richer flow access**: `mitmora.flows.get()` now returns `websocketMessages`, `tcpMessages`, `tls`, `serverConn` and `ruleTrace`; new `flows.setMark`, `flows.setComment` and `flows.replay` with re-entrancy protection.
+- **Host primitives**: pure, I/O-free `mitmora.encoding` (Base64 / gzip / deflate / zlib with a 4 MiB decompression cap), `mitmora.crypto` (SHA-256, HMAC-SHA256), path-safe `mitmora.assets.readText` / `readBase64`, and `mitmora.extensions.list(point)`.
+- **Tiered timeouts & binary I/O**: proxy hot-path hooks keep the 100 ms budget, while actions, jobs, exporters, importers and code generators get a 10 s task budget; `mitmora.fetch` and `saveFile` support Base64 binary payloads.
+- **Declarative UI**: new `Collapsible`, `Tabs` and `Bar` nodes, weighted table columns, selectable code blocks with a copy button, and `Textarea` / `Secret` / `Number` form controls.
+
+### Permissions & Plugin Repository
+
+- **Graded flow access** `none < read < annotate < write`: `annotate` lets analysis plugins set marks and comments without being able to rewrite traffic.
+- **User-approved fetch hosts**: plugins may declare `fetch_user_hosts`, letting users grant per-plugin destinations (empty by default, desktop-only, never widened over MCP).
+- **Repository metadata**: index entries carry `category`, `tags`, `author`, `homepage` and `permissions`; the store filters by category, shows permissions before install and warns when an update requests new permissions.
+
+### Updates
+
+- **New-version notice in the status bar**: a few seconds after launch Mitmora asks GitHub once, in the background, for a newer stable release and shows a quiet notice at the right of the status bar. Clicking it opens Settings → About; closing it hides that version for good until a newer one ships. Failures stay silent, and the check can be turned off with "Check for updates on start-up" in Settings → About.
+
+### Fixes
+
+- Built-in plugin names and descriptions now follow the application language, and external plugins can localize theirs via `plugin-name-<id>` / `plugin-desc-<id>` keys.
+- Built-in plugins show their real permissions instead of "no permissions required".
+- Plugin lifecycle, rule changes, intercept filter changes and MCP server start/stop are recorded in the plugin log panel.
+
 ## [1.2.0] - 2026-12-20
 
 ### Proxy, Routing & Network Simulation
