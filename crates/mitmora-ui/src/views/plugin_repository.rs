@@ -117,7 +117,8 @@ fn show_catalog_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) 
                 }
                 for category in categories.values() {
                     let selected = active.is_some_and(|a| a.eq_ignore_ascii_case(category));
-                    if subtle_button(ui, category, selected, tokens).clicked() {
+                    let label = category_label(&vm.i18n, category);
+                    if subtle_button(ui, &label, selected, tokens).clicked() {
                         click = Some(CatalogClick::SelectCategory(Some((*category).to_owned())));
                     }
                 }
@@ -195,7 +196,7 @@ fn catalog_row(
                 {
                     pill_badge(
                         ui,
-                        category.trim(),
+                        &category_label(&vm.i18n, category),
                         tokens.status_3xx,
                         tokens.soft_tint(tokens.status_3xx),
                     );
@@ -374,4 +375,17 @@ fn repository_input(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) -
     }
     let entered = !vm.plugin_page.repository_input.trim().is_empty();
     (submitted || clicked) && entered
+}
+
+/// A repository category in the interface language; categories Mitmora does not know show as
+/// published (`Inspect` → `plugin-category-inspect`).
+fn category_label(i18n: &crate::i18n::I18n, category: &str) -> String {
+    let category = category.trim();
+    let key = format!("plugin-category-{}", category.to_ascii_lowercase());
+    let label = i18n.t(&key);
+    if label == key {
+        category.to_owned()
+    } else {
+        label
+    }
 }

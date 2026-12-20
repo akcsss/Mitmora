@@ -518,3 +518,132 @@ async fn official_plugins_decode_tokens_graphql_streams_and_redact_exports() {
             .any(|(_, action)| action.id.as_str() == "exportRedacted")
     );
 }
+
+#[tokio::test]
+async fn code_export_copies_requests_as_code_and_exports_collections() {
+    let plugin_data = tempfile::tempdir().unwrap();
+    let runtime = Runtime::build(RuntimeConfig {
+        dev_plugin_dirs: vec![official("code-export")],
+        plugin_data_dir: Some(plugin_data.path().to_owned()),
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let pid: PluginId = "com.mitmora.code-export".parse().unwrap();
+    assert!(
+        runtime
+            .plugins()
+            .iter()
+            .all(|plugin| plugin.id != pid || plugin.status == PluginStatus::Loaded)
+    );
+    let note = r#"say "hi" \ $name"#;
+    let post = flow(&Exchange {
+        method: "POST",
+        path: "/v1/items?q=a%20b",
+        request_headers: &[
+            ("Content-Type", "application/json"),
+            ("Accept-Encoding", "gzip"),
+            ("X-Note", note),
+        ],
+        request_body: r#"{"name":"line1\nline2"}"#,
+        response_headers: &[("Content-Type", "application/json")],
+        response_body: r#"{"ok":true}"#,
+    });
+    let post_id = post.id();
+    runtime.store().upsert(post);
+    let get = flow(&Exchange {
+        method: "GET",
+        path: "/ping",
+        request_headers: &[],
+        request_body: "",
+        response_headers: &[],
+        response_body: "pong",
+    });
+    let get_id = get.id();
+    runtime.store().upsert(get);
+
+    let generated = async |generator: &str| {
+        runtime
+            .generate_code_with_plugin(post_id, &pid, generator)
+            .await
+            .unwrap()
+    };
+    let go = generated("go").await;
+    assert!(
+        go.contains(r#"http.NewRequest("POST", "https://api.mitmora.com/v1/items?q=a%20b""#),
+        "{go}"
+    );
+    assert!(
+        go.contains(r#"req.Header.Add("X-Note", "say \"hi\" \\ $name")"#),
+        "{go}"
+    );
+    // Hop-by-hop, length and compression headers are left to the client library.
+    assert!(
+        !go.contains("Accept-Encoding") && !go.contains("\"Host\""),
+        "{go}"
+    );
+    let kotlin = generated("okhttp").await;
+    assert!(
+        kotlin.contains(r#"\$name"#),
+        "Kotlin templates are escaped: {kotlin}"
+    );
+    let httpie = generated("httpie").await;
+    assert!(
+        httpie.starts_with("http --raw '{\"name\":\"line1\\nline2\"}' POST"),
+        "{httpie}"
+    );
+    for generator in [
+        "axios",
+        "httpx",
+        "go",
+        "java",
+        "okhttp",
+        "csharp",
+        "reqwest",
+        "php",
+        "swift",
+        "powershell",
+        "httpie",
+    ] {
+        let code = generated(generator).await;
+        assert!(
+            code.contains("api.mitmora.com/v1/items"),
+            "{generator}: {code}"
+        );
+    }
+
+    let export = async |exporter: &str| {
+        let data = runtime
+            .export_flows_with_plugin(&[post_id, get_id], &pid, exporter)
+            .await
+            .unwrap();
+        String::from_utf8(data.bytes).unwrap()
+    };
+    let postman: Value = serde_json::from_str(&export("postman").await).unwrap();
+    assert_eq!(
+        postman["info"]["schema"],
+        "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+    );
+    let items = postman["item"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "one host means no folders");
+    assert_eq!(items[0]["name"], "POST /v1/items");
+    assert_eq!(
+        items[0]["request"]["body"]["raw"],
+        r#"{"name":"line1\nline2"}"#
+    );
+    assert_eq!(items[0]["request"]["url"]["query"][0]["key"], "q");
+    assert_eq!(items[0]["response"][0]["body"], r#"{"ok":true}"#);
+    let insomnia: Value = serde_json::from_str(&export("insomnia").await).unwrap();
+    assert_eq!(insomnia["__export_format"], 4);
+    assert_eq!(insomnia["resources"].as_array().unwrap().len(), 3);
+    let http = export("http").await;
+    assert!(
+        http.starts_with(
+            "### POST /v1/items\nPOST https://api.mitmora.com/v1/items?q=a%20b HTTP/1.1\n"
+        ),
+        "{http}"
+    );
+    assert!(
+        http.contains("### GET /ping\nGET https://api.mitmora.com/ping HTTP/1.1"),
+        "{http}"
+    );
+}

@@ -1411,7 +1411,13 @@ fn external_proxy_change_prevents_port_switch_without_losing_the_old_listener() 
     vm.set_active_page(ActivePage::Settings);
     assert_eq!(vm.running_proxy_addr(), Some(old));
     assert_eq!(vm.system.proxy.server, common::prior_upstream().server);
-    std::net::TcpListener::bind(next).unwrap();
+    // No listener was opened on the refused port. (Re-binding it would race with other tests
+    // that pick ephemeral ports in parallel.)
+    assert!(
+        mitmora_runtime::ModeService::modes(fx.runtime.as_ref())
+            .iter()
+            .all(|mode| mode.listen_addr.map(|addr| addr.port()) != Some(next.port()))
+    );
 }
 
 #[test]

@@ -2,6 +2,11 @@
 
 All notable changes to Mitmora are documented in this file.
 
+## [Unreleased]
+
+- Plugin repository categories follow the interface language (`Inspect`, `Export`, `Rewrite`, `Security`, `AI`, `Themes`, `Languages`); unknown categories show as published.
+- Official plugins: **Code & Collection Export** (11 code generators; Postman, Insomnia and `.http` exporters) and **CORS Unblocker** (local preflight answers and allow headers for development origins).
+
 ## [1.3.0] - 2026-12-20
 
 ### Plugin API 1.2 (backward compatible with `^1.0` / `^1.1` plugins)
