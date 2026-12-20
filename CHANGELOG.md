@@ -2,6 +2,34 @@
 
 All notable changes to Mitmora are documented in this file.
 
+## [1.2.0] - 2026-12-20
+
+### Proxy, Routing & Network Simulation
+
+- **SOCKS5 / SOCKS5h outbound proxy chaining**: configure direct, HTTP/HTTPS, SOCKS5 (local DNS) or SOCKS5h (remote DNS) upstream proxies with in-memory authentication credentials bound strictly to the configured proxy endpoint (never written to `settings.json` and automatically cleared when switching upstreams). Client replay honors the same upstream routing and records the effective outbound path in flow details.
+- **Per-device HTTPS / TLS diagnostics**: inspect per-source client IP onboarding status to distinguish untrusted CA certificates, TLS handshake failures, ignored/pass-through hosts, and filter-hidden flows, with a dedicated HTTPS self-test endpoint.
+- **Network condition simulation**: add delay, timeout (disconnect without contacting upstream), byte-accurate response disconnect, and download throttling rules inside rule groups, covering buffered and streaming responses across HTTP/1, HTTP/2 (per-stream reset) and un-decrypted `CONNECT` handshakes.
+- **Recording controls & capacity limits**: separate recording toggle (`Ctrl/Cmd+B`, pass-through without hidden breakpoints when paused) from list freezing (`Ctrl/Cmd+P`), add pre-capture scope filtering and configurable flow limits while protecting held intercepted flows from eviction.
+
+### Rules, Inspection & Replay
+
+- **Rule groups, field rewriting & dry-run preview**: organize standard, field-rewrite and network rules into named or mutually exclusive groups with ordering, move-to-top, selective JSON import/export (disabled by default on import), JSON Pointer in-place value patching (including gzip bodies and typed conditions), attribute-preserving Cookie updates, dynamic header variables, and side-effect-free rule preview with request/response diffs.
+- **Rule execution trace & jump-to-definition**: inspect the exact hook execution order, hits, overrides and skip reasons per flow, and jump straight to the matching rule definition in Settings or the group editor.
+- **Search navigation, saved filters & inspection views**: highlight and step through matches across headers, bodies and WebSocket messages (`F3` / `Shift+F3`) with virtual scrolling into long raw payloads; save named filter presets across restarts; fold/expand JSON trees with search-to-path auto-expansion; filter active WebSocket connections and messages with lossless per-message saving; browse captured PNG/JPEG/GIF/BMP/WebP responses in an image gallery; copy merged `Cookie` headers and save raw, decoded, single-message or full-exchange HTTP payloads without corrupting binary bytes.
+- **Batch & scheduled replay queue**: replay selected flows in display order with repeat count (up to 10,000), interval (up to 24h), millisecond scheduling with explicit UTC offset, and upfront spilled-body materialization so clearing or evicting the store cannot break waiting queues.
+
+### Sessions, Editor, MCP & Plugins
+
+- **Profile session library, recovery & mock playback**: save named captures by selection/filter/all, bookmark favorites, search across saved archives and reopen hits in context, import/export portable `.mitm` collections, enable opt-in periodic autosave (built off the UI thread) and unsent draft recovery, and serve saved responses as an independent local mock session (`Mock ×`).
+- **Lossless HTTP editor & templates**: edit requests/responses as structured fields, Raw HTTP, hexadecimal bytes, or individual multipart upload headers without touching binary file parts; load/save bodies externally; save named header/request templates (up to 128 KiB) with explicit opt-in `{{name}}` / `{{timestamp}}` / `{{timestamp_ms}}` expansion (bindings stay in memory).
+- **Read-only MCP session sharing & script binary write-back**: opt in per named session to expose `list_saved_sessions`, `search_saved_sessions` and `get_saved_flow` over MCP with typed scope isolation, cached archive indexing, byte budgets and concurrency limits; support `bodyBase64` write-back (up to 2 MiB) and `clientIp` in JavaScript script hooks.
+
+### Desktop UI & Hardening
+
+- **Clear protection & pre-export review**: confirm clear operations with hidden and held-flow counts; review retained request/response body bytes, truncated/in-progress counts and excluded non-HTTP counts before exporting HAR, `.mitm`, HTTP or cURL batches, with unified decoding and `@`-prefix safety.
+- **Client source aliases & full table column persistence**: filter and alias client source IPs, include sanitized aliases in single-source export names, and persist all visible flow table columns across restarts.
+- **Reliability & i18n**: enforce strict Fluent syntax and placeholder checks across `zh-CN` and `en`, localize all editor/template/rule-transfer validation errors, guard async rule previews on `current_thread` runtimes, add RAII concurrency guards for image decoding, unify modal shortcut gating, and surface single-flow replay failures without discarding unsaved drafts.
+
 ## [1.1.6] - 2026-12-18
 
 ### Capture
