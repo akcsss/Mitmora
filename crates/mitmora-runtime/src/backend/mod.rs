@@ -375,8 +375,10 @@ impl Runtime {
             Some(options.mode)
         };
         let same_port = previous.is_some_and(|old| old.port() == port);
-        if same_port {
-            self.retire_http(&old_spec).await;
+        let mut retired = None;
+        if same_port && let Some(old) = self.take_http(&old_spec) {
+            old.release().await;
+            retired = Some(old);
         }
         let result = self.bind_http(parsed, previous, saved).await;
         let server = match result {
@@ -409,20 +411,22 @@ impl Runtime {
             }
         };
         if !same_port {
-            self.retire_http(&old_spec).await;
+            retired = self.take_http(&old_spec);
         }
-        Ok(self.publish_http(server))
+        let status = self.publish_http(server);
+        // Clients can use the new listener already while their old connections end.
+        if let Some(old) = retired {
+            old.shutdown().await;
+        }
+        Ok(status)
     }
 
-    async fn retire_http(&self, spec: &str) {
-        let old = self
-            .modes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entries
-            .remove(spec);
-        if let Some(server) = old.and_then(|entry| entry.server) {
-            server.shutdown().await;
+    /// Takes the HTTP proxy `spec` off the list of modes.
+    fn take_http(&self, spec: &str) -> Option<RunningServer> {
+        let mut modes = self.modes.lock().unwrap_or_else(PoisonError::into_inner);
+        match modes.entries.remove(spec)?.server? {
+            RunningMode::Proxy(server) => Some(server),
+            RunningMode::Capture(_) => None,
         }
     }
 

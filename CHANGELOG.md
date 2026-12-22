@@ -8,7 +8,7 @@ All notable changes to Mitmora are documented in this file.
 
 ### Changed behaviour
 
-- Stopping a listener (or changing its port or LAN access) ends its connections the regular way: every open flow gets its final hook and is recorded with the error "Proxy stopped." instead of staying in progress. This can take up to 5 seconds. The CLI writes such flows to the `-w` file.
+- Stopping a listener (or changing its port or LAN access) ends its connections the regular way: every open flow gets its final hook and is recorded with the error "Proxy stopped." instead of staying in progress. Stopping can take up to 5 seconds; a listener that changes serves new connections in the meantime. The CLI writes such flows to the `-w` file.
 - A request whose client went away is cancelled upstream, too. A client that half-closes its connection counts as gone.
 - Flows deleted or cleared while in progress do not come back, and marks and comments added meanwhile are kept.
 - WireGuard mode does not start if its new key file cannot be protected from other users; before, this was only a warning.
@@ -25,6 +25,7 @@ All notable changes to Mitmora are documented in this file.
 - Accept `Content-Length` on `HEAD` and `304` responses from HTTP/2 servers, give up on upstream proxies that do not answer `CONNECT`, and do not let one unreachable HTTP/2 server hold up later streams.
 - Decrypt sites whose certificates contain names outside ASCII.
 - Datagram modes follow option changes without a restart.
+- On Linux and macOS, changing LAN access or restarting the proxy no longer fails at times because Mitmora is reading the system settings.
 - Sticky cookies match paths as RFC 6265 requires: `/app` no longer matches `/apple`.
 
 ### Interface

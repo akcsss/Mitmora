@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use mitmora_model::{Flow, FlowId, HttpFlow};
 use mitmora_runtime::{
-    FlowRecording, FlowService, ModeService, OptionService, Options, Runtime, RuntimeConfig,
-    read_mitm_flow,
+    BusEvent, EventService, FlowRecording, FlowService, ModeService, OptionService, Options,
+    Runtime, RuntimeConfig, read_mitm_flow,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -100,6 +100,41 @@ async fn changing_the_port_ends_flows_on_the_old_one() {
 
     assert_stopped(&stored(&runtime, id));
     assert!(Runtime::replay(&runtime, id).is_ok());
+    runtime.stop_all_modes().await;
+}
+
+#[tokio::test]
+async fn a_listener_changed_in_place_serves_while_the_old_connections_end() {
+    let runtime = runtime(RuntimeConfig {
+        intercept: Some("~all".into()),
+        ..RuntimeConfig::default()
+    });
+    let address = runtime.start_managed_modes().await[0].listen_addr.unwrap();
+    // Nobody releases this request, so its connection takes a moment to end.
+    let mut client = TcpStream::connect(address).await.unwrap();
+    let request = b"GET http://127.0.0.1:9/held HTTP/1.1\r\nHost: a\r\n\r\n";
+    client.write_all(request).await.unwrap();
+    let mut events = runtime.subscribe();
+    let id = loop {
+        if let Some(flow) = runtime.store().all().first()
+            && matches!(flow.as_ref(), Flow::Http(http) if http.intercepted)
+        {
+            break flow.id();
+        }
+        events.recv().await.unwrap();
+    };
+
+    let changed = async {
+        while !matches!(events.recv().await.unwrap(), BusEvent::ModeChanged { .. }) {}
+        assert_eq!(runtime.modes()[0].listen_addr, Some(address));
+        assert!(stored(&runtime, id).live);
+        TcpStream::connect(address).await.unwrap();
+    };
+    let (status, ()) = tokio::join!(runtime.set_proxy_lan(false), changed);
+    assert_eq!(status.unwrap().listen_addr, Some(address));
+    let flow = stored(&runtime, id);
+    assert!(!flow.live);
+    assert_eq!(flow.error.unwrap().msg, "Proxy stopped.");
     runtime.stop_all_modes().await;
 }
 

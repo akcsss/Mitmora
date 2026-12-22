@@ -109,7 +109,7 @@ impl ListenerRegistry {
     }
 }
 
-/// RAII guard removing a listener from [`ListenerRegistry`] when its accept loop exits.
+/// RAII guard removing a listener from [`ListenerRegistry`] when its socket closes.
 pub(crate) struct ListenerGuard {
     registry: Arc<ListenerRegistry>,
     addr: SocketAddr,
@@ -366,23 +366,23 @@ impl Proxy {
             address: socket_addr,
             source,
         };
-        let listener = TcpListener::bind(socket_addr).await.map_err(bind)?;
+        let listener = listen(socket_addr).await.map_err(bind)?;
         let local_addr = listener.local_addr().map_err(bind)?;
-        let listener_guard = self.listeners.register(local_addr, spec.mode());
+        let (holding, released) = closing();
+        let listener = Listener {
+            socket: listener,
+            _registration: self.listeners.register(local_addr, spec.mode()),
+            _holding: holding,
+        };
         let (closer, closing) = closing();
-        let accepting = accept_loop(
-            self.clone(),
-            Arc::new(spec.clone()),
-            listener,
-            listener_guard,
-            closing,
-        );
+        let accepting = accept_loop(self.clone(), Arc::new(spec.clone()), listener, closing);
         let task = tokio::spawn(accepting);
         tracing::info!(%local_addr, mode = %spec, "proxy server listening");
         Ok(RunningServer {
             spec,
             local_addr,
             closer,
+            released,
             task,
         })
     }
@@ -494,6 +494,8 @@ pub struct RunningServer {
     spec: ModeSpec,
     local_addr: SocketAddr,
     closer: Closer,
+    /// Resolves once the server has let go of its [`Listener`].
+    released: Closing,
     task: JoinHandle<()>,
 }
 
@@ -508,6 +510,14 @@ impl RunningServer {
         self.local_addr
     }
 
+    /// Stops accepting connections and returns as soon as the address is free, so that another
+    /// server can take it over while the open connections end. [`RunningServer::shutdown`]
+    /// waits for those.
+    pub async fn release(&self) {
+        self.closer.close();
+        self.released.requested().await;
+    }
+
     /// Stops accepting connections, closes the server's client connections and waits until
     /// every flow on them has ended.
     pub async fn shutdown(self) {
@@ -518,23 +528,40 @@ impl RunningServer {
     }
 }
 
+/// Opens a listening socket. An address that is in use gets a moment to become free: a listener
+/// closed just now can linger, as on Unix a program being started, to read the system settings
+/// for example, holds copies of all our sockets until it runs.
+async fn listen(address: SocketAddr) -> std::io::Result<TcpListener> {
+    for _ in 0..20 {
+        match TcpListener::bind(address).await {
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            result => return result,
+        }
+    }
+    TcpListener::bind(address).await
+}
+
 /// Most client connections one listener serves at once.
 const MAX_CONNECTIONS: usize = 4096;
 
-async fn accept_loop(
-    proxy: Proxy,
-    spec: Arc<ModeSpec>,
-    listener: TcpListener,
-    _listener_guard: ListenerGuard,
-    closing: Closing,
-) {
+/// The listening socket of a server and what tells others about it, given up together.
+struct Listener {
+    socket: TcpListener,
+    _registration: ListenerGuard,
+    _holding: Closer,
+}
+
+async fn accept_loop(proxy: Proxy, spec: Arc<ModeSpec>, listener: Listener, closing: Closing) {
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
             () = closing.requested() => break,
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
             // At the connection limit new clients wait in the listen backlog.
-            accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => match accepted {
+            accepted = listener.socket.accept(),
+                if connections.len() < MAX_CONNECTIONS => match accepted {
                 Ok((stream, peername)) => {
                     let sockname = stream.local_addr().unwrap_or(peername);
                     proxy.listeners.record_local(sockname);

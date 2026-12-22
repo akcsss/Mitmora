@@ -699,15 +699,12 @@ async fn editing_the_port_does_not_start_a_manually_stopped_proxy() {
     assert_eq!(runtime.modes()[0].state, ModeState::Stopped);
 }
 
-#[tokio::test]
-async fn failed_lan_bind_restores_only_the_previous_listener() {
-    // The proxy listens on IPv6 loopback, so turning LAN access off (127.0.0.1, same port) can
-    // be made to fail by taking that address first. macOS has no 127.0.0.2, and a wildcard
-    // listener shares its port with specific addresses on Windows, so neither serves here.
-    if std::net::TcpListener::bind("[::1]:0").is_err() {
-        eprintln!("skipped: no IPv6 loopback");
-        return;
-    }
+/// A proxy on IPv6 loopback and a listener on the address it moves to when LAN access is turned
+/// off (127.0.0.1, same port). macOS has no 127.0.0.2, and a wildcard listener shares its port
+/// with specific addresses on Windows, so neither serves here.
+async fn proxy_with_its_next_address_taken()
+-> Option<(Runtime, SocketAddr, tokio::net::TcpListener)> {
+    std::net::TcpListener::bind("[::1]:0").ok()?;
     let runtime = Runtime::build(RuntimeConfig {
         options: mitmora_runtime::Options {
             listen_host: "::1".into(),
@@ -717,15 +714,39 @@ async fn failed_lan_bind_restores_only_the_previous_listener() {
         ..Default::default()
     })
     .unwrap();
-    let addr = runtime
-        .start_mode("regular")
-        .await
-        .unwrap()
-        .listen_addr
-        .unwrap();
-    let _other = tokio::net::TcpListener::bind(("127.0.0.1", addr.port()))
-        .await
-        .unwrap();
+    loop {
+        let mode = runtime.start_mode("regular").await.unwrap();
+        let addr = mode.listen_addr.unwrap();
+        if let Ok(other) = tokio::net::TcpListener::bind(("127.0.0.1", addr.port())).await {
+            return Some((runtime, addr, other));
+        }
+        // Another program uses this port on IPv4.
+        runtime.stop_mode("regular").await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_changed_listener_waits_for_an_address_about_to_be_free() {
+    let Some((runtime, addr, other)) = proxy_with_its_next_address_taken().await else {
+        eprintln!("skipped: no IPv6 loopback");
+        return;
+    };
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(other);
+    });
+    let status = runtime.set_proxy_lan(false).await.unwrap();
+    let next = SocketAddr::from(([127, 0, 0, 1], addr.port()));
+    assert_eq!(status.listen_addr, Some(next));
+    runtime.stop_all_modes().await;
+}
+
+#[tokio::test]
+async fn failed_lan_bind_restores_only_the_previous_listener() {
+    let Some((runtime, addr, _other)) = proxy_with_its_next_address_taken().await else {
+        eprintln!("skipped: no IPv6 loopback");
+        return;
+    };
     assert!(runtime.set_proxy_lan(false).await.is_err());
     let modes = runtime.modes();
     assert_eq!(modes.len(), 1);
