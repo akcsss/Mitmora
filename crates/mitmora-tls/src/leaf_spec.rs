@@ -38,6 +38,14 @@ impl AltName {
         })
     }
 
+    /// Whether a certificate can carry the name: a `dNSName` is ASCII text.
+    fn is_encodable(&self) -> bool {
+        match self {
+            Self::Dns(name) => name.is_ascii(),
+            Self::Ip(_) => true,
+        }
+    }
+
     fn to_text(&self) -> String {
         match self {
             Self::Dns(name) => name.clone(),
@@ -86,6 +94,9 @@ impl LeafSpec {
         });
         spec.alt_names
             .extend(names.server_host.map(AltName::from_host));
+        // The common name of an upstream certificate can be any text. The names clients check
+        // do not depend on it.
+        spec.alt_names.retain(AltName::is_encodable);
         dedup_keep_first(&mut spec.alt_names);
         // RFC 2818: clients check the SANs, so the common name is merely informative.
         spec.common_name = spec.alt_names.first().map(AltName::to_text);
@@ -199,6 +210,28 @@ mod tests {
             spec.alt_names,
             [AltName::Ip(local()), AltName::from_host("10.0.0.1")]
         );
+    }
+
+    #[test]
+    fn an_upstream_name_that_is_not_a_host_does_not_prevent_interception() {
+        let upstream = CertificateAuthority::generate("测试服务器").unwrap();
+        let spec = LeafSpec::for_connection(&ConnectionNames {
+            upstream_certificate: Some(upstream.certificate_der()),
+            sni: Some("dev.test"),
+            local_ip: local(),
+            server_host: Some("10.0.0.1"),
+        });
+        assert_eq!(
+            spec.alt_names,
+            [
+                AltName::Dns("dev.test".into()),
+                AltName::from_host("10.0.0.1")
+            ]
+        );
+        assert_eq!(spec.common_name.as_deref(), Some("dev.test"));
+        assert_eq!(spec.organization.as_deref(), Some("测试服务器"));
+        let ca = CertificateAuthority::generate("Mitmora").unwrap();
+        assert!(ca.issue(&spec).is_ok());
     }
 
     #[test]
