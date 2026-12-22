@@ -87,7 +87,6 @@ impl Replayer {
         snapshot: Option<Arc<Flow>>,
     ) -> Result<impl Future<Output = HttpFlow> + Send + 'static + use<>, ReplayError> {
         let live_in_place = snapshot.is_none();
-        // Materialize any spilled request body before taking the global claims lock.
         let stored = snapshot
             .or_else(|| self.store.get(id))
             .ok_or(ReplayError::NotFound)?;
@@ -99,13 +98,6 @@ impl Replayer {
         if flow.id != id {
             flow.id = id;
             flow.timestamp_created = now();
-        }
-        if matches!(flow.request.body, mitmora_model::Body::Spilled { .. }) {
-            let bytes = self
-                .store
-                .read_body(&flow.request.body)
-                .map_err(|_| ReplayError::MissingContent)?;
-            flow.request.body = mitmora_model::Body::from(bytes);
         }
         {
             let mut claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);

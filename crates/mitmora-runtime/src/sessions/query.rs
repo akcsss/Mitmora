@@ -342,10 +342,8 @@ impl Runtime {
     pub fn import_favorite(&self, path: &Path) -> Result<Session, ServiceError> {
         let file = fs::File::open(path).map_err(error)?;
         let flows = crate::flow_file::snapshots(&mut io::BufReader::new(file))?;
-        let batch = crate::FlowBatch::from_flows(
-            self.store.clone(),
-            flows.into_iter().map(std::sync::Arc::new).collect(),
-        );
+        let batch =
+            crate::FlowBatch::from_flows(flows.into_iter().map(std::sync::Arc::new).collect());
         let name = path
             .file_stem()
             .unwrap_or_default()

@@ -200,13 +200,13 @@ fn show_message(
         } else {
             http.request.stream
         };
-        if body.is_truncated() {
+        if (body.len() as u64) < body.size() {
             ui.colored_label(
                 tokens.warning_fg,
                 vm.i18n.t_text(
                     "payload-prefix",
                     &[
-                        ("kept", &format_size(body.retained_size())),
+                        ("kept", &format_size(body.len() as u64)),
                         ("total", &format_size(body.size())),
                     ],
                 ),
@@ -229,7 +229,7 @@ fn show_message(
             muted(
                 ui,
                 &vm.i18n
-                    .t_text(label, &[("kept", &format_size(body.retained_size()))]),
+                    .t_text(label, &[("kept", &format_size(body.len() as u64))]),
                 tokens,
             );
         }

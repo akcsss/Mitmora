@@ -206,6 +206,27 @@ impl HttpFlow {
     }
 }
 
+/// What users (and plugins on their behalf) write on a flow.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Annotations {
+    /// The marker, empty when unmarked.
+    pub marked: String,
+    /// The free-form comment.
+    pub comment: String,
+}
+
+impl Annotations {
+    /// These annotations, but `other`'s wherever they have not changed since `base`.
+    #[must_use]
+    pub fn unless_unchanged(self, base: &Self, other: Self) -> Self {
+        let pick = |own: String, base: &str, other| if own == base { other } else { own };
+        Self {
+            marked: pick(self.marked, &base.marked, other.marked),
+            comment: pick(self.comment, &base.comment, other.comment),
+        }
+    }
+}
+
 /// Any kind of recorded flow.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -251,16 +272,41 @@ impl Flow {
         }
     }
 
-    /// Approximate memory held by message bodies and contents, used for storage limits.
+    /// The marker and comment.
+    pub fn annotations(&self) -> Annotations {
+        let (marked, comment) = match self {
+            Flow::Http(flow) => (&flow.marked, &flow.comment),
+            Flow::Tcp(flow) | Flow::Udp(flow) | Flow::Dns(flow) => (&flow.marked, &flow.comment),
+        };
+        Annotations {
+            marked: marked.clone(),
+            comment: comment.clone(),
+        }
+    }
+
+    /// Replaces the marker and comment.
+    pub fn set_annotations(&mut self, annotations: Annotations) {
+        let (marked, comment) = match self {
+            Flow::Http(flow) => (&mut flow.marked, &mut flow.comment),
+            Flow::Tcp(flow) | Flow::Udp(flow) | Flow::Dns(flow) => {
+                (&mut flow.marked, &mut flow.comment)
+            }
+        };
+        *marked = annotations.marked;
+        *comment = annotations.comment;
+    }
+
+    /// Approximate memory held by message bodies and connection messages, used for storage
+    /// limits.
     pub fn body_size(&self) -> usize {
         match self {
             Flow::Http(flow) => {
                 let messages = flow.websocket.as_ref();
                 flow.request.body.len()
                     + flow.response.as_ref().map_or(0, |r| r.body.len())
-                    + messages.map_or(0, |websocket| websocket.messages.content_len())
+                    + messages.map_or(0, |websocket| websocket.messages.memory_size())
             }
-            Flow::Tcp(flow) | Flow::Udp(flow) | Flow::Dns(flow) => flow.messages.content_len(),
+            Flow::Tcp(flow) | Flow::Udp(flow) | Flow::Dns(flow) => flow.messages.memory_size(),
         }
     }
 

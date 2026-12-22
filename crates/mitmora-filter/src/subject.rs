@@ -31,13 +31,6 @@ pub trait ContentDecoder {
         self.decode(coding, body)
     }
 
-    /// The bytes of a body kept outside memory ([`Body::Spilled`]), or `None` when they
-    /// cannot be loaded. This crate does no IO; a decoder with access to the store loads
-    /// them, so `~b` also searches spilled bodies.
-    fn load(&self, _body: &Body) -> Option<Vec<u8>> {
-        None
-    }
-
     /// Evaluates a plugin-provided `mitmora.filterPredicate` (`~ext name` or `~ext name:arg`).
     fn eval_extension(&self, _name: &str, _arg: Option<&str>, _flow: FlowRef<'_>) -> bool {
         false
@@ -192,15 +185,6 @@ impl<'a> Subject<'a> {
     }
 
     fn decode(&self, headers: &Headers, body: &'a Body) -> Cow<'a, [u8]> {
-        if body.spilled_path().is_some() {
-            let Some(raw) = self.decoder.load(body) else {
-                return Cow::Borrowed(&[]);
-            };
-            return match self.decoder.decode_body(headers, &raw) {
-                Some(decoded) => Cow::Owned(decoded.into_owned()),
-                None => Cow::Owned(raw),
-            };
-        }
         let raw = body.as_bytes();
         self.decoder
             .decode_body(headers, raw)

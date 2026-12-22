@@ -19,8 +19,7 @@
 //! - One `Set-Cookie` header is one cookie (see [`mitmora_model::cookies`]).
 //!
 //! Bodies are written decoded (`Content-Encoding` removed), as browsers do; the caller supplies
-//! the decoded bytes through [`BodyReader`] because decoding and reading spilled bodies are not
-//! this crate's job.
+//! the decoded bytes through [`BodyReader`] because decoding is not this crate's job.
 
 mod export;
 mod import;

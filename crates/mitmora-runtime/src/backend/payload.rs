@@ -6,9 +6,8 @@ use std::path::Path;
 use bytes::Bytes;
 use mitmora_formats::ExportFormat;
 use mitmora_model::{Body, Headers, HttpFlow};
-use mitmora_store::FlowStore;
 
-use crate::{FlowService, Runtime, ServiceError};
+use crate::{Runtime, ServiceError};
 
 /// Which portion of an HTTP exchange to save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +25,7 @@ pub enum HttpPart {
 impl Runtime {
     /// Decodes the entire retained payload or reports the decoding error.
     pub fn decoded_payload(&self, headers: &Headers, body: &Body) -> Result<Bytes, ServiceError> {
-        decode(self.read_body(body)?, headers)
+        decode(body.to_bytes(), headers)
     }
 
     /// Format a single recorded message or an edited copy. Binary HTTP data needs a file.
@@ -39,7 +38,7 @@ impl Runtime {
             ExportFormat::RawRequest => (false, HttpPart::Message),
             ExportFormat::RawResponse => (true, HttpPart::Message),
             ExportFormat::RawHttp => (false, HttpPart::Exchange),
-            _ => return command(&self.store, http, format),
+            _ => return command(http, format),
         };
         let bytes = self.http_payload(http, response, part)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| {
@@ -51,7 +50,7 @@ impl Runtime {
         Ok(text.to_owned())
     }
 
-    /// Reads only the bodies required by this export. The caller holds the reviewed snapshot.
+    /// The bytes of one part of `flow`. The caller holds the reviewed snapshot.
     pub fn http_payload(
         &self,
         flow: &HttpFlow,
@@ -69,7 +68,7 @@ impl Runtime {
                 (&flow.request.headers, &flow.request.body)
             };
             return if part == HttpPart::Stored {
-                self.read_body(body)
+                Ok(body.to_bytes())
             } else {
                 self.decoded_payload(headers, body)
             };
@@ -79,17 +78,9 @@ impl Runtime {
             (_, true) => ExportFormat::RawResponse,
             (_, false) => ExportFormat::RawRequest,
         };
-        let req = (format != ExportFormat::RawResponse)
-            .then(|| self.read_body(&flow.request.body))
-            .transpose()?
-            .unwrap_or_default();
-        let resp = flow
-            .response
-            .as_ref()
-            .filter(|_| format != ExportFormat::RawRequest)
-            .map(|r| self.read_body(&r.body))
-            .transpose()?;
-        mitmora_formats::export::raw_http(flow, format, &req, resp.as_deref())
+        let request = flow.request.body.as_bytes();
+        let response = flow.response.as_ref().map(|r| r.body.as_bytes());
+        mitmora_formats::export::raw_http(flow, format, request, response)
             .map(Bytes::from)
             .map_err(|e| ServiceError::new("export_failed", e.to_string()))
     }
@@ -108,11 +99,7 @@ fn decode(raw: Bytes, headers: &Headers) -> Result<Bytes, ServiceError> {
 }
 
 /// Command formats need a complete decoded request, never the response.
-pub(super) fn command(
-    store: &FlowStore,
-    http: &HttpFlow,
-    format: ExportFormat,
-) -> Result<String, ServiceError> {
+pub(super) fn command(http: &HttpFlow, format: ExportFormat) -> Result<String, ServiceError> {
     let request = &http.request;
     if request.body.is_truncated() {
         return Err(ServiceError::new(
@@ -120,10 +107,7 @@ pub(super) fn command(
             "Cannot generate a command from a partial request body",
         ));
     }
-    let raw = store
-        .read_body(&request.body)
-        .map_err(|err| ServiceError::new("body_read_failed", err.to_string()))?;
-    let body = decode(raw, &request.headers)?;
+    let body = decode(request.body.to_bytes(), &request.headers)?;
     mitmora_formats::export(format, http, Some(&body), None)
         .map_err(|err| ServiceError::new("export_failed", err.to_string()))
 }

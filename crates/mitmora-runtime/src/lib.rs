@@ -77,7 +77,7 @@ pub use mitmora_plugins::{
     install_from_dir, pack_plugin, uninstall_plugin,
 };
 pub use mitmora_proxy::{Options, RunningProxy};
-pub use mitmora_store::{FlowStore, SpillConfig, StoreEvent, StoreLimits, StoreUsage};
+pub use mitmora_store::{FlowStore, StoreEvent, StoreLimits, StoreUsage};
 
 pub use crate::backend::batch::{BatchFormat, BatchReport, FlowBatch, HarSummary};
 pub use crate::backend::flows::InspectedBody;
@@ -194,8 +194,6 @@ pub struct RuntimeConfig {
     pub ca: CaSource,
     /// Flow store capacity.
     pub store_limits: StoreLimits,
-    /// Optional disk spilling configuration for large bodies (ADR-0006).
-    pub spill: Option<SpillConfig>,
     /// System font discovery provider (injected by apps; defaults to [`SystemFonts`]).
     pub fonts: Arc<dyn FontDiscovery>,
     /// Optional OS system proxy backend + recovery file (disabled in default config so tests never
@@ -256,7 +254,6 @@ impl Default for RuntimeConfig {
             script_limits: ScriptLimits::default(),
             ca: CaSource::default(),
             store_limits: StoreLimits::default(),
-            spill: None,
             fonts: Arc::new(SystemFonts),
             system_proxy: None,
             cert_trust: Box::new(UnsupportedCertTrust),
@@ -281,7 +278,6 @@ impl std::fmt::Debug for RuntimeConfig {
             .field("plugins", &self.plugins.len())
             .field("ca", &self.ca)
             .field("store_limits", &self.store_limits)
-            .field("spill", &self.spill)
             .field("console", &self.console)
             .field("recording", &self.recording.is_some())
             .finish()
@@ -412,12 +408,11 @@ impl Runtime {
             saved.recording,
             config.store_limits.max_flows,
         ));
-        let store = Arc::new(FlowStore::with_spill_and_sink(
+        let store = Arc::new(FlowStore::with_sink(
             StoreLimits {
                 max_flows: admission.options().max_flows,
                 ..config.store_limits
             },
-            config.spill,
             Some(Arc::new(move |event| {
                 recorder::publish_store_event(&store_bus, event);
             })),
@@ -694,11 +689,8 @@ impl Runtime {
         plugin_id: &PluginId,
         generator_id: &str,
     ) -> Result<String, ServiceError> {
-        let detail = plugins::flow_source::http_flow_detail_json(
-            &self.store,
-            http,
-            mitmora_plugins::FlowBodies::All,
-        );
+        let detail =
+            plugins::flow_source::http_flow_detail_json(http, mitmora_plugins::FlowBodies::All);
         let host = self.plugins.host();
         host.invoke_code_generator(plugin_id, generator_id, &detail)
             .await

@@ -5,9 +5,8 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use bytes::Bytes;
 use mitmora_formats::mitm::{read_flow, write_flow};
-use mitmora_model::{Body, Flow, FlowId};
+use mitmora_model::{Flow, FlowId};
 use mitmora_store::FlowStore;
 
 use crate::{FlowFileImportSummary, ServiceError};
@@ -20,7 +19,7 @@ pub(crate) fn write(
     let mut written = 0;
     for id in ids {
         if let Some(flow) = store.get(*id) {
-            write_flow(&mut output, &flow, |body| store.read_body(body))?;
+            write_flow(&mut output, &flow)?;
             written += 1;
         }
     }
@@ -83,22 +82,11 @@ impl FlowRecording {
         })
     }
 
-    /// Writes an already-loaded flow to the recording.
+    /// Writes a flow to the recording.
     pub fn add(&self, flow: &Flow) -> io::Result<()> {
-        self.write(flow, |body| match body.spilled_path() {
-            Some(path) => std::fs::read(path).map(Bytes::from),
-            None => Ok(body.to_bytes()),
-        })
-    }
-
-    pub(crate) fn record(&self, store: &FlowStore, flow: &Flow) {
-        let _ = self.write(flow, |body| store.read_body(body));
-    }
-
-    fn write(&self, flow: &Flow, body: impl Fn(&Body) -> io::Result<Bytes>) -> io::Result<()> {
         let mut guard = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let writer = guard.as_mut().map_err(|error| copy_error(error))?;
-        let result = write_flow(writer, flow, body).and_then(|()| writer.flush());
+        let result = write_flow(writer, flow).and_then(|()| writer.flush());
         if let Err(error) = &result {
             tracing::error!(%error, "flow recording failed");
             *guard = Err(copy_error(error));

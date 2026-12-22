@@ -92,8 +92,7 @@ impl FlowBatch {
 
 impl Runtime {
     /// Schedule independent replay copies, preserving the original rows and their annotations.
-    /// Spilled request bodies are materialized upfront so later store clears or evictions cannot
-    /// invalidate a long-waiting scheduled queue.
+    /// The queue holds the snapshots, so clearing the store does not invalidate it.
     pub fn start_replay_queue(
         &self,
         batch: &FlowBatch,
@@ -114,22 +113,7 @@ impl Runtime {
         let handle = tokio::runtime::Handle::try_current().map_err(|_| {
             ServiceError::new("replay_unavailable", "Replay requires the desktop runtime")
         })?;
-        // Detach spilled request bodies before waiting so clear/evict cannot delete them.
-        let frozen: Vec<Arc<Flow>> = batch
-            .flows
-            .iter()
-            .map(|flow| {
-                if let Flow::Http(http) = flow.as_ref()
-                    && matches!(http.request.body, mitmora_model::Body::Spilled { .. })
-                    && let Ok(bytes) = self.store.read_body(&http.request.body)
-                {
-                    let mut detached = http.clone();
-                    detached.request.body = mitmora_model::Body::from(bytes);
-                    return Arc::new(Flow::Http(detached));
-                }
-                Arc::clone(flow)
-            })
-            .collect();
+        let frozen = batch.flows.clone();
         let (tx, events) = mpsc::unbounded_channel();
         let replayer = self.replayer.clone();
         let task = handle.spawn(async move {
@@ -157,19 +141,12 @@ impl Runtime {
 impl super::Replayer {
     async fn copy(&self, snapshot: Arc<Flow>) -> ReplayStep {
         let source = snapshot.id();
-        let replay = self.clone();
-        // Loading a spilled request and inserting its new record can both touch disk.
-        let prepared =
-            tokio::task::spawn_blocking(move || replay.start(FlowId::new(), Some(snapshot))).await;
-        let request = prepared
-            .map_err(|err| err.to_string())
-            .and_then(|r| r.map_err(|err| err.to_string()));
-        match request {
+        match self.start(FlowId::new(), Some(snapshot)) {
             Err(error) => ReplayStep {
                 source,
                 result: None,
                 status: None,
-                error: Some(error),
+                error: Some(error.to_string()),
             },
             Ok(send) => {
                 let flow = send.await;

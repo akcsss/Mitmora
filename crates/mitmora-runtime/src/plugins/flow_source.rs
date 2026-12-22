@@ -52,7 +52,7 @@ impl PluginFlowSource for RuntimeFlowSource {
             .filter(|flow| {
                 filter
                     .as_ref()
-                    .is_none_or(|f| flow_matches_with_host(&self.store, host.as_deref(), flow, f))
+                    .is_none_or(|f| flow_matches_with_host(host.as_deref(), flow, f))
             })
             .take(limit)
             .map(|flow| summary(flow))
@@ -68,7 +68,7 @@ impl PluginFlowSource for RuntimeFlowSource {
         Ok(self
             .store
             .get(id)
-            .map(|flow| flow_detail_json(&self.store, &flow, bodies)))
+            .map(|flow| flow_detail_json(&flow, bodies)))
     }
 
     fn har(&self, ids: &[String]) -> Result<String, String> {
@@ -213,9 +213,9 @@ pub(crate) fn summary(flow: &Flow) -> Value {
 }
 
 /// Full flow detail JSON shared by `mitmora.flows.get` and `mitmora.codeGenerator`.
-pub(crate) fn flow_detail_json(store: &FlowStore, flow: &Flow, bodies: FlowBodies) -> Value {
+pub(crate) fn flow_detail_json(flow: &Flow, bodies: FlowBodies) -> Value {
     match flow {
-        Flow::Http(http) => http_flow_detail_json(store, http, bodies),
+        Flow::Http(http) => http_flow_detail_json(http, bodies),
         Flow::Tcp(tcp) | Flow::Udp(tcp) | Flow::Dns(tcp) => {
             let mut detail = summary(flow);
             attach_transport_details(&mut detail, tcp);
@@ -226,11 +226,7 @@ pub(crate) fn flow_detail_json(store: &FlowStore, flow: &Flow, bodies: FlowBodie
 }
 
 /// Serializes an [`HttpFlow`] (stored or edited draft) into the plugin `FlowDetail` shape.
-pub(crate) fn http_flow_detail_json(
-    store: &FlowStore,
-    http: &HttpFlow,
-    bodies: FlowBodies,
-) -> Value {
+pub(crate) fn http_flow_detail_json(http: &HttpFlow, bodies: FlowBodies) -> Value {
     let response = http.response.as_ref();
     let mut detail = json!({
         "id": http.id.to_string(),
@@ -249,7 +245,7 @@ pub(crate) fn http_flow_detail_json(
         "comment": http.comment,
         "error": http.error.as_ref().map(|e| &e.msg),
     });
-    detail["request"] = request_json(store, http, bodies != FlowBodies::None);
+    detail["request"] = request_json(http, bodies != FlowBodies::None);
     detail["response"] = http.response.as_ref().map_or(Value::Null, |response| {
         let mut value = json!({
             "statusCode": response.status_code,
@@ -259,7 +255,7 @@ pub(crate) fn http_flow_detail_json(
             "bodySize": response.body.size(),
         });
         if bodies == FlowBodies::All {
-            attach_body(store, &mut value, &response.headers, &response.body);
+            attach_body(&mut value, &response.headers, &response.body);
         }
         value
     });
@@ -396,7 +392,7 @@ fn rule_outcome_label(outcome: RuleOutcome) -> &'static str {
     }
 }
 
-fn request_json(store: &FlowStore, http: &HttpFlow, include_body: bool) -> Value {
+fn request_json(http: &HttpFlow, include_body: bool) -> Value {
     let request = &http.request;
     let mut value = json!({
         "method": request.method_str(),
@@ -406,17 +402,14 @@ fn request_json(store: &FlowStore, http: &HttpFlow, include_body: bool) -> Value
         "bodySize": request.body.size(),
     });
     if include_body {
-        attach_body(store, &mut value, &request.headers, &request.body);
+        attach_body(&mut value, &request.headers, &request.body);
     }
     value
 }
 
-/// Adds `bodyText` or `bodyBase64`, reading a spilled body back from disk.
-fn attach_body(store: &FlowStore, value: &mut Value, headers: &Headers, body: &Body) {
-    let Ok(raw) = store.read_body(body) else {
-        return;
-    };
-    let body = ScriptBody::new(headers, &raw);
+/// Adds `bodyText` or `bodyBase64`.
+fn attach_body(value: &mut Value, headers: &Headers, body: &Body) {
+    let body = ScriptBody::new(headers, body.as_bytes());
     if let Some(text) = body.body_text {
         value["bodyText"] = Value::String(text);
     }

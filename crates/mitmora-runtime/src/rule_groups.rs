@@ -123,7 +123,7 @@ impl Runtime {
     }
 
     /// Preview one selected rule, including a disabled draft, against a private snapshot.
-    /// The caller runs this on a worker because it can materialize spilled bodies.
+    /// The caller runs this on a worker because rules can decode and rewrite large bodies.
     pub async fn preview_rule(
         &self,
         id: FlowId,
@@ -152,7 +152,6 @@ impl Runtime {
             ));
         };
         let mut flow = original.clone();
-        crate::backend::flows::materialize_http_flow(&self.store, &mut flow)?;
         flow.rule_trace = Default::default();
         flow.network = Default::default();
         flow.live = true;
@@ -175,7 +174,7 @@ impl Runtime {
                 rules.response(&mut flow).await;
             }
         }
-        let diff = self.compare_http(original, &flow)?;
+        let diff = self.compare_http(original, &flow);
         Ok(RulePreview {
             diff,
             trace: flow.rule_trace,

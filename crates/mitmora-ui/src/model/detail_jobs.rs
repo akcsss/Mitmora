@@ -8,9 +8,7 @@ use std::sync::{Arc, mpsc};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mitmora_model::{Body, Flow, FlowId, Headers};
-use mitmora_runtime::{
-    ContentViewOutput, FlowService, InspectedBody, Runtime, SearchMatches, ServiceError,
-};
+use mitmora_runtime::{ContentViewOutput, FlowService, InspectedBody, Runtime, SearchMatches};
 
 use crate::model::state::AppViewModel;
 
@@ -39,7 +37,7 @@ pub struct DetailJobs {
     rx: mpsc::Receiver<DetailResult>,
     generation: u64,
     pending: Option<FlowId>,
-    copy: Option<mpsc::Receiver<Result<BodyCopy, ServiceError>>>,
+    copy: Option<mpsc::Receiver<BodyCopy>>,
 }
 
 struct BodyCopy {
@@ -93,15 +91,8 @@ impl DetailJobs {
 
 /// Whether the bodies of `http` are large enough to render in the background.
 pub(crate) fn is_large(http: &mitmora_model::HttpFlow) -> bool {
-    let resp = http.response.as_ref().map(|r| &r.body);
-    http.request.body.is_spilled()
-        || resp.is_some_and(Body::is_spilled)
-        || http
-            .request
-            .body
-            .len()
-            .saturating_add(resp.map_or(0, Body::len))
-            > BACKGROUND_RENDER_BYTES
+    let response = http.response.as_ref().map_or(0, |r| r.body.len());
+    http.request.body.len().saturating_add(response) > BACKGROUND_RENDER_BYTES
 }
 
 impl AppViewModel {
@@ -115,18 +106,16 @@ impl AppViewModel {
         let job = std::thread::Builder::new()
             .name("mitmora-copy-body".into())
             .spawn(move || {
-                let result = runtime.decode_body(&headers, &body).map(|bytes| {
-                    let (text, binary) = match std::str::from_utf8(&bytes) {
-                        Ok(text) if !text.contains('\0') => (text.to_owned(), false),
-                        _ => (STANDARD.encode(&bytes), true),
-                    };
-                    BodyCopy {
-                        text,
-                        binary,
-                        truncated: body.is_truncated(),
-                    }
+                let bytes = runtime.decode_body(&headers, &body);
+                let (text, binary) = match std::str::from_utf8(&bytes) {
+                    Ok(text) if !text.contains('\0') => (text.to_owned(), false),
+                    _ => (STANDARD.encode(&bytes), true),
+                };
+                let _ = tx.send(BodyCopy {
+                    text,
+                    binary,
+                    truncated: body.is_truncated(),
                 });
-                let _ = tx.send(result);
             });
         match job {
             Ok(_) => self.detail_jobs.copy = Some(rx),
@@ -143,7 +132,7 @@ impl AppViewModel {
         }
         self.detail_jobs.copy = None;
         match result {
-            Ok(Ok(copy)) if !copy.text.is_empty() => {
+            Ok(copy) if !copy.text.is_empty() => {
                 let key = match (copy.truncated, copy.binary) {
                     (true, true) => "detail-copy-prefix-base64",
                     (true, false) => "detail-copy-prefix",
@@ -152,14 +141,6 @@ impl AppViewModel {
                 };
                 self.notify(self.i18n.t(key));
                 Some(copy.text)
-            }
-            Ok(Err(error)) => {
-                self.notify_error(format!(
-                    "{} · {}",
-                    self.i18n.t("detail-copy-failed"),
-                    error.message
-                ));
-                None
             }
             _ => {
                 self.notify_error(self.i18n.t("detail-copy-failed"));
@@ -234,16 +215,10 @@ impl AppViewModel {
 pub(super) fn inspect(runtime: &Runtime, http: &mitmora_model::HttpFlow) -> [InspectedBody; 2] {
     let req = &http.request;
     [
-        runtime
-            .inspect_body(&req.headers, &req.body)
-            .unwrap_or_default(),
+        runtime.inspect_body(&req.headers, &req.body),
         http.response
             .as_ref()
-            .map(|r| {
-                runtime
-                    .inspect_body(&r.headers, &r.body)
-                    .unwrap_or_default()
-            })
+            .map(|r| runtime.inspect_body(&r.headers, &r.body))
             .unwrap_or_default(),
     ]
 }

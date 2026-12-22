@@ -50,7 +50,6 @@ pub struct BatchReport {
 
 /// Holds the exact snapshots the user reviewed, including non-HTTP entries.
 pub struct FlowBatch {
-    store: Arc<FlowStore>,
     pub(crate) flows: Vec<Arc<Flow>>,
     summary: HarSummary,
     /// Retained request body bytes. Excludes framing and headers.
@@ -70,12 +69,12 @@ impl std::fmt::Debug for FlowBatch {
 }
 
 impl FlowBatch {
-    pub(crate) fn new(store: Arc<FlowStore>, ids: Option<&[FlowId]>) -> Self {
+    pub(crate) fn new(store: &FlowStore, ids: Option<&[FlowId]>) -> Self {
         let flows = match ids {
             Some(ids) => store.get_many(ids),
             None => store.all(),
         };
-        Self::from_flows(store, flows)
+        Self::from_flows(flows)
     }
 
     /// Returns the ordered ids of every flow frozen in this batch.
@@ -83,7 +82,7 @@ impl FlowBatch {
         self.flows.iter().map(|flow| flow.id()).collect()
     }
 
-    pub(crate) fn from_flows(store: Arc<FlowStore>, flows: Vec<Arc<Flow>>) -> Self {
+    pub(crate) fn from_flows(flows: Vec<Arc<Flow>>) -> Self {
         let mut summary = HarSummary::default();
         let mut request_bytes = 0u64;
         let mut response_bytes = 0u64;
@@ -100,9 +99,9 @@ impl FlowBatch {
                 continue;
             };
             summary.http += 1;
-            request_bytes = request_bytes.saturating_add(http.request.body.retained_size());
+            request_bytes = request_bytes.saturating_add(http.request.body.len() as u64);
             if let Some(resp) = &http.response {
-                response_bytes = response_bytes.saturating_add(resp.body.retained_size());
+                response_bytes = response_bytes.saturating_add(resp.body.len() as u64);
             }
             if http.in_progress_at_capture() || http.response.is_none() {
                 summary.incomplete += 1;
@@ -121,7 +120,6 @@ impl FlowBatch {
             }
         }
         Self {
-            store,
             flows,
             summary,
             request_bytes,
@@ -169,29 +167,24 @@ impl FlowBatch {
         format: BatchFormat,
     ) -> io::Result<usize> {
         if format == BatchFormat::Har {
-            return har::encode(&self.store, self.flows.iter().cloned(), output);
+            return har::encode(self.flows.iter().cloned(), output);
         }
         let mut count = 0;
         for flow in &self.flows {
             if format == BatchFormat::Mitm {
-                write_flow(&mut output, flow, |body| self.store.read_body(body))?;
+                write_flow(&mut output, flow)?;
             } else if let Flow::Http(http) = flow.as_ref() {
                 if format == BatchFormat::Curl {
-                    let command = payload::command(&self.store, http, ExportFormat::Curl)
-                        .map_err(io::Error::other)?;
+                    let command =
+                        payload::command(http, ExportFormat::Curl).map_err(io::Error::other)?;
                     writeln!(output, "{command}")?;
                 } else {
-                    let body = self.store.read_body(&http.request.body)?;
-                    let response = http
-                        .response
-                        .as_ref()
-                        .map(|r| self.store.read_body(&r.body))
-                        .transpose()?;
+                    let response = http.response.as_ref().map(|r| r.body.as_bytes());
                     let bytes = mitmora_formats::export::raw_http(
                         http,
                         ExportFormat::RawHttp,
-                        &body,
-                        response.as_deref(),
+                        http.request.body.as_bytes(),
+                        response,
                     )
                     .map_err(io::Error::other)?;
                     if count > 0 {

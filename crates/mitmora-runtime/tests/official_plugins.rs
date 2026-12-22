@@ -1078,7 +1078,7 @@ async fn importers_open_fiddler_charles_postman_insomnia_and_http_files() {
             .unwrap();
         (summary.imported, http_flows(&runtime))
     };
-    let body = |message: &Body| runtime.store().read_body(message).unwrap();
+    let body = |message: &Body| message.to_bytes();
 
     let saz = base64::engine::general_purpose::STANDARD
         .decode(SAZ_FIXTURE)

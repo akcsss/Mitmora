@@ -1,14 +1,9 @@
-//! The in-memory flow store with optional body spilling to disk.
+//! The in-memory flow store.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use bytes::Bytes;
-use mitmora_model::{Body, Flow, FlowId};
+use mitmora_model::{Annotations, Flow, FlowId};
 use tokio::sync::broadcast;
 
 /// Capacity of the event channel; slower subscribers receive `Lagged` and reload.
@@ -49,15 +44,6 @@ pub struct StoreUsage {
 /// An accepted edit: the new snapshot and the events published for it.
 type Committed = (Arc<Flow>, Vec<StoreEvent>);
 
-/// Configuration for spilling large in-memory bodies to temporary files (ADR-0006).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpillConfig {
-    /// Directory where spilled body files are written (created on demand).
-    pub dir: PathBuf,
-    /// Bodies strictly larger than this many bytes are written to disk.
-    pub threshold_bytes: usize,
-}
-
 /// A change to the store.
 #[derive(Debug, Clone)]
 pub enum StoreEvent {
@@ -77,14 +63,93 @@ struct Inner {
     evicted: u64,
     /// Creation order: sequence number → id.
     order: BTreeMap<u64, FlowId>,
-    /// id → (sequence number, snapshot).
-    flows: HashMap<FlowId, (u64, Arc<Flow>)>,
+    flows: HashMap<FlowId, Entry>,
     /// Pre-edit snapshots so user edits can be reverted (FR-ACT-003).
     originals: HashMap<FlowId, Arc<Flow>>,
-    /// Reference count for spilled body files so shared originals/duplicates are kept alive.
-    spill_refs: HashMap<PathBuf, usize>,
     next_seq: u64,
     body_bytes: usize,
+}
+
+#[derive(Debug)]
+struct Entry {
+    seq: u64,
+    flow: Arc<Flow>,
+    /// The annotations in the newest snapshot of the proxy, which tell a change made there (by
+    /// a hook) from one made here (by the user).
+    recorded: Annotations,
+}
+
+impl Inner {
+    /// Replaces the snapshot of a stored flow, keeping its place.
+    fn replace(&mut self, id: FlowId, flow: &Arc<Flow>) -> Option<Arc<Flow>> {
+        let entry = self.flows.get_mut(&id)?;
+        let old = std::mem::replace(&mut entry.flow, Arc::clone(flow));
+        self.body_bytes += flow.body_size();
+        self.body_bytes -= old.body_size();
+        Some(old)
+    }
+
+    /// Adds a flow as the newest one.
+    fn add(&mut self, flow: &Arc<Flow>) {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.body_bytes += flow.body_size();
+        self.order.insert(seq, flow.id());
+        let entry = Entry {
+            seq,
+            flow: Arc::clone(flow),
+            recorded: flow.annotations(),
+        };
+        self.flows.insert(flow.id(), entry);
+    }
+
+    /// Whether `flow` can be kept next to its undo snapshot at all.
+    fn fits(&self, flow: &Flow) -> bool {
+        let original = self.originals.get(&flow.id());
+        let original = original.map_or(0, |original| original.body_size());
+        self.limits.max_flows > 0
+            && flow.body_size().saturating_add(original) <= self.limits.max_body_bytes
+    }
+
+    fn remove(&mut self, id: FlowId) -> bool {
+        let Some(entry) = self.flows.remove(&id) else {
+            return false;
+        };
+        self.order.remove(&entry.seq);
+        self.body_bytes -= entry.flow.body_size();
+        if let Some(original) = self.originals.remove(&id) {
+            self.body_bytes -= original.body_size();
+        }
+        true
+    }
+
+    /// Removes the oldest flows while the limits are exceeded.
+    fn evict(&mut self, events: &mut Vec<StoreEvent>) {
+        while self.flows.len() > self.limits.max_flows
+            || self.body_bytes > self.limits.max_body_bytes
+        {
+            // A held request must remain actionable; never evict intercepted flows even if
+            // all retained entries are currently held. A later resume/kill releases them.
+            let Some(id) = self.order.values().copied().find(|id| {
+                !self.flows.get(id).is_some_and(
+                    |entry| matches!(entry.flow.as_ref(), Flow::Http(http) if http.intercepted),
+                )
+            }) else {
+                break;
+            };
+            self.remove(id);
+            self.evicted += 1;
+            events.push(StoreEvent::Removed(id));
+        }
+    }
+
+    /// Removes a flow that no longer fits.
+    fn drop_oversized(&mut self, id: FlowId, events: &mut Vec<StoreEvent>) {
+        if self.remove(id) {
+            self.evicted += 1;
+            events.push(StoreEvent::Removed(id));
+        }
+    }
 }
 
 /// Synchronous callback invoked whenever the store mutates.
@@ -92,8 +157,6 @@ pub type EventSink = Arc<dyn Fn(StoreEvent) + Send + Sync>;
 
 /// Thread-safe flow store. Share it with `Arc`.
 pub struct FlowStore {
-    spill: Option<SpillConfig>,
-    next_spill_id: AtomicU64,
     inner: Mutex<Inner>,
     events: broadcast::Sender<StoreEvent>,
     sink: Option<EventSink>,
@@ -103,7 +166,6 @@ impl std::fmt::Debug for FlowStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FlowStore")
             .field("limits", &self.usage().limits)
-            .field("spill", &self.spill)
             .field("has_sink", &self.sink.is_some())
             .finish()
     }
@@ -115,15 +177,6 @@ impl Default for FlowStore {
     }
 }
 
-impl Drop for FlowStore {
-    fn drop(&mut self) {
-        let inner = self.lock();
-        for path in inner.spill_refs.keys() {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
 enum CommitOutcome {
     Committed(Committed),
     Conflict,
@@ -131,27 +184,16 @@ enum CommitOutcome {
 }
 
 impl FlowStore {
-    /// Creates an empty in-memory store without body spilling.
+    /// Creates an empty store.
     pub fn new(limits: StoreLimits) -> Self {
-        Self::with_spill(limits, None)
+        Self::with_sink(limits, None)
     }
 
-    /// Creates an empty store that optionally spills large bodies to `spill.dir`.
-    pub fn with_spill(limits: StoreLimits, spill: Option<SpillConfig>) -> Self {
-        Self::with_spill_and_sink(limits, spill, None)
-    }
-
-    /// Creates an empty store with optional disk spilling and a synchronous event sink invoked
-    /// for every mutation (add, update, eviction, remove, clear) outside the store lock.
-    pub fn with_spill_and_sink(
-        limits: StoreLimits,
-        spill: Option<SpillConfig>,
-        sink: Option<EventSink>,
-    ) -> Self {
+    /// Creates an empty store with a synchronous event sink invoked for every mutation (add,
+    /// update, eviction, remove, clear) outside the store lock.
+    pub fn with_sink(limits: StoreLimits, sink: Option<EventSink>) -> Self {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         Self {
-            spill,
-            next_spill_id: AtomicU64::new(1),
             inner: Mutex::new(Inner {
                 limits,
                 ..Inner::default()
@@ -167,63 +209,63 @@ impl FlowStore {
         self.events.subscribe()
     }
 
-    /// Reads the raw bytes of `body`, loading from disk if it was spilled.
-    pub fn read_body(&self, body: &Body) -> io::Result<Bytes> {
-        match body {
-            Body::Spilled { path, .. } => fs::read(path).map(Bytes::from),
-            other => Ok(other.to_bytes()),
-        }
-    }
-
     /// Adds a flow, or replaces the stored snapshot with the same id, then evicts the oldest
     /// flows while the limits are exceeded.
     pub fn upsert(&self, flow: Flow) {
-        let _ = self.upsert_with_events(flow);
-    }
-
-    /// Like [`FlowStore::upsert`], also returning the exact events emitted (including any
-    /// evictions) so callers can bridge them onto another bus synchronously.
-    pub fn upsert_with_events(&self, mut flow: Flow) -> Vec<StoreEvent> {
-        self.maybe_spill_flow(&mut flow);
         let flow = Arc::new(flow);
         let id = flow.id();
         let mut events = Vec::new();
-        let mut to_delete = Vec::new();
         {
             let mut inner = self.lock();
-            retain_spills(&mut inner, &flow);
-            let original_bytes = inner
-                .originals
-                .get(&id)
-                .map_or(0, |original| original.body_size());
-            if inner.limits.max_flows == 0
-                || flow.body_size().saturating_add(original_bytes) > inner.limits.max_body_bytes
-            {
-                if Self::remove_locked(&mut inner, id, &mut to_delete) {
-                    inner.evicted += 1;
-                    events.push(StoreEvent::Removed(id));
-                }
-                release_spills(&mut inner, &flow, &mut to_delete);
+            if !inner.fits(&flow) {
+                inner.drop_oversized(id, &mut events);
             } else {
-                inner.body_bytes += flow.body_size();
-                if let Some((seq, old)) = inner.flows.get(&id).cloned() {
-                    inner.body_bytes -= old.body_size();
-                    release_spills(&mut inner, &old, &mut to_delete);
-                    inner.flows.insert(id, (seq, Arc::clone(&flow)));
+                if inner.replace(id, &flow).is_some() {
                     events.push(StoreEvent::Updated(flow));
                 } else {
-                    let seq = inner.next_seq;
-                    inner.next_seq += 1;
-                    inner.order.insert(seq, id);
-                    inner.flows.insert(id, (seq, Arc::clone(&flow)));
+                    inner.add(&flow);
                     events.push(StoreEvent::Added(flow));
                 }
-                Self::evict(&mut inner, &mut events, &mut to_delete);
+                inner.evict(&mut events);
             }
         }
-        delete_files(to_delete);
-        self.publish(events.clone());
-        events
+        self.publish(events);
+    }
+
+    /// Records how a flow the proxy is still working on, or has just finished, has got on.
+    /// Returns whether it is stored.
+    ///
+    /// The proxy works on a copy that knows nothing of what happened here since. Marks and
+    /// comments set in the store therefore stay, unless a hook has changed them too, and a flow
+    /// that was deleted, cleared or evicted does not come back.
+    pub fn refresh(&self, mut flow: Flow) -> bool {
+        let id = flow.id();
+        let mut events = Vec::new();
+        let stored = {
+            let mut inner = self.lock();
+            let Some(entry) = inner.flows.get_mut(&id) else {
+                return false;
+            };
+            let recorded = flow.annotations();
+            flow.set_annotations(
+                recorded
+                    .clone()
+                    .unless_unchanged(&entry.recorded, entry.flow.annotations()),
+            );
+            entry.recorded = recorded;
+            let flow = Arc::new(flow);
+            let fits = inner.fits(&flow);
+            if fits {
+                inner.replace(id, &flow);
+                events.push(StoreEvent::Updated(flow));
+                inner.evict(&mut events);
+            } else {
+                inner.drop_oversized(id, &mut events);
+            }
+            fits
+        };
+        self.publish(events);
+        stored
     }
 
     /// Applies an in-place user edit to a stored flow, saving the pre-edit snapshot on the
@@ -262,7 +304,7 @@ impl FlowStore {
         for _ in 0..MAX_CAS_RETRIES {
             let Some(base) = ({
                 let inner = self.lock();
-                inner.flows.get(&id).map(|(_, f)| Arc::clone(f))
+                inner.flows.get(&id).map(|entry| Arc::clone(&entry.flow))
             }) else {
                 return Ok(None);
             };
@@ -277,28 +319,21 @@ impl FlowStore {
         Ok(None)
     }
 
-    /// Updates runtime lifecycle state (e.g. cancelling a replay or settling flows when a mode
-    /// stops) without creating or altering the user's undo snapshot (`originals`).
+    /// Updates runtime lifecycle state (a flow that is killed, a replay that is cancelled)
+    /// without creating or altering the user's undo snapshot (`originals`).
     pub fn update_runtime_state(
         &self,
         id: FlowId,
         update: impl FnOnce(&mut Flow),
     ) -> Option<Arc<Flow>> {
-        let mut to_delete = Vec::new();
         let updated = {
             let mut inner = self.lock();
-            let (seq, old) = inner.flows.get(&id).cloned()?;
-            let mut next = (*old).clone();
+            let mut next = inner.flows.get(&id)?.flow.as_ref().clone();
             update(&mut next);
             let next = Arc::new(next);
-            retain_spills(&mut inner, &next);
-            inner.body_bytes += next.body_size();
-            inner.body_bytes -= old.body_size();
-            release_spills(&mut inner, &old, &mut to_delete);
-            inner.flows.insert(id, (seq, Arc::clone(&next)));
+            inner.replace(id, &next);
             next
         };
-        delete_files(to_delete);
         self.publish(vec![StoreEvent::Updated(Arc::clone(&updated))]);
         Some(updated)
     }
@@ -307,53 +342,32 @@ impl FlowStore {
         &self,
         id: FlowId,
         expected: &Arc<Flow>,
-        mut updated: Flow,
+        updated: Flow,
     ) -> CommitOutcome {
-        self.maybe_spill_flow(&mut updated);
         let updated = Arc::new(updated);
-
-        let mut to_delete = Vec::new();
         let mut events = Vec::new();
-        let outcome = {
+        {
             let mut inner = self.lock();
-            retain_spills(&mut inner, &updated);
-            let outcome = if let Some((seq, old)) = inner.flows.get(&id).cloned() {
-                if !Arc::ptr_eq(&old, expected) {
-                    CommitOutcome::Conflict
-                } else {
-                    let original = inner.originals.get(&id).unwrap_or(&old);
-                    if original.body_size().saturating_add(updated.body_size())
-                        > inner.limits.max_body_bytes
-                    {
-                        CommitOutcome::Rejected
-                    } else {
-                        if !inner.originals.contains_key(&id) {
-                            retain_spills(&mut inner, &old);
-                            inner.body_bytes += old.body_size();
-                            inner.originals.insert(id, Arc::clone(&old));
-                        }
-                        inner.body_bytes += updated.body_size();
-                        inner.body_bytes -= old.body_size();
-                        release_spills(&mut inner, &old, &mut to_delete);
-                        inner.flows.insert(id, (seq, Arc::clone(&updated)));
-                        events.push(StoreEvent::Updated(Arc::clone(&updated)));
-                        Self::evict(&mut inner, &mut events, &mut to_delete);
-                        CommitOutcome::Committed((Arc::clone(&updated), events.clone()))
-                    }
-                }
-            } else {
-                CommitOutcome::Rejected
+            let Some(old) = inner.flows.get(&id).map(|entry| Arc::clone(&entry.flow)) else {
+                return CommitOutcome::Rejected;
             };
-            if !matches!(outcome, CommitOutcome::Committed(_)) {
-                release_spills(&mut inner, &updated, &mut to_delete);
+            if !Arc::ptr_eq(&old, expected) {
+                return CommitOutcome::Conflict;
             }
-            outcome
-        };
-        delete_files(to_delete);
-        if matches!(outcome, CommitOutcome::Committed(_)) {
-            self.publish(events);
+            let original = inner.originals.get(&id).unwrap_or(&old).body_size();
+            if original.saturating_add(updated.body_size()) > inner.limits.max_body_bytes {
+                return CommitOutcome::Rejected;
+            }
+            if !inner.originals.contains_key(&id) {
+                inner.body_bytes += old.body_size();
+                inner.originals.insert(id, old);
+            }
+            inner.replace(id, &updated);
+            events.push(StoreEvent::Updated(Arc::clone(&updated)));
+            inner.evict(&mut events);
         }
-        outcome
+        self.publish(events.clone());
+        CommitOutcome::Committed((updated, events))
     }
 
     /// Whether the flow has user edits that can be undone with [`FlowStore::revert`].
@@ -364,21 +378,21 @@ impl FlowStore {
     /// Restores a flow to its snapshot before the first [`FlowStore::mutate`] call, while
     /// preserving the current user-facing annotations (`marked` and `comment`).
     pub fn revert(&self, id: FlowId) -> Option<Arc<Flow>> {
-        let mut to_delete = Vec::new();
         let restored = {
             let mut inner = self.lock();
             let original = inner.originals.remove(&id)?;
-            let Some((seq, current)) = inner.flows.get(&id).cloned() else {
-                release_spills(&mut inner, &original, &mut to_delete);
-                return None;
+            inner.body_bytes -= original.body_size();
+            let current = &inner.flows.get(&id)?.flow;
+            let restored = if original.annotations() == current.annotations() {
+                original
+            } else {
+                let mut restored = original.as_ref().clone();
+                restored.set_annotations(current.annotations());
+                Arc::new(restored)
             };
-            let restored = preserve_annotations(&original, &current);
-            inner.body_bytes -= current.body_size();
-            release_spills(&mut inner, &current, &mut to_delete);
-            inner.flows.insert(id, (seq, Arc::clone(&restored)));
+            inner.replace(id, &restored);
             restored
         };
-        delete_files(to_delete);
         self.publish(vec![StoreEvent::Updated(Arc::clone(&restored))]);
         Some(restored)
     }
@@ -392,7 +406,7 @@ impl FlowStore {
     pub fn duplicate_with_events(&self, id: FlowId) -> Option<(Arc<Flow>, Vec<StoreEvent>)> {
         let mut copy = {
             let inner = self.lock();
-            inner.flows.get(&id).map(|(_, f)| (**f).clone())?
+            inner.flows.get(&id)?.flow.as_ref().clone()
         };
         match &mut copy {
             Flow::Http(http) => {
@@ -407,35 +421,29 @@ impl FlowStore {
             _ => return None,
         }
         let copy = Arc::new(copy);
-        let new_id = copy.id();
-        let mut events = Vec::new();
-        let mut to_delete = Vec::new();
+        let mut events = vec![StoreEvent::Added(Arc::clone(&copy))];
         {
             let mut inner = self.lock();
-            retain_spills(&mut inner, &copy);
-            inner.body_bytes += copy.body_size();
-            let seq = inner.next_seq;
-            inner.next_seq += 1;
-            inner.order.insert(seq, new_id);
-            inner.flows.insert(new_id, (seq, Arc::clone(&copy)));
-            events.push(StoreEvent::Added(Arc::clone(&copy)));
-            Self::evict(&mut inner, &mut events, &mut to_delete);
+            inner.add(&copy);
+            inner.evict(&mut events);
         }
-        delete_files(to_delete);
         self.publish(events.clone());
         Some((copy, events))
     }
 
     /// The flow with the given id.
     pub fn get(&self, id: FlowId) -> Option<Arc<Flow>> {
-        self.lock().flows.get(&id).map(|(_, flow)| Arc::clone(flow))
+        self.lock()
+            .flows
+            .get(&id)
+            .map(|entry| Arc::clone(&entry.flow))
     }
 
     /// Snapshot a selection under one lock, in the requested order, skipping missing ids.
     pub fn get_many(&self, ids: &[FlowId]) -> Vec<Arc<Flow>> {
         let inner = self.lock();
         ids.iter()
-            .filter_map(|id| inner.flows.get(id).map(|(_, flow)| Arc::clone(flow)))
+            .filter_map(|id| inner.flows.get(id).map(|entry| Arc::clone(&entry.flow)))
             .collect()
     }
 
@@ -447,7 +455,7 @@ impl FlowStore {
             .values()
             .skip(offset)
             .take(limit)
-            .filter_map(|id| inner.flows.get(id).map(|(_, flow)| Arc::clone(flow)))
+            .filter_map(|id| inner.flows.get(id).map(|entry| Arc::clone(&entry.flow)))
             .collect()
     }
 
@@ -457,7 +465,7 @@ impl FlowStore {
         inner
             .order
             .values()
-            .filter_map(|id| inner.flows.get(id).map(|(_, flow)| Arc::clone(flow)))
+            .filter_map(|id| inner.flows.get(id).map(|entry| Arc::clone(&entry.flow)))
             .collect()
     }
 
@@ -478,12 +486,7 @@ impl FlowStore {
 
     /// Removes one flow; returns whether it existed.
     pub fn remove(&self, id: FlowId) -> bool {
-        let mut to_delete = Vec::new();
-        let removed = {
-            let mut inner = self.lock();
-            Self::remove_locked(&mut inner, id, &mut to_delete)
-        };
-        delete_files(to_delete);
+        let removed = self.lock().remove(id);
         if removed {
             self.publish(vec![StoreEvent::Removed(id)]);
         }
@@ -492,50 +495,14 @@ impl FlowStore {
 
     /// Removes all flows.
     pub fn clear(&self) {
-        let to_delete = {
+        {
             let mut inner = self.lock();
-            let paths: Vec<PathBuf> = inner.spill_refs.keys().cloned().collect();
             *inner = Inner {
                 limits: inner.limits,
                 ..Inner::default()
             };
-            paths
-        };
-        delete_files(to_delete);
+        }
         self.publish(vec![StoreEvent::Cleared]);
-    }
-
-    fn maybe_spill_flow(&self, flow: &mut Flow) {
-        let Some(cfg) = &self.spill else { return };
-        let Flow::Http(http) = flow else { return };
-        self.maybe_spill_body(&mut http.request.body, cfg);
-        if let Some(response) = &mut http.response {
-            self.maybe_spill_body(&mut response.body, cfg);
-        }
-    }
-
-    fn maybe_spill_body(&self, body: &mut Body, cfg: &SpillConfig) {
-        let Body::Bytes(bytes) = body else { return };
-        if bytes.len() <= cfg.threshold_bytes {
-            return;
-        }
-        if let Err(err) = fs::create_dir_all(&cfg.dir) {
-            tracing::warn!(dir = %cfg.dir.display(), %err, "cannot create spill directory");
-            return;
-        }
-        let seq = self.next_spill_id.fetch_add(1, Ordering::Relaxed);
-        let path = cfg
-            .dir
-            .join(format!("body-{}-{seq}.bin", std::process::id()));
-        match fs::write(&path, bytes.as_ref()) {
-            Ok(()) => {
-                let size = bytes.len() as u64;
-                *body = Body::Spilled { path, size };
-            }
-            Err(err) => {
-                tracing::warn!(path = %path.display(), %err, "cannot spill body to disk");
-            }
-        }
     }
 
     /// Reads all counters under a single lock.
@@ -549,51 +516,15 @@ impl FlowStore {
         }
     }
 
-    /// Applies a new count limit immediately. File removal and notifications run after unlock.
+    /// Applies a new count limit immediately. Notifications are sent after unlocking.
     pub fn set_max_flows(&self, max_flows: usize) {
         let mut events = Vec::new();
-        let mut to_delete = Vec::new();
         {
             let mut inner = self.lock();
             inner.limits.max_flows = max_flows;
-            Self::evict(&mut inner, &mut events, &mut to_delete);
+            inner.evict(&mut events);
         }
-        delete_files(to_delete);
         self.publish(events);
-    }
-
-    fn evict(inner: &mut Inner, events: &mut Vec<StoreEvent>, to_delete: &mut Vec<PathBuf>) {
-        while inner.flows.len() > inner.limits.max_flows
-            || inner.body_bytes > inner.limits.max_body_bytes
-        {
-            // A held request must remain actionable; never evict intercepted flows even if
-            // all retained entries are currently held. A later resume/kill releases them.
-            let Some(id) = inner.order.values().copied().find(|id| {
-                !inner
-                    .flows
-                    .get(id)
-                    .is_some_and(|(_, f)| matches!(f.as_ref(), Flow::Http(h) if h.intercepted))
-            }) else {
-                break;
-            };
-            Self::remove_locked(inner, id, to_delete);
-            inner.evicted += 1;
-            events.push(StoreEvent::Removed(id));
-        }
-    }
-
-    fn remove_locked(inner: &mut Inner, id: FlowId, to_delete: &mut Vec<PathBuf>) -> bool {
-        let Some((seq, flow)) = inner.flows.remove(&id) else {
-            return false;
-        };
-        inner.order.remove(&seq);
-        inner.body_bytes -= flow.body_size();
-        release_spills(inner, &flow, to_delete);
-        if let Some(orig) = inner.originals.remove(&id) {
-            inner.body_bytes -= orig.body_size();
-            release_spills(inner, &orig, to_delete);
-        }
-        true
     }
 
     fn publish(&self, events: Vec<StoreEvent>) {
@@ -610,85 +541,6 @@ impl FlowStore {
         // The data stays consistent even if a holder panicked: every mutation completes
         // before the guard is released, so recovering from poisoning is safe.
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-fn preserve_annotations(original: &Arc<Flow>, current: &Flow) -> Arc<Flow> {
-    match (original.as_ref(), current) {
-        (Flow::Http(orig), Flow::Http(curr))
-            if orig.marked != curr.marked || orig.comment != curr.comment =>
-        {
-            let mut restored = orig.clone();
-            restored.marked = curr.marked.clone();
-            restored.comment = curr.comment.clone();
-            Arc::new(Flow::Http(restored))
-        }
-        (Flow::Tcp(orig), Flow::Tcp(curr))
-            if orig.marked != curr.marked || orig.comment != curr.comment =>
-        {
-            let mut restored = orig.clone();
-            restored.marked = curr.marked.clone();
-            restored.comment = curr.comment.clone();
-            Arc::new(Flow::Tcp(restored))
-        }
-        (Flow::Udp(orig), Flow::Udp(curr))
-            if orig.marked != curr.marked || orig.comment != curr.comment =>
-        {
-            let mut restored = orig.clone();
-            restored.marked = curr.marked.clone();
-            restored.comment = curr.comment.clone();
-            Arc::new(Flow::Udp(restored))
-        }
-        (Flow::Dns(orig), Flow::Dns(curr))
-            if orig.marked != curr.marked || orig.comment != curr.comment =>
-        {
-            let mut restored = orig.clone();
-            restored.marked = curr.marked.clone();
-            restored.comment = curr.comment.clone();
-            Arc::new(Flow::Dns(restored))
-        }
-        _ => Arc::clone(original),
-    }
-}
-
-fn spill_paths(flow: &Flow) -> Vec<&Path> {
-    let mut paths = Vec::new();
-    if let Flow::Http(http) = flow {
-        if let Some(path) = http.request.body.spilled_path() {
-            paths.push(path);
-        }
-        if let Some(path) = http
-            .response
-            .as_ref()
-            .and_then(|resp| resp.body.spilled_path())
-        {
-            paths.push(path);
-        }
-    }
-    paths
-}
-
-fn retain_spills(inner: &mut Inner, flow: &Flow) {
-    for path in spill_paths(flow) {
-        *inner.spill_refs.entry(path.to_path_buf()).or_insert(0) += 1;
-    }
-}
-
-fn release_spills(inner: &mut Inner, flow: &Flow, to_delete: &mut Vec<PathBuf>) {
-    for path in spill_paths(flow) {
-        if let Some(count) = inner.spill_refs.get_mut(path) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                inner.spill_refs.remove(path);
-                to_delete.push(path.to_path_buf());
-            }
-        }
-    }
-}
-
-fn delete_files(paths: Vec<PathBuf>) {
-    for path in paths {
-        let _ = fs::remove_file(path);
     }
 }
 
@@ -848,7 +700,7 @@ mod tests {
         let edited = store
             .mutate(id, |f| {
                 if let Flow::Http(http) = f {
-                    http.request.method = Bytes::from_static(b"POST");
+                    http.request.method = "POST".into();
                     http.comment = "note".into();
                     http.marked = ":star:".into();
                 }
@@ -875,41 +727,91 @@ mod tests {
         assert_eq!(http.marked, ":star:");
     }
 
-    #[test]
-    fn large_bodies_spill_to_disk_and_clean_up_on_remove() {
-        let dir = std::env::temp_dir().join(format!("mitmora-spill-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let store = FlowStore::with_spill(
-            StoreLimits::default(),
-            Some(SpillConfig {
-                dir: dir.clone(),
-                threshold_bytes: 4,
-            }),
-        );
-        let item = flow("0123456789");
-        let id = item.id();
-        store.upsert(item);
+    fn annotate(store: &FlowStore, id: FlowId, marked: &str, comment: &str) {
+        let annotated = store.mutate(id, |flow| {
+            flow.set_annotations(Annotations {
+                marked: marked.into(),
+                comment: comment.into(),
+            });
+        });
+        assert!(annotated.is_some());
+    }
 
-        assert_eq!(store.body_bytes(), 0, "spilled body takes no RAM budget");
-        let stored = store.get(id).unwrap();
-        let Flow::Http(http) = stored.as_ref() else {
+    #[test]
+    fn progress_of_a_flow_keeps_what_the_user_wrote() {
+        let store = FlowStore::default();
+        let mut live = flow("a");
+        let id = live.id();
+        store.upsert(live.clone());
+        annotate(&store, id, "red", "look here");
+
+        assert!(store.refresh(live.clone()));
+        let annotations = store.get(id).unwrap().annotations();
+        assert_eq!(annotations.marked, "red");
+        assert_eq!(annotations.comment, "look here");
+
+        // A hook that marks the flow later has its say, but only on what it changed.
+        live.set_annotations(Annotations {
+            marked: "blue".into(),
+            ..Annotations::default()
+        });
+        assert!(store.refresh(live.clone()));
+        assert!(store.refresh(live.clone()));
+        let annotations = store.get(id).unwrap().annotations();
+        assert_eq!(annotations.marked, "blue");
+        assert_eq!(annotations.comment, "look here");
+
+        // And the user can change that again.
+        annotate(&store, id, "", "");
+        assert!(store.refresh(live));
+        assert_eq!(store.get(id).unwrap().annotations(), Annotations::default());
+    }
+
+    #[test]
+    fn progress_of_a_removed_flow_does_not_bring_it_back() {
+        let store = FlowStore::default();
+        let live = flow("a");
+        store.upsert(live.clone());
+        assert!(store.remove(live.id()));
+        assert!(!store.refresh(live.clone()));
+        store.upsert(live.clone());
+        store.clear();
+        assert!(!store.refresh(live));
+        assert!(store.is_empty());
+        assert_eq!(store.body_bytes(), 0);
+    }
+
+    #[test]
+    fn a_flow_that_outgrows_the_limit_is_dropped() {
+        let store = FlowStore::new(StoreLimits {
+            max_flows: 10,
+            max_body_bytes: 3,
+        });
+        let mut live = flow("a");
+        let id = live.id();
+        store.upsert(live.clone());
+        let Flow::Http(http) = &mut live else {
             unreachable!()
         };
-        assert!(http.request.body.is_spilled());
-        assert_eq!(http.request.body.size(), 10);
-        let path = http.request.body.spilled_path().unwrap().to_path_buf();
-        assert!(path.is_file());
-        assert_eq!(
-            store.read_body(&http.request.body).unwrap(),
-            Bytes::from_static(b"0123456789")
-        );
+        http.request.body = "abcd".into();
+        assert!(!store.refresh(live));
+        assert!(store.get(id).is_none());
+        assert_eq!((store.usage().evicted, store.body_bytes()), (1, 0));
+    }
 
-        // Duplicate keeps the spilled file alive even after the original is removed.
-        let dup = store.duplicate(id).unwrap();
-        assert!(store.remove(id));
-        assert!(path.is_file());
-        assert!(store.remove(dup.id()));
-        assert!(!path.exists(), "last reference deletes the spill file");
-        let _ = fs::remove_dir_all(&dir);
+    #[test]
+    fn reverting_gives_back_the_room_of_the_undo_snapshot() {
+        let store = FlowStore::default();
+        let item = flow("hello");
+        let id = item.id();
+        store.upsert(item);
+        store.mutate(id, |flow| {
+            if let Flow::Http(http) = flow {
+                http.request.body = "hi".into();
+            }
+        });
+        assert_eq!(store.body_bytes(), 7, "both versions are held");
+        store.revert(id).unwrap();
+        assert_eq!(store.body_bytes(), 5);
     }
 }

@@ -144,11 +144,9 @@ pub trait FlowService: Send + Sync {
     /// Full-text search across URL, headers and cached body bytes (FR-VIEW-007).
     fn search(&self, query: &str, limit: usize) -> Vec<FlowId>;
 
-    /// Reads the raw bytes of a body (loading from disk when spilled).
-    fn read_body(&self, body: &Body) -> Result<Bytes, ServiceError>;
-
-    /// Reads and content-decodes (`gzip`/`deflate`/`br`/`zstd`) a message body.
-    fn decode_body(&self, headers: &Headers, body: &Body) -> Result<Bytes, ServiceError>;
+    /// Content-decodes (`gzip`/`deflate`/`br`/`zstd`) a message body. A body that cannot be
+    /// decoded is returned as it was transferred.
+    fn decode_body(&self, headers: &Headers, body: &Body) -> Bytes;
 
     /// Lists all registered content views.
     fn content_views(&self) -> Vec<ContentViewInfo>;

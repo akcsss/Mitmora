@@ -304,7 +304,7 @@ async fn body_codec_filter_predicate_exporter_importer_and_user_fetch_hosts_work
     let resp = http.response.clone().unwrap();
     runtime.store().upsert(Flow::Http(http));
 
-    let inspected = runtime.inspect_body(&resp.headers, &resp.body).unwrap();
+    let inspected = runtime.inspect_body(&resp.headers, &resp.body);
     assert_eq!(inspected.bytes.as_ref(), plain.as_bytes());
     assert!(
         !inspected.decoded,
@@ -580,7 +580,7 @@ async fn security_hardening_blocks_unprivileged_extensions_side_effects_reentran
     runtime.store().upsert(Flow::Http(http));
 
     // M1: built-in gzip decoded the body; `gz_trap` bodyCodec must NOT be re-invoked on plain text.
-    let inspected = runtime.inspect_body(&resp.headers, &resp.body).unwrap();
+    let inspected = runtime.inspect_body(&resp.headers, &resp.body);
     assert_eq!(inspected.bytes.as_ref(), b"plain-hello");
     assert!(inspected.decoded);
 

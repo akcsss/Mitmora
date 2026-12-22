@@ -82,7 +82,7 @@ fn load(
     if body.is_truncated() || body.size() > 32 << 20 {
         return None;
     }
-    decode(&runtime.decode_body(headers, body).ok()?, size)
+    decode(&runtime.decode_body(headers, body), size)
 }
 
 /// Releases the decode slot and wakes the UI even if the worker panics or is cancelled.

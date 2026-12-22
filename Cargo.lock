@@ -3504,10 +3504,8 @@ dependencies = [
 name = "mitmora-store"
 version = "1.3.1"
 dependencies = [
- "bytes",
  "mitmora-model",
  "tokio",
- "tracing",
 ]
 
 [[package]]

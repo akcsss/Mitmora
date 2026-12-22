@@ -635,50 +635,6 @@ fn concurrent_plugin_toggles_end_in_the_state_of_the_last_one() {
 }
 
 #[tokio::test]
-async fn spilled_bodies_are_searchable_and_a_vanished_spill_fails_the_export() {
-    let dir = tempfile::tempdir().unwrap();
-    let runtime = Runtime::build(RuntimeConfig {
-        spill: Some(mitmora_runtime::SpillConfig {
-            dir: dir.path().join("spill"),
-            threshold_bytes: 4,
-        }),
-        ..RuntimeConfig::default()
-    })
-    .unwrap();
-    let flow = sample_http_flow("spill.test", "/s", 200, "needle-in-a-spilled-body");
-    let id = flow.id();
-    runtime.store().upsert(flow);
-    assert_eq!(
-        runtime.count(Some("~b needle")).unwrap(),
-        1,
-        "~b searches spilled bodies"
-    );
-
-    // A snapshot outlives the flow in the store; its spilled file is gone with it.
-    let snapshot = runtime.store().get(id).unwrap();
-    let copy = runtime.duplicate(id).unwrap();
-    let Flow::Http(http) = snapshot.as_ref() else {
-        unreachable!()
-    };
-    let path = http
-        .response
-        .as_ref()
-        .unwrap()
-        .body
-        .spilled_path()
-        .unwrap()
-        .to_path_buf();
-    std::fs::remove_file(&path).unwrap();
-    let out = dir.path().join("out.har");
-    let result = runtime.export_har(&[copy.id()], &out);
-    assert!(
-        result.is_err(),
-        "an unreadable body is an error, not an empty body"
-    );
-    assert!(!out.exists());
-}
-
-#[tokio::test]
 async fn http_changes_are_scoped_to_the_explicit_http_mode_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let build = || {
@@ -908,8 +864,8 @@ fn command_exports_agree_for_encoded_requests_and_never_replace_files_with_parti
     http.request.headers.set("Content-Encoding", "gzip");
     http.request.headers.set("Transfer-Encoding", "chunked");
     http.request.body = Body::from(mitmora_proto::encoding::encode(b"@literal", "gzip").unwrap());
-    http.response.as_mut().unwrap().body = Body::Spilled {
-        path: "unavailable-response".into(),
+    http.response.as_mut().unwrap().body = Body::Truncated {
+        prefix: Bytes::new(),
         size: 4,
     };
     let id = flow.id();

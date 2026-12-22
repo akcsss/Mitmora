@@ -34,17 +34,13 @@ impl Runtime {
     ///
     /// Runs built-in `Content-Encoding` decoders first and then gives active `mitmora.bodyCodec`
     /// plugins a chance to decode custom encodings or content types for inspection and search.
-    pub fn inspect_body(
-        &self,
-        headers: &Headers,
-        body: &Body,
-    ) -> Result<InspectedBody, ServiceError> {
-        let raw = self.read_body(body)?;
+    pub fn inspect_body(&self, headers: &Headers, body: &Body) -> InspectedBody {
+        let raw = body.to_bytes();
         if raw.is_empty() {
-            return Ok(InspectedBody {
+            return InspectedBody {
                 bytes: raw,
                 decoded: true,
-            });
+            };
         }
         let encoding = headers
             .get_str("content-encoding")
@@ -62,16 +58,16 @@ impl Runtime {
         if let Some(plugin_bytes) =
             try_plugin_body_codecs(&host, headers, codec_encoding, &stage_bytes)
         {
-            return Ok(InspectedBody {
+            return InspectedBody {
                 bytes: Bytes::from(plugin_bytes),
                 // Custom plugin codecs are inspect-only; keep original bytes immutable in editor.
                 decoded: false,
-            });
+            };
         }
-        Ok(InspectedBody {
+        InspectedBody {
             bytes: stage_bytes,
             decoded: stage_decoded,
-        })
+        }
     }
 
     /// Applies edits to a private copy for clipboard and file export. No store events are emitted.
@@ -91,11 +87,7 @@ impl Runtime {
         Ok(edited)
     }
 
-    pub(crate) fn compare_http(
-        &self,
-        l: &HttpFlow,
-        r: &HttpFlow,
-    ) -> Result<FlowDiff, ServiceError> {
+    pub(crate) fn compare_http(&self, l: &HttpFlow, r: &HttpFlow) -> FlowDiff {
         let l_method = l.request.method_str().into_owned();
         let r_method = r.request.method_str().into_owned();
         let l_url = l.request.pretty_url();
@@ -103,21 +95,21 @@ impl Runtime {
         let l_status = l.response.as_ref().map(|resp| resp.status_code);
         let r_status = r.response.as_ref().map(|resp| resp.status_code);
 
-        let l_req_body = self.decode_body(&l.request.headers, &l.request.body)?;
-        let r_req_body = self.decode_body(&r.request.headers, &r.request.body)?;
-        let l_resp_body = match &l.response {
-            Some(resp) => self.decode_body(&resp.headers, &resp.body)?,
-            None => Bytes::new(),
+        let request_body = |http: &HttpFlow| {
+            let request = &http.request;
+            self.decode_body(&request.headers, &request.body)
         };
-        let r_resp_body = match &r.response {
-            Some(resp) => self.decode_body(&resp.headers, &resp.body)?,
-            None => Bytes::new(),
+        let response_body = |http: &HttpFlow| {
+            let response = http.response.as_ref();
+            response.map_or(Bytes::new(), |response| {
+                self.decode_body(&response.headers, &response.body)
+            })
         };
         let empty = Headers::new();
         let l_resp_headers = l.response.as_ref().map_or(&empty, |resp| &resp.headers);
         let r_resp_headers = r.response.as_ref().map_or(&empty, |resp| &resp.headers);
 
-        Ok(FlowDiff {
+        FlowDiff {
             left_id: l.id.to_string(),
             right_id: r.id.to_string(),
             method: (l_method != r_method).then_some((l_method, r_method)),
@@ -125,9 +117,9 @@ impl Runtime {
             status_code: (l_status != r_status).then_some((l_status, r_status)),
             request_headers: diff_headers(&l.request.headers, &r.request.headers),
             response_headers: diff_headers(l_resp_headers, r_resp_headers),
-            request_body_diff: diff_text_lines(&l_req_body, &r_req_body),
-            response_body_diff: diff_text_lines(&l_resp_body, &r_resp_body),
-        })
+            request_body_diff: diff_text_lines(&request_body(l), &request_body(r)),
+            response_body_diff: diff_text_lines(&response_body(l), &response_body(r)),
+        }
     }
 }
 
@@ -164,10 +156,9 @@ fn try_plugin_body_codecs(
     None
 }
 
-/// Decoder passed to `mitmora-filter` so `~b` matches decoded bodies (including spilled bodies
-/// and plugin `mitmora.bodyCodec` decoders) and `~ext` evaluates `mitmora.filterPredicate`.
+/// Decoder passed to `mitmora-filter` so `~b` matches decoded bodies (including plugin
+/// `mitmora.bodyCodec` decoders) and `~ext` evaluates `mitmora.filterPredicate`.
 struct ProtoDecoder<'s> {
-    store: &'s mitmora_store::FlowStore,
     host: Option<&'s PluginHost>,
 }
 
@@ -200,10 +191,6 @@ impl ContentDecoder for ProtoDecoder<'_> {
         standard
     }
 
-    fn load(&self, body: &Body) -> Option<Vec<u8>> {
-        self.store.read_body(body).ok().map(|bytes| bytes.to_vec())
-    }
-
     fn eval_extension(&self, name: &str, arg: Option<&str>, flow: FlowRef<'_>) -> bool {
         let Some(host) = self.host else {
             return false;
@@ -214,7 +201,6 @@ impl ContentDecoder for ProtoDecoder<'_> {
         };
         let flow_json = match flow {
             FlowRef::Http(http) => crate::plugins::flow_source::http_flow_detail_json(
-                self.store,
                 http,
                 mitmora_plugins::FlowBodies::None,
             ),
@@ -256,40 +242,12 @@ fn edit_rejection(runtime: &Runtime, id: FlowId) -> ServiceError {
     }
 }
 
-pub(crate) fn materialize_http_flow(
-    store: &mitmora_store::FlowStore,
-    flow: &mut HttpFlow,
-) -> Result<(), ServiceError> {
-    if matches!(flow.request.body, Body::Spilled { .. }) {
-        let bytes = store.read_body(&flow.request.body).map_err(|err| {
-            ServiceError::new(
-                "spilled_body_unavailable",
-                format!("cannot read spilled request body: {err}"),
-            )
-        })?;
-        flow.request.body = Body::from(bytes);
-    }
-    if let Some(resp) = &mut flow.response
-        && matches!(resp.body, Body::Spilled { .. })
-    {
-        let bytes = store.read_body(&resp.body).map_err(|err| {
-            ServiceError::new(
-                "spilled_body_unavailable",
-                format!("cannot read spilled response body: {err}"),
-            )
-        })?;
-        resp.body = Body::from(bytes);
-    }
-    Ok(())
-}
-
 pub(crate) fn flow_matches_with_host(
-    store: &mitmora_store::FlowStore,
     host: Option<&PluginHost>,
     flow: &Flow,
     filter: &Filter,
 ) -> bool {
-    let decoder = ProtoDecoder { store, host };
+    let decoder = ProtoDecoder { host };
     FlowRef::of(flow).is_some_and(|flow| filter.matches_with(flow, &decoder))
 }
 
@@ -569,7 +527,7 @@ impl FlowService for Runtime {
             .store
             .all()
             .into_iter()
-            .filter(|flow| flow_matches_with_host(&self.store, Some(&host), flow, &compiled))
+            .filter(|flow| flow_matches_with_host(Some(&host), flow, &compiled))
             .skip(offset)
             .take(limit)
             .collect();
@@ -586,7 +544,7 @@ impl FlowService for Runtime {
             .store
             .all()
             .iter()
-            .filter(|flow| flow_matches_with_host(&self.store, Some(&host), flow, &compiled))
+            .filter(|flow| flow_matches_with_host(Some(&host), flow, &compiled))
             .count())
     }
 
@@ -623,14 +581,8 @@ impl FlowService for Runtime {
             .collect()
     }
 
-    fn read_body(&self, body: &Body) -> Result<Bytes, ServiceError> {
-        self.store
-            .read_body(body)
-            .map_err(|err| ServiceError::new("body_read_failed", err.to_string()))
-    }
-
-    fn decode_body(&self, headers: &Headers, body: &Body) -> Result<Bytes, ServiceError> {
-        Ok(self.inspect_body(headers, body)?.bytes)
+    fn decode_body(&self, headers: &Headers, body: &Body) -> Bytes {
+        self.inspect_body(headers, body).bytes
     }
 
     fn content_views(&self) -> Vec<ContentViewInfo> {
@@ -682,7 +634,7 @@ impl FlowService for Runtime {
     }
 
     fn prepare_export(&self, ids: Option<&[FlowId]>) -> crate::FlowBatch {
-        crate::FlowBatch::new(Arc::clone(&self.store), ids)
+        crate::FlowBatch::new(&self.store, ids)
     }
 
     fn export_har(&self, ids: &[FlowId], path: &std::path::Path) -> Result<usize, ServiceError> {
@@ -735,7 +687,7 @@ impl FlowService for Runtime {
             ));
         };
 
-        self.compare_http(l, r)
+        Ok(self.compare_http(l, r))
     }
 
     fn set_mark(&self, id: FlowId, mark: String) -> Result<Arc<Flow>, ServiceError> {
@@ -873,22 +825,16 @@ impl FlowService for Runtime {
                     ));
                 };
                 let mut cloned = http.clone();
-                materialize_http_flow(&self.store, &mut cloned)?;
                 apply_patch(&mut cloned, &patch)?;
                 Some(cloned)
             }
             // If the caller edited the intercepted flow via `update_flow` before calling
             // `resume_flow` without an inline patch, forward the stored edits to the proxy.
             None if self.store.is_modified(id) => {
-                if let Some(stored) = self.store.get(id)
-                    && let Flow::Http(http) = stored.as_ref()
-                {
-                    let mut cloned = http.clone();
-                    materialize_http_flow(&self.store, &mut cloned)?;
-                    Some(cloned)
-                } else {
-                    None
-                }
+                self.store.get(id).and_then(|stored| match stored.as_ref() {
+                    Flow::Http(http) => Some(http.clone()),
+                    _ => None,
+                })
             }
             None => None,
         };

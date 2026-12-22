@@ -157,6 +157,12 @@ impl<T: LoggedMessage> MessageLog<T> {
         self.sealed_bytes + self.open.iter().map(T::content_len).sum::<usize>()
     }
 
+    /// Approximate memory held by the kept messages, in bytes. Small messages take more room
+    /// than their content.
+    pub fn memory_size(&self) -> usize {
+        self.content_len() + self.len() * size_of::<T>()
+    }
+
     /// Makes the newest sealed chunk open again (copying it) when the open one is empty, so
     /// the newest message can change. Happens only after `pop` emptied the open chunk.
     fn unseal_if_open_is_empty(&mut self) {

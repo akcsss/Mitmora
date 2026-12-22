@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mitmora_formats::har::{BodyReader, HarWriter, from_har};
-use mitmora_model::{Body, Flow, FlowId, Headers, HttpFlow};
+use mitmora_model::{Body, Flow, FlowId, Headers};
 use mitmora_store::FlowStore;
 
 use crate::service::{FlowFileImportSummary, ServiceError};
@@ -22,10 +22,10 @@ const MAX_IMPORT_FILE: u64 = 512 << 20;
 /// Name and version written as the file's creator.
 const CREATOR: (&str, &str) = ("Mitmora", env!("CARGO_PKG_VERSION"));
 
-/// Decodes already-materialized HTTP bodies, removing `Content-Encoding`.
-struct MaterializedBodies;
+/// Removes `Content-Encoding` from exported bodies.
+struct DecodedBodies;
 
-impl BodyReader for MaterializedBodies {
+impl BodyReader for DecodedBodies {
     fn decoded<'a>(&self, headers: &Headers, body: &'a Body) -> Cow<'a, [u8]> {
         let raw = Cow::Borrowed(body.as_bytes());
         let Some(encoding) = headers.get_str("content-encoding") else {
@@ -43,76 +43,21 @@ pub(crate) fn write_flows(
     ids: &[FlowId],
     output: &mut dyn Write,
 ) -> std::io::Result<usize> {
-    encode(store, ids.iter().filter_map(|id| store.get(*id)), output)
+    encode(ids.iter().filter_map(|id| store.get(*id)), output)
 }
 
 pub(super) fn encode(
-    store: &FlowStore,
     flows: impl Iterator<Item = Arc<Flow>>,
     output: &mut dyn Write,
 ) -> std::io::Result<usize> {
     let mut writer = HarWriter::new(output, CREATOR)?;
     for flow in flows {
         if let Flow::Http(http) = flow.as_ref() {
-            let materialized = materialize_for_export(store, http)?;
-            writer.add(&materialized, &MaterializedBodies)?;
+            writer.add(http, &DecodedBodies)?;
         }
     }
     let (_, count) = writer.finish()?;
     Ok(count)
-}
-
-/// Loads any spilled bodies of `http` once so export reads disk at most once per body and
-/// propagates any I/O failure immediately instead of writing an empty body.
-fn materialize_for_export<'a>(
-    store: &FlowStore,
-    http: &'a HttpFlow,
-) -> std::io::Result<Cow<'a, HttpFlow>> {
-    let req_spilled = matches!(http.request.body, Body::Spilled { .. });
-    let resp_spilled = http
-        .response
-        .as_ref()
-        .is_some_and(|r| matches!(r.body, Body::Spilled { .. }));
-    if !req_spilled && !resp_spilled {
-        return Ok(Cow::Borrowed(http));
-    }
-    let mut cloned = http.clone();
-    if req_spilled {
-        let path_desc = cloned
-            .request
-            .body
-            .spilled_path()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        let bytes = store.read_body(&cloned.request.body).map_err(|error| {
-            std::io::Error::new(
-                error.kind(),
-                format!(
-                    "body of flow {} is no longer available ({path_desc}): {error}",
-                    http.id
-                ),
-            )
-        })?;
-        cloned.request.body = Body::from(bytes);
-    }
-    if resp_spilled && let Some(resp) = &mut cloned.response {
-        let path_desc = resp
-            .body
-            .spilled_path()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        let bytes = store.read_body(&resp.body).map_err(|error| {
-            std::io::Error::new(
-                error.kind(),
-                format!(
-                    "body of flow {} is no longer available ({path_desc}): {error}",
-                    http.id
-                ),
-            )
-        })?;
-        resp.body = Body::from(bytes);
-    }
-    Ok(Cow::Owned(cloned))
 }
 
 /// Adds the flows of the HAR file at `path` to `store`, announcing each one on `bus`.

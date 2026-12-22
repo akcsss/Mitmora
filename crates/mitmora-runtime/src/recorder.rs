@@ -91,28 +91,29 @@ impl StoreRecorder {
         self
     }
 
-    fn http(&self, flow: &mut HttpFlow, finished: bool) {
+    fn http(&self, flow: &mut HttpFlow, stage: Stage) {
         if flow.record {
-            self.record(Flow::Http(flow.clone()), finished);
+            self.record(Flow::Http(flow.clone()), stage);
         }
         if flow.intercepted && (!flow.record || self.store.get(flow.id).is_none()) {
             flow.intercepted = false;
         }
     }
 
-    fn tcp(&self, flow: &TcpFlow, finished: bool) {
+    fn tcp(&self, flow: &TcpFlow, stage: Stage) {
         if flow.record {
-            self.record(Flow::Tcp(flow.clone()), finished);
+            self.record(Flow::Tcp(flow.clone()), stage);
         }
     }
 
-    fn record(&self, flow: Flow, finished: bool) {
-        if let Some(recording) = self.recording.as_ref().filter(|_| finished) {
-            recording.record(&self.store, &flow);
+    fn record(&self, flow: Flow, stage: Stage) {
+        if let Some(recording) = self.recording.as_ref().filter(|_| stage == Stage::Finished) {
+            // The recording logs a failure and reports it when it is finished.
+            let _ = recording.add(&flow);
         }
         // A kill only settles a previously recorded exchange. The store lock makes
         // this atomic with deleting or clearing it while the proxy wakes up.
-        if finished
+        if stage == Stage::Finished
             && let Flow::Http(http) = &flow
             && let Some(error) = http.error.as_ref().filter(|err| err.is_kill())
         {
@@ -121,10 +122,21 @@ impl StoreRecorder {
                     stored.kill(error.timestamp);
                 }
             });
-        } else {
+        } else if stage == Stage::Started && self.store.get(flow.id()).is_none() {
             self.store.upsert(flow);
+        } else {
+            // Also a replay, which starts over in a flow that is there already.
+            self.store.refresh(flow);
         }
     }
+}
+
+/// How far the proxy has got with a flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Started,
+    Ongoing,
+    Finished,
 }
 
 #[async_trait]
@@ -154,17 +166,17 @@ impl Addon for StoreRecorder {
     }
 
     async fn request_headers(&self, flow: &mut HttpFlow) {
-        self.http(flow, false);
+        self.http(flow, Stage::Started);
     }
 
     async fn request(&self, flow: &mut HttpFlow) {
-        self.http(flow, false);
+        self.http(flow, Stage::Ongoing);
     }
 
     /// Recorded so a streamed download shows its status and headers while the body is
     /// still arriving, not only once it is complete.
     async fn response_headers(&self, flow: &mut HttpFlow) {
-        self.http(flow, false);
+        self.http(flow, Stage::Ongoing);
     }
 
     fn response_body_progress(&self, flow: &HttpFlow, body: Body) {
@@ -176,39 +188,43 @@ impl Addon for StoreRecorder {
             response.stream = true;
             response.body = body;
         }
-        self.record(Flow::Http(snapshot), false);
+        self.record(Flow::Http(snapshot), Stage::Ongoing);
     }
 
     async fn response(&self, flow: &mut HttpFlow) {
-        self.http(flow, flow.websocket.is_none());
+        let stage = match flow.websocket {
+            Some(_) => Stage::Ongoing,
+            None => Stage::Finished,
+        };
+        self.http(flow, stage);
     }
 
     async fn error(&self, flow: &mut HttpFlow) {
-        self.http(flow, true);
+        self.http(flow, Stage::Finished);
     }
 
     async fn websocket_message(&self, flow: &mut HttpFlow) {
-        self.http(flow, false);
+        self.http(flow, Stage::Ongoing);
     }
 
     async fn websocket_end(&self, flow: &mut HttpFlow) {
-        self.http(flow, true);
+        self.http(flow, Stage::Finished);
     }
 
     async fn tcp_start(&self, flow: &mut TcpFlow) {
-        self.tcp(flow, false);
+        self.tcp(flow, Stage::Started);
     }
 
     async fn tcp_message(&self, flow: &mut TcpFlow) {
-        self.tcp(flow, false);
+        self.tcp(flow, Stage::Ongoing);
     }
 
     async fn tcp_end(&self, flow: &mut TcpFlow) {
-        self.tcp(flow, true);
+        self.tcp(flow, Stage::Finished);
     }
 
     async fn tcp_error(&self, flow: &mut TcpFlow) {
-        self.tcp(flow, true);
+        self.tcp(flow, Stage::Finished);
     }
 }
 
@@ -268,7 +284,7 @@ mod tests {
         };
         let client = ClientConn::new(address, address, 0.0);
         let mut flow = HttpFlow::new(client, ServerConn::new(None), request, 0.0);
-        recorder.request(&mut flow).await;
+        recorder.request_headers(&mut flow).await;
         flow.response = Some(Response::new(206, Headers::new(), Body::Empty));
         recorder.response_headers(&mut flow).await;
 

@@ -9,11 +9,7 @@ use mitmora_model::{
 
 use super::tnetstring::{Fields, Map, Value, invalid, map};
 
-pub(super) fn request_state(
-    request: &Request,
-    fallback_time: f64,
-    body_bytes: &impl Fn(&Body) -> io::Result<Bytes>,
-) -> io::Result<Value> {
+pub(super) fn request_state(request: &Request, fallback_time: f64) -> Value {
     let mut state = message_state(
         &request.headers,
         &request.body,
@@ -21,8 +17,7 @@ pub(super) fn request_state(
         request.trailers.as_ref(),
         request.timestamp_start.unwrap_or(fallback_time),
         request.timestamp_end,
-        body_bytes,
-    )?;
+    );
     state.extend(map([
         ("host", request.host.clone().into()),
         ("port", request.port.into()),
@@ -31,14 +26,10 @@ pub(super) fn request_state(
         ("authority", request.authority.clone().into()),
         ("path", request.path.clone().into()),
     ]));
-    Ok(state.into())
+    state.into()
 }
 
-pub(super) fn response_state(
-    response: &Response,
-    fallback_time: f64,
-    body_bytes: &impl Fn(&Body) -> io::Result<Bytes>,
-) -> io::Result<Value> {
+pub(super) fn response_state(response: &Response, fallback_time: f64) -> Value {
     let mut state = message_state(
         &response.headers,
         &response.body,
@@ -46,13 +37,12 @@ pub(super) fn response_state(
         response.trailers.as_ref(),
         response.timestamp_start.unwrap_or(fallback_time),
         response.timestamp_end,
-        body_bytes,
-    )?;
+    );
     state.extend(map([
         ("status_code", response.status_code.into()),
         ("reason", response.reason.clone().into()),
     ]));
-    Ok(state.into())
+    state.into()
 }
 
 fn message_state(
@@ -62,12 +52,11 @@ fn message_state(
     trailers: Option<&Headers>,
     timestamp_start: f64,
     timestamp_end: Option<f64>,
-    body_bytes: &impl Fn(&Body) -> io::Result<Bytes>,
-) -> io::Result<Map> {
+) -> Map {
     let mut out = map([
         ("http_version", version.clone().into()),
         ("headers", headers_state(headers)),
-        ("content", body_bytes(body)?.into()),
+        ("content", body.to_bytes().into()),
         ("trailers", trailers.map(headers_state).into()),
         ("timestamp_start", timestamp_start.into()),
         ("timestamp_end", timestamp_end.into()),
@@ -77,7 +66,7 @@ fn message_state(
     {
         out.insert("mitmora_body_truncated_size".to_owned(), size.into());
     }
-    Ok(out)
+    out
 }
 
 fn headers_state(headers: &Headers) -> Value {

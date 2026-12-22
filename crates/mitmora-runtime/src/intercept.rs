@@ -80,19 +80,9 @@ impl Interception {
         let mut count = 0;
         for id in ids {
             let edited = if self.store.is_modified(id) {
-                self.store.get(id).and_then(|stored| {
-                    if let Flow::Http(http) = stored.as_ref() {
-                        let mut cloned = http.clone();
-                        if crate::backend::flows::materialize_http_flow(&self.store, &mut cloned)
-                            .is_ok()
-                        {
-                            Some(cloned)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
+                self.store.get(id).and_then(|stored| match stored.as_ref() {
+                    Flow::Http(http) => Some(http.clone()),
+                    _ => None,
                 })
             } else {
                 None

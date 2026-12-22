@@ -293,10 +293,9 @@ async fn replay_queue_keeps_originals_order_and_per_entry_results_and_cancels_be
 }
 
 #[tokio::test]
-async fn scheduled_replay_materializes_spilled_request_bodies_before_clear() {
-    use mitmora_runtime::{FlowService, ReplayEvent, ReplaySchedule, SpillConfig};
+async fn a_scheduled_replay_survives_clearing_the_store() {
+    use mitmora_runtime::{FlowService, ReplayEvent, ReplaySchedule};
 
-    let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
@@ -334,10 +333,6 @@ async fn scheduled_replay_materializes_spilled_request_bodies_before_clear() {
             listen_port: Some(0),
             ..Default::default()
         },
-        spill: Some(SpillConfig {
-            dir: dir.path().join("spill"),
-            threshold_bytes: 4,
-        }),
         ..Default::default()
     })
     .unwrap();
@@ -345,13 +340,12 @@ async fn scheduled_replay_materializes_spilled_request_bodies_before_clear() {
     let addr = proxy.local_addr();
     let mut client = TcpStream::connect(addr).await.unwrap();
     let req = format!(
-        "POST http://127.0.0.1:{port}/spilled HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 16\r\nConnection: close\r\n\r\n0123456789abcdef"
+        "POST http://127.0.0.1:{port}/upload HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 16\r\nConnection: close\r\n\r\n0123456789abcdef"
     );
     client.write_all(req.as_bytes()).await.unwrap();
     let mut out = String::new();
     client.read_to_string(&mut out).await.unwrap();
     let id = finished(&runtime).await;
-    assert!(stored(&runtime, id).request.body.spilled_path().is_some());
 
     let batch = runtime.prepare_export(Some(&[id]));
     let schedule = ReplaySchedule {
@@ -360,7 +354,7 @@ async fn scheduled_replay_materializes_spilled_request_bodies_before_clear() {
         interval: Duration::ZERO,
     };
     let mut queue = runtime.start_replay_queue(&batch, schedule).unwrap();
-    // Clearing the store deletes the original spill file while the queue is waiting.
+    // The queue still waits when its flows leave the store.
     runtime.clear();
     let mut results = Vec::new();
     while let Some(event) = queue.next_event().await {

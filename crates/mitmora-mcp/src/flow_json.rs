@@ -2,7 +2,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use mitmora_model::{Body, Flow, Headers, HttpFlow, Response, TransportFlow};
+use mitmora_model::{Body, Flow, Headers, HttpFlow, Response, TransportFlow, utf8_prefix};
 use mitmora_runtime::{FlowService as _, Runtime, decode_dns, dns_message_summary};
 use serde_json::{Value, json};
 
@@ -106,7 +106,7 @@ fn detail_http(runtime: &Runtime, http: &HttpFlow, include_body: bool) -> Value 
                     "dropped": msg.dropped,
                 });
                 if include_body {
-                    let content = &msg.content[..msg.content.len().min(MAX_MESSAGE_BYTES)];
+                    let content = utf8_prefix(&msg.content, MAX_MESSAGE_BYTES);
                     if msg.is_text() {
                         entry["text"] = json!(String::from_utf8_lossy(content));
                     } else {
@@ -159,9 +159,9 @@ fn header_pairs(headers: &Headers) -> Vec<[String; 2]> {
 }
 
 /// The body after content decoding, as text, cut at [`MAX_BODY_BYTES`].
-fn decoded_body(runtime: &Runtime, headers: &Headers, body: &Body) -> Option<String> {
-    let bytes = runtime.decode_body(headers, body).ok()?;
-    Some(String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_BODY_BYTES)]).into_owned())
+fn decoded_body(runtime: &Runtime, headers: &Headers, body: &Body) -> String {
+    let bytes = runtime.decode_body(headers, body);
+    String::from_utf8_lossy(utf8_prefix(&bytes, MAX_BODY_BYTES)).into_owned()
 }
 
 /// The first [`MAX_MESSAGES`] messages: DNS packets decoded, other payloads as UTF-8 text or,

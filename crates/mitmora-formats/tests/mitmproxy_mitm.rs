@@ -80,7 +80,7 @@ fn reads_mitmproxy_http_websocket_tcp_udp_and_dns() {
 fn mitmora_encoding_matches_the_capture_read_back_by_mitmproxy() {
     let mut written = Vec::new();
     for flow in load(MITMPROXY_CAPTURE).unwrap() {
-        write_flow(&mut written, &flow, |body| Ok(body.to_bytes())).unwrap();
+        write_flow(&mut written, &flow).unwrap();
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/mitmproxy/mitmora_export.mitm");
@@ -111,7 +111,7 @@ fn saved_live_websocket_keeps_loss_counters_but_does_not_reopen_the_connection()
     let omitted = messages.omitted();
     assert_eq!(omitted.messages, 1);
     let mut output = Vec::new();
-    write_flow(&mut output, &flow, |body| Ok(body.to_bytes())).unwrap();
+    write_flow(&mut output, &flow).unwrap();
     let Flow::Http(snapshot) = load(&output).unwrap().remove(0) else {
         unreachable!()
     };

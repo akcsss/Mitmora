@@ -288,6 +288,9 @@ impl DatagramRecorder {
         } else {
             mitmora_filter::FlowRef::Udp(&flow)
         });
+        if flow.record {
+            self.store.upsert(snapshot(&flow, dns));
+        }
         let resolver = matches!(route, CaptureRoute::WireGuard)
             && destination == SocketAddr::new(WIREGUARD_DNS.into(), 53);
         // The WireGuard client's virtual resolver answers local pages itself and forwards the
@@ -399,15 +402,19 @@ impl DatagramRecorder {
         if !flow.record {
             return;
         }
-        let snapshot = if dns {
-            Flow::Dns(flow.clone())
-        } else {
-            Flow::Udp(flow.clone())
-        };
+        let snapshot = snapshot(flow, dns);
         if let Some(recording) = self.recording.as_ref().filter(|_| !flow.live) {
-            recording.record(&self.store, &snapshot);
+            let _ = recording.add(&snapshot);
         }
-        self.store.upsert(snapshot);
+        self.store.refresh(snapshot);
+    }
+}
+
+fn snapshot(flow: &TransportFlow, dns: bool) -> Flow {
+    if dns {
+        Flow::Dns(flow.clone())
+    } else {
+        Flow::Udp(flow.clone())
     }
 }
 

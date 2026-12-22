@@ -9,10 +9,8 @@ mod tnetstring;
 
 use std::io::{self, Read, Write};
 
-use bytes::Bytes;
 use mitmora_model::{
-    Body, ClientConn, Flow, FlowError, FlowId, HttpFlow, Replay, ServerConn, TcpMessage,
-    TransportFlow,
+    ClientConn, Flow, FlowError, FlowId, HttpFlow, Replay, ServerConn, TcpMessage, TransportFlow,
 };
 
 use self::tnetstring::{Fields, Map, Value, invalid, map};
@@ -20,13 +18,7 @@ use self::tnetstring::{Fields, Map, Value, invalid, map};
 const VERSION: i64 = 21;
 
 /// Writes one flow to a mitmproxy file. Call repeatedly to write multiple flows.
-///
-/// `body_bytes` supplies raw HTTP bytes, including bodies spilled to disk.
-pub fn write_flow(
-    output: &mut impl Write,
-    flow: &Flow,
-    body_bytes: impl Fn(&Body) -> io::Result<Bytes>,
-) -> io::Result<()> {
+pub fn write_flow(output: &mut impl Write, flow: &Flow) -> io::Result<()> {
     let state = match flow {
         Flow::Http(http) => {
             let mut state = Common::from_http(http).state("http");
@@ -52,13 +44,9 @@ pub fn write_flow(
             let response = http
                 .response
                 .as_ref()
-                .map(|response| http::response_state(response, time, &body_bytes))
-                .transpose()?;
+                .map(|response| http::response_state(response, time));
             state.extend(map([
-                (
-                    "request",
-                    http::request_state(&http.request, time, &body_bytes)?,
-                ),
+                ("request", http::request_state(&http.request, time)),
                 ("response", response.into()),
                 (
                     "websocket",

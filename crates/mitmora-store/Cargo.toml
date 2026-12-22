@@ -1,6 +1,6 @@
 [package]
 name = "mitmora-store"
-description = "Mitmora flow storage: in-memory index, body spilling and change events."
+description = "Mitmora flow storage: in-memory index and change events."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,7 +13,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-bytes.workspace = true
 mitmora-model.workspace = true
 tokio = { workspace = true, features = ["sync"] }
-tracing.workspace = true

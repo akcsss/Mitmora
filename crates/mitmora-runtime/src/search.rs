@@ -147,7 +147,7 @@ impl Runtime {
         let needs_lossy = needle.contains('\u{FFFD}');
         visit(
             flow,
-            |_, headers, body| self.decode_body(headers, body).unwrap_or_default(),
+            |_, headers, body| self.decode_body(headers, body),
             |_, bytes| {
                 if !needs_lossy {
                     find_ascii_icase(bytes, needle_bytes).is_some()
