@@ -3,40 +3,27 @@
 //! Behaviour ported from mitmproxy `net/http/http1/assemble.py` and
 //! `proxy/layers/http/__init__.py` `format_error` (v12.2.3, MIT).
 
-use mitmora_model::{Headers, Request, Response};
-
-fn write_line_safe(bytes: &[u8], out: &mut Vec<u8>) {
-    if bytes.iter().any(|&b| matches!(b, b'\r' | b'\n' | b'\0')) {
-        out.extend(
-            bytes
-                .iter()
-                .copied()
-                .filter(|&b| !matches!(b, b'\r' | b'\n' | b'\0')),
-        );
-    } else {
-        out.extend_from_slice(bytes);
-    }
-}
+use mitmora_model::{Headers, Request, Response, encode_line_part};
 
 /// Writes the request line and headers, followed by the empty line.
 ///
 /// `CONNECT` uses authority form; a request with a non-empty authority uses absolute form
 /// (`GET http://host/path`); everything else uses origin form.
 pub fn encode_request_head(request: &Request, out: &mut Vec<u8>) {
-    write_line_safe(&request.method, out);
+    encode_line_part(&request.method, out);
     out.push(b' ');
     if request.method.eq_ignore_ascii_case(b"CONNECT") {
-        write_line_safe(&request.authority, out);
+        encode_line_part(&request.authority, out);
     } else {
         if !request.authority.is_empty() {
-            write_line_safe(&request.scheme, out);
+            encode_line_part(&request.scheme, out);
             out.extend_from_slice(b"://");
-            write_line_safe(&request.authority, out);
+            encode_line_part(&request.authority, out);
         }
-        write_line_safe(&request.path, out);
+        encode_line_part(&request.path, out);
     }
     out.push(b' ');
-    write_line_safe(&request.http_version, out);
+    encode_line_part(&request.http_version, out);
     out.extend_from_slice(b"\r\n");
     request.headers.encode(out);
     out.extend_from_slice(b"\r\n");
@@ -44,9 +31,9 @@ pub fn encode_request_head(request: &Request, out: &mut Vec<u8>) {
 
 /// Writes the status line and headers, followed by the empty line.
 pub fn encode_response_head(response: &Response, out: &mut Vec<u8>) {
-    write_line_safe(&response.http_version, out);
+    encode_line_part(&response.http_version, out);
     out.extend_from_slice(format!(" {} ", response.status_code).as_bytes());
-    write_line_safe(&response.reason, out);
+    encode_line_part(&response.reason, out);
     out.extend_from_slice(b"\r\n");
     response.headers.encode(out);
     out.extend_from_slice(b"\r\n");

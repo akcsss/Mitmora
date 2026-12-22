@@ -10,7 +10,9 @@ use mitmora_model::{FlowError, HttpFlow, Request};
 use mitmora_proto::http1::{MessageKind, parse_request_head, validate_headers};
 
 use super::Destination;
-use crate::body::ReadError;
+use crate::body::{ReadError, RelayError};
+use crate::closing::{Closing, STOPPED};
+use crate::network;
 use crate::options::Options;
 
 /// Why a flow ended without a regular response.
@@ -37,6 +39,33 @@ impl Failure {
         }
     }
 
+    /// The client left before it got its response.
+    pub(crate) fn client_gone() -> Self {
+        Self::silent("Client disconnected.")
+    }
+
+    /// The failure as recorded: when the server is stopping, that is why the client is gone.
+    pub(crate) fn or_stopped(self, closing: &Closing) -> Self {
+        if self == Self::client_gone() && closing.is_requested() {
+            return Self::silent(STOPPED);
+        }
+        self
+    }
+
+    /// Maps an error writing the response to the client.
+    pub(crate) fn from_delivery(error: &std::io::Error) -> Self {
+        network::delivery_error(error).map_or_else(Self::client_gone, Self::silent)
+    }
+
+    /// Maps an interrupted response stream. Part of the response is out already, so no error
+    /// response is possible.
+    pub(crate) fn from_response_relay(error: RelayError) -> Self {
+        match error {
+            RelayError::Read(error) => Self::silent(format!("Server connection failed: {error}")),
+            RelayError::Write(error) => Self::from_delivery(&error),
+        }
+    }
+
     /// Ends a flow an addon killed: nothing more is forwarded and the client gets no response
     /// (mitmproxy `HttpStream.check_killed`).
     pub(crate) fn unless_killed(flow: &HttpFlow) -> Result<(), Self> {
@@ -53,7 +82,7 @@ impl Failure {
             ReadError::TooLarge => {
                 Self::respond(413, "Request body exceeds the body_size_limit option.")
             }
-            ReadError::Io(_) | ReadError::Closed => Self::silent("Client disconnected."),
+            ReadError::Io(_) | ReadError::Closed => Self::client_gone(),
         }
     }
 }

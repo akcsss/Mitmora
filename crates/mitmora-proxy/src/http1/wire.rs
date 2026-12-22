@@ -1,6 +1,7 @@
 //! Buffered reading of HTTP/1 messages from an async stream, using the sans-IO codecs.
 
 use std::io;
+use std::task::Poll;
 
 use bytes::{Bytes, BytesMut};
 use mitmora_proto::http1::{BodyDecoder, BodyEvent, DEFAULT_MAX_HEAD_SIZE, HeadScan, scan_head};
@@ -11,6 +12,9 @@ use crate::stream::{BoxStream, Prefixed};
 
 const READ_CHUNK: usize = 16 * 1024;
 const STREAM_READ_CHUNK: usize = 256 * 1024;
+/// How much a client may send ahead while its request is answered before its connection is no
+/// longer watched.
+const MAX_READ_AHEAD: usize = 64 * 1024;
 
 /// A stream plus the bytes read from it but not consumed yet.
 #[derive(Debug)]
@@ -40,6 +44,39 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
     async fn fill_with(&mut self, minimum: usize) -> io::Result<bool> {
         self.buf.reserve(minimum);
         Ok(self.stream.read_buf(&mut self.buf).await? > 0)
+    }
+
+    /// Resolves once the peer has closed its side or the connection has failed. What it sends
+    /// in the meantime, such as a pipelined request, stays in the buffer.
+    ///
+    /// Like in mitmproxy, a peer that closed only its sending side counts as gone: no client in
+    /// practice still wants a response then (<https://github.com/httpwg/http-core/issues/22>).
+    pub(crate) async fn closed(&mut self) {
+        while self.buf.len() < MAX_READ_AHEAD {
+            if !matches!(self.fill().await, Ok(true)) {
+                return;
+            }
+        }
+        std::future::pending().await
+    }
+
+    /// Runs `work` for as long as the peer is there; `None` if it leaves before the end.
+    pub(crate) async fn while_open<T>(&mut self, work: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            output = work => Some(output),
+            () = self.closed() => None,
+        }
+    }
+
+    /// Whether the connection can carry another request: the peer has neither closed it nor
+    /// sent anything unasked. Does not wait.
+    pub(crate) async fn is_idle(&mut self) -> bool {
+        if !self.buf.is_empty() {
+            return false;
+        }
+        let mut read = std::pin::pin!(self.fill());
+        std::future::poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx).is_pending())).await
     }
 
     /// Reads the next message head (start line, headers, empty line).
@@ -134,6 +171,33 @@ mod tests {
         assert_eq!(body, b"abc");
         drop(writer.await.unwrap());
         assert!(conn.read_head().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_connection_is_idle_until_the_peer_sends_or_closes() {
+        let (client, mut server) = duplex(64);
+        let mut conn = Conn::new(client);
+        assert!(conn.is_idle().await);
+        server.write_all(b"unasked").await.unwrap();
+        assert!(!conn.is_idle().await);
+        assert_eq!(&conn.buf[..], b"unasked", "nothing is lost");
+
+        let (client, server) = duplex(64);
+        let mut conn = Conn::new(client);
+        drop(server);
+        assert!(!conn.is_idle().await);
+    }
+
+    #[tokio::test]
+    async fn work_ends_when_the_peer_leaves_and_keeps_what_it_sent() {
+        let (client, mut server) = duplex(64);
+        let mut conn = Conn::new(client);
+        assert_eq!(conn.while_open(async { 1 }).await, Some(1));
+        server.write_all(b"next request").await.unwrap();
+        drop(server);
+        let waited = conn.while_open(std::future::pending::<()>()).await;
+        assert_eq!(waited, None);
+        assert_eq!(&conn.buf[..], b"next request");
     }
 
     #[tokio::test]

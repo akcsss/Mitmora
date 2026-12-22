@@ -93,13 +93,15 @@ pub trait Addon: Send + Sync + 'static {
     /// untrusted CA, FR-TLS-006).
     async fn tls_failed_client(&self, _data: &TlsFailedData) {}
 
-    /// The request head was read; the body has not been read yet.
+    /// The request head was read; the body has not been read yet. The first hook of every HTTP
+    /// flow, replays included; the last one is `response`, `error` or `websocket_end`.
     async fn request_headers(&self, _flow: &mut HttpFlow) {}
 
     /// The full request was read.
     async fn request(&self, _flow: &mut HttpFlow) {}
 
-    /// The response head was read; the body has not been read yet.
+    /// The response head was read; the body has not been read yet. Giving the response a body
+    /// here answers in place of the server, whose own body is discarded.
     async fn response_headers(&self, _flow: &mut HttpFlow) {}
 
     /// Receives a bounded prefix of a live response. Called on the forwarding path.

@@ -251,7 +251,6 @@ impl ModeService for Runtime {
         });
         drop(_change);
         self.release_system_proxy_without_listener();
-        self.settle_orphaned_flows_if_idle();
         Ok(())
     }
 }
@@ -275,52 +274,6 @@ fn http_spec(spec: &str) -> bool {
 }
 
 impl Runtime {
-    /// Settles any `live` or `intercepted` flows left in the store after all capture/proxy
-    /// modes have stopped so aborted connection tasks never leave permanently live flows.
-    pub(crate) fn settle_orphaned_flows_if_idle(&self) {
-        let any_running = ModeService::modes(self)
-            .iter()
-            .any(|m| m.state == ModeState::Running);
-        if any_running {
-            return;
-        }
-        for id in self.interception.intercepted() {
-            let _ = self.interception.kill(id);
-        }
-        let now_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_secs_f64());
-        for flow in self.store.all() {
-            let stale = match flow.as_ref() {
-                mitmora_model::Flow::Http(http) => http.live || http.intercepted,
-                mitmora_model::Flow::Tcp(t)
-                | mitmora_model::Flow::Udp(t)
-                | mitmora_model::Flow::Dns(t) => t.live,
-                _ => false,
-            };
-            if stale {
-                self.store.update_runtime_state(flow.id(), |f| match f {
-                    mitmora_model::Flow::Http(http) => {
-                        http.live = false;
-                        http.intercepted = false;
-                        if http.response.is_none() && http.error.is_none() {
-                            http.error = Some(mitmora_model::FlowError {
-                                msg: "Proxy stopped.".to_owned(),
-                                timestamp: now_secs,
-                            });
-                        }
-                    }
-                    mitmora_model::Flow::Tcp(t)
-                    | mitmora_model::Flow::Udp(t)
-                    | mitmora_model::Flow::Dns(t) => {
-                        t.live = false;
-                    }
-                    _ => {}
-                });
-            }
-        }
-    }
-
     /// Changes only the HTTP listener. An upstream chain remains session-local.
     pub async fn set_proxy_lan(&self, enabled: bool) -> Result<ModeStatus, ServiceError> {
         self.change_http_listener(HttpChange::Lan(enabled)).await

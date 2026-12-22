@@ -102,4 +102,8 @@ impl<S: BodySink> BodySink for ResponseSink<S> {
     async fn finish(&mut self, trailers: Option<&Headers>) -> io::Result<()> {
         self.inner.finish(trailers).await
     }
+
+    async fn closed(&mut self) {
+        self.inner.closed().await;
+    }
 }

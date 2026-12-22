@@ -320,3 +320,46 @@ async fn compressed_messages_are_recorded_decompressed_and_recompressed() {
     );
     proxy.shutdown().await;
 }
+
+/// The echo server does not read while its answer is not taken, and the client sends on all the
+/// same: only a proxy that passes on both directions at once gets them past each other.
+#[tokio::test]
+async fn heavy_traffic_in_both_directions_does_not_stall() {
+    const MESSAGES: usize = 200;
+    const SIZE: usize = 256 * 1024;
+    let port = echo_server().await;
+    let proxy = start_proxy(Options::default(), Vec::new()).await;
+    let (mut send, mut receive) = connect(&proxy, port).await.split();
+    let sending = async {
+        for _ in 0..MESSAGES {
+            send.send(Message::binary(vec![2; SIZE])).await.unwrap();
+        }
+    };
+    let receiving = async {
+        for _ in 0..MESSAGES {
+            assert_eq!(receive.next().await.unwrap().unwrap().len(), SIZE);
+        }
+    };
+    let exchange = async { tokio::join!(sending, receiving) };
+    let done = tokio::time::timeout(std::time::Duration::from_secs(20), exchange).await;
+    assert!(done.is_ok(), "the relay stalled");
+    proxy.shutdown().await;
+}
+
+#[tokio::test]
+async fn stopping_the_proxy_ends_the_connection_with_its_messages() {
+    let port = echo_server().await;
+    let recorder = Arc::new(Recorder::default());
+    let proxy = start_proxy(Options::default(), vec![recorder.clone()]).await;
+    let mut ws = connect(&proxy, port).await;
+    ws.send(Message::text("hello")).await.unwrap();
+    assert_eq!(next_message(&mut ws).await, Message::text("echo: hello"));
+
+    proxy.shutdown().await;
+
+    let flow = recorder.flows.lock().unwrap().last().unwrap().clone();
+    assert!(!flow.live);
+    assert_eq!(flow.websocket.unwrap().messages.len(), 2);
+    let events = recorder.events.lock().unwrap().clone();
+    assert_eq!(events.last().unwrap(), "websocket_end");
+}

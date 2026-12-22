@@ -27,6 +27,7 @@ use tokio::task::JoinSet;
 
 use self::exchange::{Connection, serve_stream};
 use self::servers::Servers;
+use crate::closing::Closing;
 use crate::http1::{Destination, Upstream};
 use crate::route::Route;
 use crate::server::Context;
@@ -49,6 +50,7 @@ pub(crate) async fn serve(
     client: ClientConn,
     (destination, route, host_header): (Destination, Route, Option<Bytes>),
     preconnected: Option<Upstream>,
+    closing: Closing,
 ) {
     let handshake = h2::server::Builder::new()
         .initial_window_size(STREAM_WINDOW)
@@ -69,6 +71,7 @@ pub(crate) async fn serve(
         servers: Servers::new(destination.clone(), route, preconnected),
         destination,
         host_header,
+        closing,
     });
     let mut streams = JoinSet::new();
     loop {
@@ -86,7 +89,8 @@ pub(crate) async fn serve(
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
         }
     }
-    // Without the connection, unfinished streams fail and record their flows as errors.
+    // Without the connection, unfinished streams fail and record their flows as errors, also
+    // those that wait for the server.
     drop(h2_connection);
     while streams.join_next().await.is_some() {}
 }

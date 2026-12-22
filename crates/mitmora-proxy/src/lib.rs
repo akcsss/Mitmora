@@ -16,6 +16,7 @@
 
 mod body;
 mod clock;
+mod closing;
 mod control;
 mod error;
 mod hooks;
@@ -32,6 +33,7 @@ mod stream;
 mod tcp;
 mod tls;
 
+pub use closing::{Closer, Closing, closing};
 pub use control::FlowControl;
 pub use error::Error;
 pub use hooks::{Addon, AddonChain, ClientHelloData, TlsFailedData, TunnelEvent};

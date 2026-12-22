@@ -10,13 +10,15 @@ mod socks5;
 
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use mitmora_model::authority::host_port;
 use mitmora_model::{Headers, Request};
 use mitmora_proto::http1::parse_response_head;
 use rustls_pki_types::ServerName;
 
-use crate::http1::Upstream;
+use crate::http1::{CONNECT_TIMEOUT, Upstream};
 use crate::mode::{Mode, Scheme, ServerSpec};
 use crate::options::Options;
 use crate::server::Context;
@@ -83,7 +85,24 @@ impl UpstreamProxy {
 
     /// Opens a `CONNECT` tunnel to `address` through the proxy.
     async fn tunnel(&self, context: &Context, address: &(String, u16)) -> Result<Upstream, String> {
-        let mut upstream = self.connect(context).await?;
+        let upstream = self.connect(context).await?;
+        // The proxy answers once it has connected to the server, which can take it as long as
+        // it takes this proxy.
+        tokio::time::timeout(CONNECT_TIMEOUT, self.request_tunnel(upstream, address))
+            .await
+            .map_err(|_| {
+                format!(
+                    "Upstream proxy {} did not answer HTTP CONNECT in time",
+                    self.display_address()
+                )
+            })?
+    }
+
+    async fn request_tunnel(
+        &self,
+        mut upstream: Upstream,
+        address: &(String, u16),
+    ) -> Result<Upstream, String> {
         let authority = host_port(b"", &address.0, address.1);
         let mut headers = Headers::new();
         headers.append("Host", authority.clone());
@@ -203,30 +222,8 @@ impl Route {
 /// `Basic` credentials for `user:password` (mitmproxy `parse_upstream_auth`).
 fn basic_authorization(credentials: &str) -> Bytes {
     let mut value = String::from("Basic ");
-    value.push_str(&base64(credentials.as_bytes()));
+    STANDARD.encode_string(credentials, &mut value);
     value.into()
-}
-
-/// Standard base64 with padding (RFC 4648 section 4).
-fn base64(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let bytes = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let group = u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]]);
-        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            if index <= chunk.len() {
-                encoded.push(char::from(ALPHABET[(group >> shift & 0x3f) as usize]));
-            } else {
-                encoded.push('=');
-            }
-        }
-    }
-    encoded
 }
 
 #[cfg(test)]
@@ -235,11 +232,6 @@ mod tests {
 
     #[test]
     fn credentials_are_base64_encoded() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(&basic_authorization("user:pass")[..], b"Basic dXNlcjpwYXNz");
     }
 }

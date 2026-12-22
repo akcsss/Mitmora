@@ -29,7 +29,7 @@ mod websocket;
 pub use body::Body;
 pub use connection::{ClientConn, ConnectionId, ProcessInfo, ServerConn, TlsInfo, format_address};
 pub use flow::{Annotations, Flow, FlowError, FlowId, HttpFlow, Replay};
-pub use headers::Headers;
+pub use headers::{Headers, encode_line_part};
 pub use message::{HTTP_2, Request, Response};
 pub use message_log::{MessageLog, Omitted};
 pub use rules::{NetworkEffects, RuleKey, RuleOutcome, RuleSource, RuleStage, RuleStep, RuleTrace};

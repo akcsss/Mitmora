@@ -40,6 +40,11 @@ pub mod close_code {
 /// than 4 KiB to leave room for headers).
 pub const FRAGMENT_SIZE: usize = 4000;
 
+/// How many fragments a message may have whatever their size.
+const FREE_FRAGMENTS: usize = 1024;
+/// Average size of the fragments a message may have beyond [`FREE_FRAGMENTS`].
+const MIN_FRAGMENT_SIZE: usize = 64;
+
 /// Whether `response` accepts a WebSocket upgrade of `request` (RFC 6455 version 13), as
 /// mitmproxy decides it.
 pub fn is_upgrade(request: &Request, response: &Response) -> bool {
@@ -156,8 +161,9 @@ impl Reader {
             }),
             (None, Some(partial)) => partial,
         };
-        const MAX_FRAGMENTS_PER_MESSAGE: usize = 1024;
-        if partial.fragments.len() >= MAX_FRAGMENTS_PER_MESSAGE {
+        // Bounds the bookkeeping for tiny or empty fragments, in proportion to the content so
+        // that a message of ordinary fragments can reach the size limit.
+        if partial.fragments.len() >= FREE_FRAGMENTS + partial.content.len() / MIN_FRAGMENT_SIZE {
             return Err(protocol_error("too many fragments in WebSocket message"));
         }
         let before = partial.content.len();
@@ -395,6 +401,31 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn fragments_are_limited_by_their_size_and_not_only_their_number() {
+        let read = |count: usize, size: usize| {
+            let mut reader = Reader::new(Peer::Server, None, 16 << 20);
+            let frames: Vec<_> = (0..count)
+                .map(|index| Frame {
+                    fin: index + 1 == count,
+                    compressed: false,
+                    opcode: match index {
+                        0 => Opcode::Binary,
+                        _ => Opcode::Continuation,
+                    },
+                    payload: vec![0; size].into(),
+                })
+                .collect();
+            events(&mut reader, wire(Peer::Server, &frames))
+        };
+        let events = read(4190, FRAGMENT_SIZE).unwrap();
+        assert!(
+            matches!(&events[..], [Event::Message { content, .. }] if content.len() == 16_760_000)
+        );
+        assert!(read(1024, 0).is_ok());
+        assert!(read(1025, 0).is_err(), "empty fragments stay limited");
     }
 
     #[test]

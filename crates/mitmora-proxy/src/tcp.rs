@@ -8,9 +8,9 @@
 //!
 //! - The two directions are relayed concurrently, so a peer that does not read while it writes
 //!   cannot stall the other direction; they only take turns while hooks run.
-//! - A flow keeps the first 1 MiB of content (everything with `store_streamed_bodies`); later
-//!   messages still go through the hooks and are counted, but are not kept, so a connection
-//!   that runs for hours does not grow without bound.
+//! - A flow keeps the first 1 MiB of content in at most 10 000 messages (everything with
+//!   `store_streamed_bodies`); later messages still go through the hooks and are counted, but
+//!   are not kept, so a connection that runs for hours does not grow without bound.
 //! - A failing connection ends the flow with `tcp_error` and the reason (mitmproxy reports only
 //!   failures to connect). A peer closing TLS without `close_notify` is a normal close.
 
@@ -100,16 +100,19 @@ impl Recording<'_> {
         mut from: impl AsyncRead + Unpin,
         mut to: impl AsyncWrite + Unpin,
     ) -> Result<(), String> {
-        let mut buf = BytesMut::new();
+        let mut buf = BytesMut::with_capacity(READ_CHUNK);
         loop {
-            buf.reserve(READ_CHUNK);
+            buf.clear();
             match from.read_buf(&mut buf).await {
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
                 Err(error) => return Err(side.failed(&error)),
             }
-            let content = self.record(side, buf.split().freeze()).await;
+            // A copy of the exact size: a message sharing the read buffer would keep all of it
+            // in memory for as long as the flow exists, however few bytes it has.
+            let content = Bytes::copy_from_slice(&buf);
+            let content = self.record(side, content).await;
             if content.is_empty() {
                 continue;
             }
@@ -239,9 +242,12 @@ mod tests {
         let (pumped, ()) = tokio::join!(pumping, peers);
         assert!(pumped.is_ok());
 
-        let flow = recording.flow.into_inner();
+        let mut flow = recording.flow.into_inner();
         assert_eq!(flow.messages.len(), 1);
         let omitted = flow.messages.omitted();
         assert_eq!((omitted.messages, omitted.bytes), (2, 6));
+        let kept = flow.messages.pop().unwrap().content.try_into_mut();
+        let kept = kept.expect("a message does not share the read buffer");
+        assert_eq!((kept.len(), kept.capacity()), (4, 4));
     }
 }

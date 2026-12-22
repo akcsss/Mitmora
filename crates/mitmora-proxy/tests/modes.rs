@@ -95,8 +95,10 @@ async fn transparent_http_uses_the_captured_destination_without_connect() {
     let target = ([127, 0, 0, 1], upstream.port).into();
     let (mut client, captured) = tokio::io::duplex(4096);
     let serving = tokio::spawn(async move {
+        let peer = ([10, 0, 0, 1], 1234).into();
+        let (_closer, closing) = mitmora_proxy::closing();
         proxy
-            .serve_captured(spec, captured, ([10, 0, 0, 1], 1234).into(), target, None)
+            .serve_captured(spec, captured, peer, target, None, closing)
             .await;
     });
     client
@@ -180,8 +182,10 @@ fn capture_virtual(
     let target = (mitmora_proxy::VIRTUAL_HOST_IP, port).into();
     let (client, captured) = tokio::io::duplex(16 * 1024);
     let serving = tokio::spawn(async move {
+        let peer = ([10, 0, 0, 1], 1234).into();
+        let (_closer, closing) = mitmora_proxy::closing();
         proxy
-            .serve_captured(spec, captured, ([10, 0, 0, 1], 1234).into(), target, None)
+            .serve_captured(spec, captured, peer, target, None, closing)
             .await;
     });
     (client, serving)

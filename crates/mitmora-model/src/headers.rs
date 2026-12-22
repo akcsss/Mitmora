@@ -149,9 +149,9 @@ impl Headers {
     /// on the wire even if they bypassed [`Headers::validate`].
     pub fn encode(&self, out: &mut Vec<u8>) {
         for (name, value) in &self.fields {
-            write_line_safe(name, out);
+            encode_line_part(name, out);
             out.extend_from_slice(b": ");
-            write_line_safe(value, out);
+            encode_line_part(value, out);
             out.extend_from_slice(b"\r\n");
         }
     }
@@ -178,7 +178,8 @@ fn is_tchar(b: u8) -> bool {
         )
 }
 
-fn write_line_safe(bytes: &[u8], out: &mut Vec<u8>) {
+/// Appends part of an HTTP/1 line, without any CR, LF or NUL that would end it early.
+pub fn encode_line_part(bytes: &[u8], out: &mut Vec<u8>) {
     if bytes.iter().any(|&b| matches!(b, b'\r' | b'\n' | b'\0')) {
         out.extend(
             bytes

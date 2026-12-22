@@ -81,6 +81,11 @@ impl BodySink for H2Sink {
         };
         sent.map_err(stream_error)
     }
+
+    async fn closed(&mut self) {
+        // Either the peer reset the stream or its connection failed.
+        let _ = poll_fn(|cx| self.stream.poll_reset(cx)).await;
+    }
 }
 
 /// An HTTP/2 stream or connection error as an I/O error.

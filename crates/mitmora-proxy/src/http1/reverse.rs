@@ -34,9 +34,11 @@ impl Session {
     /// Connects to the target and serves what the client sends there.
     pub(super) async fn serve_reverse(&mut self, target: ServerSpec) -> Next {
         let address = (target.host.clone(), target.port);
-        let mut upstream = match self.route.tunnel(&self.context, &address).await {
-            Ok(upstream) => upstream,
-            Err(message) => {
+        let opening = self.route.tunnel(&self.context, &address);
+        let mut upstream = match self.client.while_open(opening).await {
+            None => return Next::Close,
+            Some(Ok(upstream)) => upstream,
+            Some(Err(message)) => {
                 tracing::debug!(%message, "cannot connect to the reverse proxy target");
                 return Next::Close;
             }

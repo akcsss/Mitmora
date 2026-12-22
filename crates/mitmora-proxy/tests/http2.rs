@@ -10,6 +10,7 @@ mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
@@ -22,7 +23,7 @@ use mitmora_proxy::{Addon, Options, RunningProxy, TlsSettings};
 use mitmora_tls::{AltName, CertStore, CertificateAuthority, LeafSpec, UpstreamTls, server_config};
 use rustls::RootCertStore;
 use rustls_pki_types::ServerName;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 /// What the test server answers.
@@ -601,4 +602,243 @@ async fn simulated_network_failures_reset_only_the_matching_stream() {
             .iter()
             .all(|(request, _)| request.uri.path() != "/timeout")
     );
+}
+
+/// Concurrent streams an [`h2_server`] accepts.
+const SERVER_STREAMS: u32 = 5;
+
+/// An HTTPS server for `localhost` whose HTTP/2 connections are handled by `serve`, which gets
+/// the number of the connection.
+async fn h2_server<F, Fut>(authority: &CertificateAuthority, serve: F) -> (u16, Arc<AtomicUsize>)
+where
+    F: Fn(usize, h2::server::Connection<tokio_rustls::server::TlsStream<TcpStream>, Bytes>) -> Fut
+        + Send
+        + Sync
+        + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let spec = LeafSpec {
+        common_name: Some("localhost".to_owned()),
+        alt_names: vec![AltName::from_host("localhost")],
+        organization: None,
+    };
+    let config = server_config(authority.issue(&spec).unwrap(), Some(b"h2".to_vec()));
+    let acceptor = TlsAcceptor::from(config.unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&connections);
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let number = count.fetch_add(1, Ordering::SeqCst);
+            if let Ok(tls) = acceptor.accept(tcp).await
+                && let Ok(connection) = h2::server::Builder::new()
+                    .max_concurrent_streams(SERVER_STREAMS)
+                    .handshake(tls)
+                    .await
+            {
+                tokio::spawn(serve(number, connection));
+            }
+        }
+    });
+    (port, connections)
+}
+
+fn answer_ok(respond: &mut h2::server::SendResponse<Bytes>) {
+    let head = http::Response::new(());
+    let mut stream = respond.send_response(head, false).unwrap();
+    stream.send_data(Bytes::from_static(b"ok"), true).unwrap();
+}
+
+#[tokio::test]
+async fn requests_after_a_goaway_use_a_new_connection() {
+    let server_ca = authority("test server CA");
+    // The first connection takes one request without finishing it and then shuts down.
+    let (port, connections) = h2_server(&server_ca, |number, mut connection| async move {
+        let mut open = Vec::new();
+        while let Some(Ok((_, mut respond))) = connection.accept().await {
+            if number == 0 {
+                let stream = respond.send_response(http::Response::new(()), false);
+                open.push(stream.unwrap());
+                connection.graceful_shutdown();
+            } else {
+                answer_ok(&mut respond);
+            }
+        }
+    })
+    .await;
+    let (proxy, roots) = intercepting_proxy(Options::default(), Vec::new(), &server_ca).await;
+    let client = h2_client(&proxy, port, roots).await;
+
+    // The buffered response keeps this stream waiting, and its server connection open.
+    let mut sender = client.clone().ready().await.unwrap();
+    let (unfinished, _) = sender.send_request(get("/endless"), true).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let post = Request::post("https://localhost/form").body(()).unwrap();
+    assert_eq!(fetch(&client, post, b"data").await.status, 200);
+    assert_eq!(fetch(&client, get("/next"), b"").await.status, 200);
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    let still_open = tokio::time::timeout(Duration::from_millis(50), unfinished).await;
+    assert!(still_open.is_err(), "the old stream goes on");
+    proxy.shutdown().await;
+}
+
+#[tokio::test]
+async fn refused_streams_are_sent_again() {
+    let server_ca = authority("test server CA");
+    let seen = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&seen);
+    let (port, _) = h2_server(&server_ca, move |_, mut connection| {
+        let count = Arc::clone(&count);
+        async move {
+            while let Some(Ok((_, mut respond))) = connection.accept().await {
+                match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => respond.send_reset(h2::Reason::REFUSED_STREAM),
+                    1 => answer_ok(&mut respond),
+                    _ => respond.send_reset(h2::Reason::INTERNAL_ERROR),
+                }
+            }
+        }
+    })
+    .await;
+    let (proxy, roots) = intercepting_proxy(Options::default(), Vec::new(), &server_ca).await;
+    let client = h2_client(&proxy, port, roots).await;
+    let post = Request::post("https://localhost/form").body(()).unwrap();
+    assert_eq!(fetch(&client, post, b"data").await.status, 200);
+    // Any other reset may come after the server acted on the request.
+    assert_eq!(fetch(&client, get("/failed"), b"").await.status, 502);
+    assert_eq!(seen.load(Ordering::SeqCst), 3);
+    proxy.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelled_streams_are_cancelled_at_the_server() {
+    let server_ca = authority("test server CA");
+    let cancelled = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&cancelled);
+    let (port, connections) = h2_server(&server_ca, move |_, mut connection| {
+        let count = Arc::clone(&count);
+        async move {
+            while let Some(Ok((request, mut respond))) = connection.accept().await {
+                if request.uri().path() == "/ok" {
+                    answer_ok(&mut respond);
+                    continue;
+                }
+                let count = Arc::clone(&count);
+                tokio::spawn(async move {
+                    let reset = std::future::poll_fn(|cx| respond.poll_reset(cx)).await;
+                    if reset.is_ok() {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        }
+    })
+    .await;
+    let recorder = Arc::new(Recorder::default());
+    let options = Options::default();
+    let (proxy, roots) = intercepting_proxy(options, vec![recorder.clone()], &server_ca).await;
+    let client = h2_client(&proxy, port, roots).await;
+    let mut waiting = Vec::new();
+    for _ in 0..SERVER_STREAMS {
+        let mut sender = client.clone().ready().await.unwrap();
+        waiting.push(sender.send_request(get("/hang"), true).unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(waiting);
+
+    // The server has room for this one only once it knows about the others.
+    let fetched = tokio::time::timeout(Duration::from_secs(3), fetch(&client, get("/ok"), b""));
+    assert_eq!(fetched.await.expect("a free stream").status, 200);
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    let flow = recorder.wait_for_flows(SERVER_STREAMS as usize).await;
+    assert!(!flow.live);
+    assert_eq!(flow.error.unwrap().msg, "Client disconnected.");
+    for _ in 0..100 {
+        if cancelled.load(Ordering::SeqCst) == SERVER_STREAMS as usize {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(cancelled.load(Ordering::SeqCst), SERVER_STREAMS as usize);
+    proxy.shutdown().await;
+}
+
+#[tokio::test]
+async fn lengths_of_responses_without_a_body_do_not_count_against_the_limit() {
+    let server_ca = authority("test server CA");
+    let (port, _) = h2_server(&server_ca, |_, mut connection| async move {
+        while let Some(Ok((_, mut respond))) = connection.accept().await {
+            let head = http::Response::builder().header("content-length", "5000000");
+            let head = head.body(()).unwrap();
+            let mut stream = respond.send_response(head, false).unwrap();
+            // The end comes separately, so the head alone does not tell.
+            stream.send_data(Bytes::new(), true).unwrap();
+        }
+    })
+    .await;
+    let options = Options {
+        body_size_limit: Some(1000),
+        ..Options::default()
+    };
+    let (proxy, roots) = intercepting_proxy(options, Vec::new(), &server_ca).await;
+    let client = h2_client(&proxy, port, roots).await;
+    let head = Request::head("https://localhost/large").body(()).unwrap();
+    let fetched = fetch(&client, head, b"").await;
+    assert_eq!((fetched.status, fetched.body.len()), (200, 0));
+    proxy.shutdown().await;
+}
+
+/// Answers for the server as soon as its response head is there.
+struct Respond;
+
+#[async_trait]
+impl Addon for Respond {
+    fn name(&self) -> &str {
+        "respond"
+    }
+    async fn response_headers(&self, flow: &mut HttpFlow) {
+        let headers = mitmora_model::Headers::new();
+        flow.response = Some(Response::new(403, headers, "short"));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_given_for_the_response_head_replaces_the_servers_body() {
+    let server_ca = authority("test server CA");
+    let handler: Handler = Arc::new(|_, _| Some(Reply::ok("U".repeat(60))));
+    let upstream = H2Upstream::start(handler, &server_ca).await;
+    let options = Options::default();
+    let (proxy, roots) = intercepting_proxy(options, vec![Arc::new(Respond)], &server_ca).await;
+    let client = h2_client(&proxy, upstream.port, roots).await;
+    for _ in 0..2 {
+        let fetched = fetch(&client, get("/"), b"").await;
+        assert_eq!((fetched.status, &fetched.body[..]), (403, &b"short"[..]));
+    }
+    assert_eq!(upstream.connections.load(Ordering::SeqCst), 1);
+    proxy.shutdown().await;
+}
+
+#[tokio::test]
+async fn stopping_the_proxy_ends_unfinished_streams() {
+    let server_ca = authority("test server CA");
+    let (port, _) = h2_server(&server_ca, |_, mut connection| async move {
+        let mut open = Vec::new();
+        while let Some(Ok((_, respond))) = connection.accept().await {
+            open.push(respond);
+        }
+    })
+    .await;
+    let recorder = Arc::new(Recorder::default());
+    let options = Options::default();
+    let (proxy, roots) = intercepting_proxy(options, vec![recorder.clone()], &server_ca).await;
+    let client = h2_client(&proxy, port, roots).await;
+    let mut sender = client.clone().ready().await.unwrap();
+    let _waiting = sender.send_request(get("/hang"), true).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    proxy.shutdown().await;
+    let flows = recorder.flows.lock().unwrap().clone();
+    assert_eq!(flows.len(), 1);
+    assert_eq!(flows[0].error.as_ref().unwrap().msg, "Proxy stopped.");
 }

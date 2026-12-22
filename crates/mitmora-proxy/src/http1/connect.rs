@@ -15,7 +15,8 @@ impl Session {
     /// Answers a `CONNECT` request and serves the tunnel.
     pub(super) async fn handle_connect(&mut self, mut flow: HttpFlow) -> Next {
         self.context.addons.http_connect(&mut flow).await;
-        if crate::network::before_forward(flow.network).await.is_err() {
+        let simulated = crate::network::before_forward(flow.network);
+        if !matches!(self.client.while_open(simulated).await, Some(Ok(()))) {
             return Next::Close;
         }
         let address = (flow.request.host.clone(), flow.request.port);

@@ -43,6 +43,7 @@ use self::transfer::write_body;
 use self::wire::Conn;
 use crate::body::{BodyLimits, Received, receive};
 use crate::clock::now;
+use crate::closing::{Closing, STOPPED};
 use crate::mode::{Mode, ModeSpec};
 use crate::network::{self, ResponseSink};
 use crate::route::Route;
@@ -175,6 +176,8 @@ pub(crate) struct Session {
     tunnel: Option<Destination>,
     /// Whether this connection has already completed at least one request head.
     served_any: bool,
+    /// Tells when the server the client connected to stops.
+    closing: Closing,
     /// Set when the client reached [`crate::VIRTUAL_HOST_IP`] (on this port): only addons may
     /// answer, nothing is dialed.
     virtual_target: Option<std::net::SocketAddr>,
@@ -186,6 +189,7 @@ impl Session {
         mode: Arc<ModeSpec>,
         stream: BoxStream,
         client_info: ClientConn,
+        closing: Closing,
     ) -> Self {
         let route = Route::for_mode(mode.mode(), &context.options);
         Self {
@@ -197,6 +201,7 @@ impl Session {
             upstream: None,
             tunnel: None,
             served_any: false,
+            closing,
             virtual_target: None,
         }
     }
@@ -274,6 +279,7 @@ impl Session {
         }
         if flow.request.is_method("CONNECT") {
             if self.virtual_target.is_some() {
+                self.context.addons.request_headers(&mut flow).await;
                 self.fail(&mut flow, virtual_host_only()).await;
                 return Next::Close;
             }
@@ -289,7 +295,13 @@ impl Session {
                 return Next::Close;
             }
         };
-        match self.exchange(&mut flow, inbound).await {
+        let closing = self.closing.clone();
+        let outcome = tokio::select! {
+            biased;
+            outcome = self.exchange(&mut flow, inbound) => outcome,
+            () = closing.overdue() => Err(Failure::silent(STOPPED)),
+        };
+        match outcome {
             Ok(next) => next,
             Err(failure) => {
                 self.fail(&mut flow, failure).await;
@@ -302,7 +314,10 @@ impl Session {
         let addons = self.context.addons.clone();
         addons.request_headers(flow).await;
         Failure::unless_killed(flow)?;
-        network::before_forward(flow.network).await?;
+        self.client
+            .while_open(network::before_forward(flow.network))
+            .await
+            .ok_or_else(Failure::client_gone)??;
         let delivery = if flow.response.is_some() {
             // An addon/rule already answered during `request_headers` (e.g. `block_list` or
             // `map_local`). Never stream or forward the request upstream; run `request` for
@@ -434,8 +449,7 @@ impl Session {
             self.client.write(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
             self.client.flush().await
         };
-        sent.await
-            .map_err(|_| Failure::silent("Client disconnected."))?;
+        sent.await.map_err(|_| Failure::client_gone())?;
         flow.request.headers.remove("expect");
         Ok(())
     }
@@ -496,6 +510,7 @@ impl Session {
 
     /// Records the failure on the flow, runs the `error` hook and answers the client.
     async fn fail(&mut self, flow: &mut HttpFlow, failure: Failure) {
+        let failure = failure.or_stopped(&self.closing);
         tracing::debug!(url = %flow.request.url(), error = %failure.message, "flow failed");
         flow.error = Some(FlowError {
             msg: failure.message.clone(),

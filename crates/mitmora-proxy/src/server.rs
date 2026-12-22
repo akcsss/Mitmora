@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use mitmora_model::{ClientConn, ProcessInfo};
 use mitmora_proto::http2::ALPN_H2;
@@ -13,10 +14,10 @@ use mitmora_tls::{CertStore, UpstreamTls};
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, lookup_host};
-use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::clock::now;
+use crate::closing::{Closable, Closer, Closing, closing};
 use crate::error::Error;
 use crate::hooks::AddonChain;
 use crate::http1::{HTTP_1_1, Session};
@@ -272,8 +273,9 @@ impl Proxy {
         Arc::clone(&self.live.read().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// The options the engine was created with.
-    pub fn options(&self) -> &Options {
+    /// The options the engine was created with. What applies now is in
+    /// [`Proxy::current_options`].
+    pub fn initial_options(&self) -> &Options {
         &self.initial
     }
 
@@ -367,34 +369,32 @@ impl Proxy {
         let listener = TcpListener::bind(socket_addr).await.map_err(bind)?;
         let local_addr = listener.local_addr().map_err(bind)?;
         let listener_guard = self.listeners.register(local_addr, spec.mode());
-        let (shutdown, shutdown_rx) = watch::channel(false);
+        let (closer, closing) = closing();
         let accepting = accept_loop(
             self.clone(),
             Arc::new(spec.clone()),
             listener,
             listener_guard,
-            shutdown_rx,
+            closing,
         );
         let task = tokio::spawn(accepting);
         tracing::info!(%local_addr, mode = %spec, "proxy server listening");
         Ok(RunningServer {
             spec,
             local_addr,
-            shutdown,
+            closer,
             task,
         })
     }
 
-    /// Serves one already-accepted client connection until it closes.
-    ///
-    /// `spec` is the mode it is served in. Used by the accept loop and by other connection
-    /// sources (e.g. packet capture).
-    pub async fn serve_connection<S>(
+    /// Serves one already-accepted client connection in the mode `spec` until it closes.
+    async fn serve_connection<S>(
         &self,
         spec: Arc<ModeSpec>,
         stream: S,
         peername: SocketAddr,
         sockname: SocketAddr,
+        closing: Closing,
     ) where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
@@ -410,10 +410,13 @@ impl Proxy {
             let found = tokio::task::spawn_blocking(move || lookup(peername, sockname)).await;
             client.process = found.ok().flatten();
         }
-        context.serve_stream(spec, stream, client, None).await;
+        context
+            .serve_stream(spec, stream, client, None, closing)
+            .await;
     }
 
-    /// Serves a transparently captured TCP connection to its original destination.
+    /// Serves a transparently captured TCP connection to its original destination, until it
+    /// closes or `closing` asks for its end.
     pub async fn serve_captured<S>(
         &self,
         spec: Arc<ModeSpec>,
@@ -421,13 +424,14 @@ impl Proxy {
         peername: SocketAddr,
         destination: SocketAddr,
         process: Option<mitmora_model::ProcessInfo>,
+        closing: Closing,
     ) where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let mut client = ClientConn::new(peername, destination, now());
         client.process = process;
         self.context()
-            .serve_stream(spec, stream, client, Some(destination))
+            .serve_stream(spec, stream, client, Some(destination), closing)
             .await;
     }
 }
@@ -439,12 +443,14 @@ impl Context {
         stream: S,
         client: ClientConn,
         destination: Option<SocketAddr>,
+        closing: Closing,
     ) where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let addons = self.addons.clone();
         addons.client_connected(&client).await;
-        let mut client = Session::new(self, spec, Box::new(stream), client)
+        let stream = Box::new(Closable::new(stream, closing.clone()));
+        let mut client = Session::new(self, spec, stream, client, closing)
             .run(destination)
             .await;
         client.timestamp_end = Some(now());
@@ -481,13 +487,13 @@ impl RunningProxy {
     }
 }
 
-/// A server running one proxy mode. Dropping it without [`RunningServer::shutdown`] leaves it
-/// running until the tokio runtime shuts down.
+/// A server running one proxy mode. Dropping it stops it like [`RunningServer::shutdown`], but
+/// without waiting for its connections to end.
 #[derive(Debug)]
 pub struct RunningServer {
     spec: ModeSpec,
     local_addr: SocketAddr,
-    shutdown: watch::Sender<bool>,
+    closer: Closer,
     task: JoinHandle<()>,
 }
 
@@ -502,10 +508,10 @@ impl RunningServer {
         self.local_addr
     }
 
-    /// Stops accepting connections, closes the server's client connections and waits for that.
+    /// Stops accepting connections, closes the server's client connections and waits until
+    /// every flow on them has ended.
     pub async fn shutdown(self) {
-        // The receiver lives in the accept task; if it is gone, the task already ended.
-        let _ = self.shutdown.send(true);
+        self.closer.close();
         if let Err(error) = self.task.await {
             tracing::warn!(%error, "proxy accept task failed");
         }
@@ -520,12 +526,12 @@ async fn accept_loop(
     spec: Arc<ModeSpec>,
     listener: TcpListener,
     _listener_guard: ListenerGuard,
-    mut shutdown: watch::Receiver<bool>,
+    closing: Closing,
 ) {
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
-            _ = shutdown.changed() => break,
+            () = closing.requested() => break,
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
             // At the connection limit new clients wait in the listen backlog.
             accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => match accepted {
@@ -536,18 +542,23 @@ async fn accept_loop(
                         tracing::debug!(%error, "cannot disable Nagle's algorithm");
                     }
                     let (proxy, spec) = (proxy.clone(), Arc::clone(&spec));
+                    let closing = closing.clone();
                     connections.spawn(async move {
-                        proxy.serve_connection(spec, stream, peername, sockname).await;
+                        proxy
+                            .serve_connection(spec, stream, peername, sockname, closing)
+                            .await;
                     });
                 }
                 Err(error) => {
                     // Typically a per-connection error (reset before accept) or fd exhaustion;
                     // back off briefly so the latter does not spin.
                     tracing::warn!(%error, "accept failed");
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             },
         }
     }
-    connections.shutdown().await;
+    // New clients are refused while the open connections end.
+    drop(listener);
+    closing.join(connections).await;
 }

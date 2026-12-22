@@ -50,6 +50,10 @@ impl BodySink for Http1Sink<'_> {
         write_end(self.conn, self.size, trailers).await?;
         self.conn.flush().await
     }
+
+    async fn closed(&mut self) {
+        self.conn.closed().await;
+    }
 }
 
 /// The length a body framed as `size` announces.
@@ -61,24 +65,24 @@ pub(crate) fn announced_length(size: BodySize) -> Option<u64> {
 }
 
 /// Writes a whole body in the framing given by `size` (not flushed).
-///
-/// `Known(0)` writes nothing even if `body` is non-empty: responses to HEAD, 1xx, 204 and 304
-/// never carry a body. Other `Known` sizes and `UntilEof` write the body as is.
 pub(crate) async fn write_body(
     conn: &mut Conn<BoxStream>,
     size: BodySize,
     body: &[u8],
     trailers: Option<&Headers>,
 ) -> io::Result<()> {
-    if size == BodySize::Known(0) {
-        return Ok(());
-    }
     write_data(conn, size, body).await?;
     write_end(conn, size, trailers).await
 }
 
+/// Writes a part of a body in the framing given by `size`.
+///
+/// `Known(0)` writes nothing even if there is data: responses to HEAD, 1xx, 204 and 304 never
+/// carry a body, and the peer would take it for the next message. Other `Known` sizes and
+/// `UntilEof` write the data as is.
 async fn write_data(conn: &mut Conn<BoxStream>, size: BodySize, data: &[u8]) -> io::Result<()> {
     match size {
+        BodySize::Known(0) => Ok(()),
         BodySize::Chunked => {
             let mut chunk = Vec::with_capacity(data.len() + 16);
             encode_chunk(data, &mut chunk);
@@ -154,7 +158,8 @@ mod tests {
         else {
             panic!("expected streaming");
         };
-        assert!(pending.relay(&mut source, &mut sink, limits).await.is_ok());
+        let relayed = pending.relay(&mut source, &mut sink, limits).await;
+        assert!(relayed.interrupted.is_none());
         drop(to);
 
         let mut forwarded = Vec::new();

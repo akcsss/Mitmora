@@ -9,11 +9,10 @@
 use std::time::Duration;
 
 use mitmora_model::{FlowError, HttpFlow, Request, Response};
-use mitmora_proto::http1::{BodyDecoder, expected_body_size, parse_response_head};
+use mitmora_proto::http1::{BodyDecoder, BodySize, expected_body_size, parse_response_head};
 use mitmora_proto::http2::downgrade_request;
 
-use crate::body::ReadError;
-use crate::body::{BodyLimits, Received, receive};
+use crate::body::{BodyLimits, ReadError, Received, is_replaced, receive};
 use crate::clock::now;
 use crate::http1::{Destination, Http1Body, Upstream, announced_length};
 use crate::route::Route;
@@ -76,11 +75,20 @@ async fn exchange(context: &Context, flow: &mut HttpFlow) -> Result<(), String> 
             .await
             .map_err(|error| format!("Server connection failed: {error}"))?;
         let mut response = read_head(&mut upstream).await?;
+        // Fixed by the head the server sent, before any addon can rewrite it.
+        let size = expected_body_size(&request, Some(&response))
+            .map_err(|error| format!("Cannot parse HTTP response: {error}"))?;
         response.timestamp_start = Some(now());
         flow.response = Some(response);
         addons.response_headers(flow).await;
         unless_killed(flow)?;
-        read_body(context, &mut upstream, &request, flow).await?;
+        let Some(response) = flow.response.as_mut() else {
+            return Err("An addon removed the response.".to_owned());
+        };
+        if !is_replaced(response, size) {
+            read_body(context, &mut upstream, size, response).await?;
+        }
+        response.timestamp_end = Some(now());
     }
     flow.live = false;
     addons.response(flow).await;
@@ -124,14 +132,9 @@ async fn read_head(upstream: &mut Upstream) -> Result<Response, String> {
 async fn read_body(
     context: &Context,
     upstream: &mut Upstream,
-    request: &Request,
-    flow: &mut HttpFlow,
+    size: BodySize,
+    response: &mut Response,
 ) -> Result<(), String> {
-    let Some(response) = flow.response.as_mut() else {
-        return Err("An addon removed the response.".to_owned());
-    };
-    let size = expected_body_size(request, Some(response))
-        .map_err(|error| format!("Cannot parse HTTP response: {error}"))?;
     let mut decoder = BodyDecoder::new(size);
     let mut source = Http1Body {
         conn: &mut upstream.conn,
@@ -150,6 +153,5 @@ async fn read_body(
     };
     response.body = body.into();
     response.trailers = trailers;
-    response.timestamp_end = Some(now());
     Ok(())
 }

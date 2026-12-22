@@ -14,6 +14,10 @@ use std::sync::Arc;
 /// Messages per sealed chunk.
 const CHUNK: usize = 64;
 
+/// Most messages a limited log keeps, whatever their size: many tiny or empty messages would
+/// otherwise accumulate without bound.
+const MAX_KEPT_MESSAGES: usize = 10_000;
+
 /// A message a [`MessageLog`] can hold.
 pub trait LoggedMessage: Clone {
     /// Size of the message's content in bytes.
@@ -108,20 +112,14 @@ impl<T: LoggedMessage> MessageLog<T> {
         }
     }
 
-    /// Omits the message at `index` if the messages before it already hold `limit` bytes,
-    /// so a connection keeps about `limit` bytes of content. Does nothing unless that message
-    /// is the newest one: an addon may have removed it, and then nothing else must go.
+    /// Omits the message at `index` if the messages before it already hold `limit` bytes or are
+    /// 10 000, so a connection keeps about `limit` bytes of content. Does nothing unless that
+    /// message is the newest one: an addon may have removed it, and then nothing else must go.
     pub fn limit_last(&mut self, index: usize, limit: usize) {
-        self.limit_last_bounded(index, limit, usize::MAX);
-    }
-
-    /// Like [`Self::limit_last`], also enforcing a maximum number of kept messages so many
-    /// tiny or empty frames cannot accumulate unbounded metadata.
-    pub fn limit_last_bounded(&mut self, index: usize, max_bytes: usize, max_messages: usize) {
         let Some(last) = self.last().filter(|_| index + 1 == self.len()) else {
             return;
         };
-        if self.len() > max_messages || self.content_len() - last.content_len() >= max_bytes {
+        if self.len() > MAX_KEPT_MESSAGES || self.content_len() - last.content_len() >= limit {
             self.omit_last();
         }
     }
@@ -262,6 +260,19 @@ mod tests {
             bytes: 350,
         };
         assert_eq!(log.omitted(), omitted);
+    }
+
+    #[test]
+    fn tiny_messages_are_limited_and_counted_by_the_room_they_take() {
+        let mut log = MessageLog::new();
+        for _ in 0..MAX_KEPT_MESSAGES + 5 {
+            log.push(Vec::new());
+            log.limit_last(log.len() - 1, 1024);
+        }
+        assert_eq!(log.len(), MAX_KEPT_MESSAGES);
+        assert_eq!(log.omitted().messages, 5);
+        assert_eq!(log.content_len(), 0);
+        assert_eq!(log.memory_size(), MAX_KEPT_MESSAGES * size_of::<Vec<u8>>());
     }
 
     #[test]

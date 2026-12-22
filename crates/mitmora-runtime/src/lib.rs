@@ -327,7 +327,7 @@ pub struct Runtime {
 impl std::fmt::Debug for Runtime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Runtime")
-            .field("options", self.proxy.options())
+            .field("options", self.proxy.initial_options())
             .field("onboarding_host", &self.onboarding_host)
             .finish_non_exhaustive()
     }
@@ -830,7 +830,7 @@ impl Runtime {
 
     /// The initial proxy options the engine was created with.
     pub fn options(&self) -> &Options {
-        self.proxy.options()
+        self.proxy.initial_options()
     }
 
     /// Starts all configured proxy servers and returns a handle to shut them down.
@@ -865,6 +865,6 @@ impl Runtime {
         for server in servers {
             server.shutdown().await;
         }
-        self.settle_orphaned_flows_if_idle();
+        self.release_system_proxy_without_listener();
     }
 }

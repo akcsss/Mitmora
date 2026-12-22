@@ -11,10 +11,9 @@ use mitmora_capture::{CaptureServer, CapturedConnection, WireGuardKeys, system_d
 use mitmora_model::{
     ClientConn, Flow, FlowError, ProcessInfo, ServerConn, TcpMessage, TransportFlow,
 };
-use mitmora_proxy::{Mode, ModeSpec, Proxy, Scheme};
+use mitmora_proxy::{Closer, Closing, Mode, ModeSpec, Proxy, Scheme, closing};
 use mitmora_store::FlowStore;
 use tokio::net::{UdpSocket, lookup_host};
-use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::local_pages::LocalPages;
@@ -48,7 +47,7 @@ pub(crate) struct RunningCapture {
     pub(crate) spec: String,
     pub(crate) listen_addr: Option<SocketAddr>,
     pub(crate) client_config: Option<String>,
-    stop: watch::Sender<()>,
+    closer: Closer,
     task: JoinHandle<()>,
 }
 
@@ -63,7 +62,7 @@ impl fmt::Debug for RunningCapture {
 
 impl RunningCapture {
     pub(crate) async fn shutdown(self) {
-        let _ = self.stop.send(());
+        self.closer.close();
         let _ = self.task.await;
     }
 
@@ -120,7 +119,7 @@ impl Runtime {
                 let upstream = resolve(&target.host, target.port).await?;
                 let (host, port) = self
                     .proxy
-                    .options()
+                    .current_options()
                     .listen_address(&spec)
                     .ok_or_else(|| start_error("no reverse proxy bind address"))?;
                 let host = if host.is_empty() { "0.0.0.0" } else { &host };
@@ -139,7 +138,7 @@ impl Runtime {
             }
             _ => return Err(start_error("not a capture mode")),
         };
-        let (stop, stop_rx) = watch::channel(());
+        let (closer, closing) = closing();
         let recorder = DatagramRecorder::new(self);
         let spec_text = spec.to_string();
         let task = tokio::spawn(run_capture(
@@ -148,21 +147,21 @@ impl Runtime {
             Arc::new(spec),
             route,
             recorder,
-            stop_rx,
+            closing,
         ));
         tracing::info!(spec = %spec_text, ?listen_addr, "capture mode started");
         Ok(RunningCapture {
             spec: spec_text,
             listen_addr,
             client_config,
-            stop,
+            closer,
             task,
         })
     }
 
     async fn wireguard_bind(&self, spec: &ModeSpec) -> Result<SocketAddr, ServiceError> {
         let port = spec
-            .listen_port(self.proxy.options().listen_port)
+            .listen_port(self.proxy.current_options().listen_port)
             .unwrap_or(51820);
         let host = spec.listen_host("");
         if host.is_empty() {
@@ -201,34 +200,42 @@ async fn run_capture(
     spec: Arc<ModeSpec>,
     route: CaptureRoute,
     recorder: DatagramRecorder,
-    mut stop: watch::Receiver<()>,
+    closing: Closing,
 ) {
-    let (cancel, cancel_rx) = watch::channel(());
+    // The connections also end when the packet source does.
+    let (end, ending) = mitmora_proxy::closing();
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
-            _ = stop.changed() => break,
+            () = closing.requested() => break,
             _ = connections.join_next(), if !connections.is_empty() => {}
             next = source.accept(), if connections.len() < MAX_CAPTURE_CONNECTIONS => {
                 let Some(connection) = next else { break };
                 let (proxy, spec, recorder) = (proxy.clone(), Arc::clone(&spec), recorder.clone());
-                let mut cancel = cancel_rx.clone();
+                let ending = ending.clone();
                 connections.spawn(async move {
                     if connection.stream.is_tcp() {
                         let process = process_info(connection.process);
-                        tokio::select! {
-                            _ = cancel.changed() => {}
-                            () = proxy.serve_captured(spec, connection.stream, connection.peer, connection.destination, process) => {}
-                        }
+                        let (peer, destination) = (connection.peer, connection.destination);
+                        proxy
+                            .serve_captured(
+                                spec,
+                                connection.stream,
+                                peer,
+                                destination,
+                                process,
+                                ending,
+                            )
+                            .await;
                     } else {
-                        recorder.serve(connection, route, cancel).await;
+                        recorder.serve(connection, route, ending).await;
                     }
                 });
             }
         }
     }
-    let _ = cancel.send(());
-    while connections.join_next().await.is_some() {}
+    end.close();
+    ending.join(connections).await;
     if let Err(err) = source.shutdown().await {
         tracing::warn!(%err, mode = %spec, "capture source stopped");
     }
@@ -274,7 +281,7 @@ impl DatagramRecorder {
         &self,
         mut connection: CapturedConnection,
         route: CaptureRoute,
-        cancel: watch::Receiver<()>,
+        closing: Closing,
     ) {
         let Some((destination, dns)) = route.datagram_target(connection.destination) else {
             return;
@@ -301,7 +308,7 @@ impl DatagramRecorder {
             (Some(destination), None)
         };
         let result = self
-            .relay(&mut connection, &mut flow, endpoint, dns, local, cancel)
+            .relay(&mut connection, &mut flow, endpoint, dns, local, closing)
             .await;
         flow.live = false;
         flow.client_conn.timestamp_end = Some(now());
@@ -324,7 +331,7 @@ impl DatagramRecorder {
         endpoint: Option<SocketAddr>,
         dns: bool,
         local: Option<&LocalPages>,
-        mut cancel: watch::Receiver<()>,
+        closing: Closing,
     ) -> std::io::Result<()> {
         enum Event {
             Client(Option<Vec<u8>>),
@@ -342,7 +349,7 @@ impl DatagramRecorder {
                 }
             };
             let event = tokio::select! {
-                _ = cancel.changed() => Event::Stop,
+                () = closing.requested() => Event::Stop,
                 () = idle => Event::Stop,
                 packet = connection.stream.recv_packet() => Event::Client(packet),
                 read = from_server => Event::Server(read),
@@ -476,14 +483,14 @@ mod tests {
                 ServerConn::new(Some((WIREGUARD_DNS.to_string(), 53))),
                 now(),
             );
-            let (stop, cancel) = watch::channel(());
+            let (closer, closing) = closing();
             let relay = recorder.relay(
                 &mut connection,
                 &mut flow,
                 endpoint,
                 true,
                 Some(&recorder.local_pages),
-                cancel,
+                closing,
             );
             let exchange = async {
                 let mut buf = [0; 512];
@@ -504,7 +511,7 @@ mod tests {
                     let len = client.recv(&mut buf).await.unwrap();
                     assert_eq!(&buf[..len], reply);
                 }
-                stop.send(()).unwrap();
+                closer.close();
             };
             let (result, ()) = tokio::join!(relay, exchange);
             result.unwrap();

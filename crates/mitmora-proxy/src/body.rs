@@ -13,17 +13,30 @@
 use std::io;
 use std::time::Duration;
 
-use bytes::{Bytes, BytesMut};
-use mitmora_model::{Body, Headers};
+use bytes::Bytes;
+use mitmora_model::{Body, Headers, HttpFlow, Response};
+use mitmora_proto::http1::BodySize;
+use tokio::time::Instant;
 
 use crate::hooks::AddonChain;
 use crate::options::Options;
-use mitmora_model::HttpFlow;
-use tokio::time::Instant;
 
 /// How much of a streamed body the flow keeps unless `store_streamed_bodies` is set.
 const STREAMED_PREFIX: usize = 64 * 1024;
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(50);
+/// Most memory reserved for a body because of the length it announces.
+const MAX_RESERVED: u64 = 1 << 20;
+
+/// Whether an addon answered in the server's place in `response_headers`, so that the body the
+/// server is sending must not reach the client. `inbound` is the framing the server announced.
+///
+/// The body has not been read when that hook runs, so any content is the addon's. An empty
+/// replacement shows in the head only, which then announces no content where the server's did.
+pub(crate) fn is_replaced(response: &Response, inbound: BodySize) -> bool {
+    !response.body.is_empty()
+        || (inbound != BodySize::Known(0)
+            && response.headers.get("content-length") == Some(&b"0"[..]))
+}
 
 /// Publishes the finite preview of a response whose records are useful while it is open.
 pub(crate) struct LiveResponse<'a> {
@@ -136,6 +149,24 @@ pub(crate) trait BodySink {
     async fn send_data(&mut self, data: Bytes) -> io::Result<()>;
     /// Ends the body.
     async fn finish(&mut self, trailers: Option<&Headers>) -> io::Result<()>;
+    /// Resolves once the peer has gone, so that a transfer waiting for more data can end.
+    /// Never resolves for a sink that cannot tell.
+    async fn closed(&mut self) {
+        std::future::pending().await
+    }
+}
+
+/// A sink whose peer may close early without ending the transfer: a server can answer a request
+/// before it has read all of it.
+struct Unwatched<'a, S>(&'a mut S);
+
+impl<S: BodySink> BodySink for Unwatched<'_, S> {
+    async fn send_data(&mut self, data: Bytes) -> io::Result<()> {
+        self.0.send_data(data).await
+    }
+    async fn finish(&mut self, trailers: Option<&Headers>) -> io::Result<()> {
+        self.0.finish(trailers).await
+    }
 }
 
 /// Size limits for bodies, from the options.
@@ -187,8 +218,11 @@ pub(crate) struct PendingBody {
 
 /// A relayed body, as the flow records it.
 pub(crate) struct Relayed {
+    /// What was passed on, also when the transfer was interrupted.
     pub(crate) body: Body,
     pub(crate) trailers: Option<Headers>,
+    /// Why the body is incomplete, if it is.
+    pub(crate) interrupted: Option<RelayError>,
 }
 
 /// Why relaying a body failed.
@@ -215,7 +249,7 @@ pub(crate) async fn receive(
     if stream || known_large {
         return Ok(Received::Streaming(PendingBody { read: Bytes::new() }));
     }
-    let mut body = BytesMut::new();
+    let mut body = Vec::with_capacity(length.unwrap_or_default().min(MAX_RESERVED) as usize);
     loop {
         match source.next_piece().await? {
             Piece::Data(data) => {
@@ -225,13 +259,13 @@ pub(crate) async fn receive(
                     return Err(ReadError::TooLarge);
                 }
                 if exceeds(limits.stream_above, length) {
-                    let read = body.freeze();
+                    let read = body.into();
                     return Ok(Received::Streaming(PendingBody { read }));
                 }
             }
             Piece::End(trailers) => {
                 return Ok(Received::Complete {
-                    body: body.freeze(),
+                    body: compact(body),
                     trailers,
                 });
             }
@@ -239,8 +273,48 @@ pub(crate) async fn receive(
     }
 }
 
+/// The collected bytes without spare capacity: flows keep them for long, and the store's budget
+/// counts their length only.
+fn compact(mut bytes: Vec<u8>) -> Bytes {
+    bytes.shrink_to_fit();
+    bytes.into()
+}
+
+/// Sends `piece` and reads the next one at the same time. Either side failing ends the transfer
+/// at once instead of waiting for the other side, which may never complete.
+async fn exchange_piece(
+    piece: Bytes,
+    source: &mut impl BodySource,
+    sink: &mut impl BodySink,
+) -> Result<Piece, RelayError> {
+    let mut reading = std::pin::pin!(source.next_piece());
+    let mut next = None;
+    {
+        let mut sending = std::pin::pin!(sink.send_data(piece));
+        loop {
+            tokio::select! {
+                sent = &mut sending => {
+                    sent.map_err(RelayError::Write)?;
+                    break;
+                }
+                read = &mut reading, if next.is_none() => {
+                    next = Some(read.map_err(RelayError::Read)?);
+                }
+            }
+        }
+    }
+    if let Some(next) = next {
+        return Ok(next);
+    }
+    tokio::select! {
+        biased;
+        read = reading => read.map_err(RelayError::Read),
+        () = sink.closed() => Err(RelayError::Write(io::ErrorKind::BrokenPipe.into())),
+    }
+}
+
 impl PendingBody {
-    /// Forwards the rest of the body from `source` to `sink`.
+    /// Forwards the rest of a request body from `source` to `sink`.
     ///
     /// Writing a piece and reading the next one run concurrently, so a slow write does not
     /// leave the sending side idle (one piece in flight, which bounds memory).
@@ -249,18 +323,40 @@ impl PendingBody {
         source: &mut impl BodySource,
         sink: &mut impl BodySink,
         limits: BodyLimits,
-    ) -> Result<Relayed, RelayError> {
-        self.relay_response(source, sink, limits, None).await
+    ) -> Relayed {
+        self.relay_response(source, &mut Unwatched(sink), limits, None)
+            .await
     }
 
+    /// Like [`PendingBody::relay`] for a response body, which nobody needs any more once the
+    /// client has gone.
     pub(crate) async fn relay_response(
         self,
         source: &mut impl BodySource,
         sink: &mut impl BodySink,
         limits: BodyLimits,
         preview: Option<&LiveResponse<'_>>,
-    ) -> Result<Relayed, RelayError> {
+    ) -> Relayed {
         let mut kept = Kept::new(limits.keep_streamed);
+        let transferred = self.transfer(source, sink, &mut kept, preview).await;
+        let (trailers, interrupted) = match transferred {
+            Ok(trailers) => (trailers, None),
+            Err(error) => (None, Some(error)),
+        };
+        Relayed {
+            body: kept.into_body(interrupted.is_some()),
+            trailers,
+            interrupted,
+        }
+    }
+
+    async fn transfer(
+        self,
+        source: &mut impl BodySource,
+        sink: &mut impl BodySink,
+        kept: &mut Kept,
+        preview: Option<&LiveResponse<'_>>,
+    ) -> Result<Option<Headers>, RelayError> {
         let mut preview = preview.map(|target| PreviewProgress {
             target,
             published: 0,
@@ -268,24 +364,12 @@ impl PendingBody {
         });
         let mut piece = self.read;
         let trailers = loop {
-            let next = if piece.is_empty() {
-                source.next_piece().await.map_err(RelayError::Read)?
-            } else {
-                kept.push(&piece);
-                // Either side failing ends the transfer at once instead of waiting for the
-                // other side, which may never complete.
-                let transfer = async {
-                    tokio::try_join!(
-                        async { sink.send_data(piece).await.map_err(RelayError::Write) },
-                        async { source.next_piece().await.map_err(RelayError::Read) },
-                    )
-                };
-                let ((), next) = match &mut preview {
-                    Some(preview) => preview.observe(&kept, transfer).await,
-                    None => transfer.await,
-                }?;
-                next
-            };
+            kept.push(&piece);
+            let transfer = exchange_piece(piece, source, sink);
+            let next = match &mut preview {
+                Some(preview) => preview.observe(kept, transfer).await,
+                None => transfer.await,
+            }?;
             match next {
                 Piece::Data(data) => piece = data,
                 Piece::End(trailers) => break trailers,
@@ -294,16 +378,13 @@ impl PendingBody {
         sink.finish(trailers.as_ref())
             .await
             .map_err(RelayError::Write)?;
-        Ok(Relayed {
-            body: kept.into_body(),
-            trailers,
-        })
+        Ok(trailers)
     }
 }
 
 /// The beginning of a streamed body, up to a limit.
 struct Kept {
-    bytes: BytesMut,
+    bytes: Vec<u8>,
     limit: Option<usize>,
     size: u64,
 }
@@ -311,7 +392,7 @@ struct Kept {
 impl Kept {
     fn new(limit: Option<usize>) -> Self {
         Self {
-            bytes: BytesMut::new(),
+            bytes: Vec::new(),
             limit,
             size: 0,
         }
@@ -325,15 +406,14 @@ impl Kept {
         self.bytes.extend_from_slice(&data[..room.min(data.len())]);
     }
 
-    fn into_body(self) -> Body {
-        let prefix = self.bytes.freeze();
-        if prefix.len() as u64 == self.size {
-            Body::from(prefix)
+    /// The body as far as it was kept, marked as truncated if there was or would have been more.
+    fn into_body(self, interrupted: bool) -> Body {
+        let size = self.size;
+        let prefix = compact(self.bytes);
+        if size > prefix.len() as u64 || (interrupted && size > 0) {
+            Body::Truncated { prefix, size }
         } else {
-            Body::Truncated {
-                prefix,
-                size: self.size,
-            }
+            Body::from(prefix)
         }
     }
 }
@@ -417,11 +497,8 @@ mod tests {
             panic!("expected streaming");
         };
         let mut sink = Collected::default();
-        let relayed = pending
-            .relay(&mut source, &mut sink, limits)
-            .await
-            .ok()
-            .unwrap();
+        let relayed = pending.relay(&mut source, &mut sink, limits).await;
+        assert!(relayed.interrupted.is_none());
         assert_eq!(sink.data, ["abc", "def"]);
         assert!(sink.finished);
         let prefix = Bytes::from_static(b"abcd");
@@ -491,7 +568,7 @@ mod tests {
         let result = tokio::time::timeout(std::time::Duration::from_secs(2), relay)
             .await
             .expect("the relay must not wait for the stalled source");
-        assert!(matches!(result, Err(RelayError::Write(_))));
+        assert!(matches!(result.interrupted, Some(RelayError::Write(_))));
     }
 
     #[tokio::test]
@@ -501,6 +578,53 @@ mod tests {
         let result = tokio::time::timeout(std::time::Duration::from_secs(2), relay)
             .await
             .expect("the relay must not wait for the blocked sink");
-        assert!(matches!(result, Err(RelayError::Read(_))));
+        assert!(matches!(result.interrupted, Some(RelayError::Read(_))));
+        let prefix = Bytes::from_static(b"abc");
+        assert_eq!(
+            result.body,
+            Body::Truncated { prefix, size: 3 },
+            "what was passed on is kept"
+        );
+    }
+
+    /// A sink that takes everything and whose peer then leaves.
+    struct Leaving;
+
+    impl BodySink for Leaving {
+        async fn send_data(&mut self, _data: Bytes) -> io::Result<()> {
+            Ok(())
+        }
+        async fn finish(&mut self, _trailers: Option<&Headers>) -> io::Result<()> {
+            Ok(())
+        }
+        async fn closed(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn a_departed_client_ends_a_response_that_waits_for_the_server() {
+        let limits = limits(None, None);
+        let (mut source, mut sink) = (Stalled, Leaving);
+        let relay = pending_with(b"abc").relay_response(&mut source, &mut sink, limits, None);
+        let relayed = tokio::time::timeout(std::time::Duration::from_secs(2), relay)
+            .await
+            .expect("the relay must not wait for the stalled server");
+        assert!(matches!(relayed.interrupted, Some(RelayError::Write(_))));
+        assert_eq!(relayed.body.as_bytes(), b"abc");
+
+        // A server that closes early may still have answered: the upload goes on.
+        let relay = pending_with(b"abc").relay(&mut source, &mut sink, limits);
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(50), relay).await;
+        assert!(waited.is_err());
+    }
+
+    #[tokio::test]
+    async fn buffered_bodies_hold_no_spare_capacity() {
+        let mut source = Pieces::new(&[&[1; 1000], &[2; 1000], &[3; 100]]);
+        let received = receive(&mut source, None, false, limits(None, None)).await;
+        let Ok(Received::Complete { body, .. }) = received else {
+            panic!("expected a complete body");
+        };
+        let body = body.try_into_mut().expect("the only handle");
+        assert_eq!((body.len(), body.capacity()), (2100, 2100));
     }
 }

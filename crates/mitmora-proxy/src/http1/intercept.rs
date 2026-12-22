@@ -66,9 +66,11 @@ impl Session {
             let offers_h2 =
                 self.context.options.http2 && !forced_tcp && offers(&data.client_hello, ALPN_H2);
             let config = self.context.upstream_tls.offering(offers_h2);
-            match upstream.start_tls(config, server_name.clone()).await {
-                Ok(upstream) => Some(upstream),
-                Err(message) => {
+            let handshake = upstream.start_tls(config, server_name.clone());
+            match self.client.while_open(handshake).await {
+                None => return Next::Close,
+                Some(Ok(upstream)) => Some(upstream),
+                Some(Err(message)) => {
                     let host = data
                         .client_hello
                         .server_name
@@ -113,7 +115,8 @@ impl Session {
             let client = self.client_info.clone();
             let context = Arc::clone(&self.context);
             let target = (destination, self.route.clone(), self.reverse_host_header());
-            http2::serve(context, stream, client, target, upstream).await;
+            let closing = self.closing.clone();
+            http2::serve(context, stream, client, target, upstream, closing).await;
             return Next::Close;
         }
         let raw = if reverse_raw || forced_tcp {
@@ -254,6 +257,7 @@ impl Session {
                 self.client.stream = Box::new(stream);
                 true
             }
+            Err(_) if self.closing.is_requested() => false,
             Err(error) => {
                 // Usually certificate pinning or a client that does not trust the CA.
                 tracing::info!(

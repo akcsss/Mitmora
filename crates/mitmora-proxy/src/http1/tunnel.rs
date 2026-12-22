@@ -81,14 +81,15 @@ impl Session {
         let upstream = if *port == 443 && self.context.addons.is_virtual_host(host) {
             None
         } else {
-            Some(
-                self.route
-                    .tunnel(&self.context, &address)
-                    .await
-                    .inspect_err(|err| {
-                        self.report_tunnel(host, *port, TunnelEvent::UpstreamFailed(err));
-                    })?,
-            )
+            let opening = self.route.tunnel(&self.context, &address);
+            let opened = self
+                .client
+                .while_open(opening)
+                .await
+                .ok_or_else(|| "Client disconnected.".to_owned())?;
+            Some(opened.inspect_err(|err| {
+                self.report_tunnel(host, *port, TunnelEvent::UpstreamFailed(err));
+            })?)
         };
         Ok(Tunnel { address, upstream })
     }
