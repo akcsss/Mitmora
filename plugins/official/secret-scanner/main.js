@@ -77,6 +77,8 @@ const HEADER_RULES = {
 // Request headers whose job is to carry a credential: a key there is expected, not leaked.
 const CREDENTIAL_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "api-key", "cookie", "x-goog-api-key"]);
 const MAX_SCANNED_TEXT = 512 * 1024;
+// The host stops a tool call after 10 s. What was found until then is worth more than nothing.
+const MAX_TOOL_MS = 7000;
 const MAX_FINDINGS = 50;
 const MAX_LISTED = 300;
 const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };
@@ -120,6 +122,18 @@ function mask(value) {
   const text = String(value);
   if (text.length <= 8) return text.slice(0, 1) + "…";
   return text.slice(0, 4) + "…" + text.slice(-2) + " (" + text.length + ")";
+}
+
+/** The URL with every secret found in it masked. */
+function maskUrl(url) {
+  const config = settings();
+  return RULES.filter((rule) => !rule.pii || config[rule.pii]).reduce((text, rule) =>
+    text.replace(rule.re, (match, ...groups) => {
+      const value = rule.group ? groups[rule.group - 1] : match;
+      if (rule.check && !rule.check(value)) return match;
+      const start = match.lastIndexOf(value);
+      return match.slice(0, start) + mask(value) + match.slice(start + value.length);
+    }), String(url));
 }
 
 function header(headers, name) {
@@ -296,7 +310,7 @@ mitmora.onJobStep("scanOne", ({ item }) => {
   const flow = mitmora.flows.get(String(item), { body: "all" });
   if (!flow || flow.type !== "http") return { value: null };
   const findings = scanFlow(flow, { bodies: true });
-  return { value: { id: flow.id, url: flow.url, findings } };
+  return { value: { id: flow.id, url: maskUrl(flow.url), findings } };
 });
 
 mitmora.onJobFinish("scanDone", ({ context, results }) => {
@@ -380,8 +394,11 @@ mitmora.onMcpTool("scanSecrets", (args) => {
   const filter = typeof args.filter === "string" && args.filter.trim() ? args.filter.trim() : null;
   const results = [];
   let scanned = 0;
-  for (const summary of mitmora.flows.list(filter, limit)) {
-    if (summary.type !== "http") continue;
+  // The newest flows first, as the time may not be enough for all.
+  const pending = mitmora.flows.list(filter, limit).filter((summary) => summary.type === "http");
+  const deadline = Date.now() + MAX_TOOL_MS;
+  while (pending.length && Date.now() < deadline) {
+    const summary = pending.pop();
     const flow = mitmora.flows.get(summary.id, { body: "all" });
     if (!flow) continue;
     scanned += 1;
@@ -389,10 +406,15 @@ mitmora.onMcpTool("scanSecrets", (args) => {
     if (findings.length) {
       results.push({
         flowId: flow.id,
-        url: flow.url,
+        url: maskUrl(flow.url),
         findings: findings.map((f) => ({ rule: f.rule, name: ruleName(f.rule, "en"), severity: severityOf(f.rule), where: f.where, value: f.value })),
       });
     }
   }
-  return { scanned, flowsWithFindings: results.length, results };
+  const report = { scanned, flowsWithFindings: results.length, results };
+  if (pending.length) {
+    report.notScanned = pending.length;
+    report.note = "Ran out of time before the oldest flows. Scan them with a narrower filter.";
+  }
+  return report;
 });

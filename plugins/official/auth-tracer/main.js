@@ -133,7 +133,11 @@ function claimSummary(claims) {
   const parts = [];
   if (claims.sub) parts.push("sub=" + claims.sub);
   if (claims.iss) parts.push("iss=" + claims.iss);
-  if (claims.exp) parts.push("exp=" + new Date(claims.exp * 1000).toISOString().replace(".000Z", "Z"));
+  if (claims.exp) {
+    const date = new Date(claims.exp * 1000);
+    // Out-of-range timestamps (`exp: 1e20`) have no date: show the raw value.
+    parts.push("exp=" + (Number.isFinite(date.getTime()) ? date.toISOString().replace(".000Z", "Z") : claims.exp));
+  }
   return parts.join(" ");
 }
 
@@ -288,10 +292,13 @@ function trace(filter, t) {
   return { steps, warnings };
 }
 
+/** Local time of day, as in the flow list. */
 function clock(seconds) {
   if (!seconds) return "—";
   const date = new Date(seconds * 1000);
-  return date.toISOString().slice(11, 23);
+  const parts = [date.getHours(), date.getMinutes(), date.getSeconds()];
+  return parts.map((part) => String(part).padStart(2, "0")).join(":")
+    + "." + String(date.getMilliseconds()).padStart(3, "0");
 }
 
 mitmora.onAction("open", () => ({ navigate: { type: "tool", id: "auth" } }));

@@ -192,7 +192,10 @@ function readOpenAiResponses(objects, result) {
       result.input = response.usage.input_tokens ?? result.input;
       result.output = response.usage.output_tokens ?? result.output;
     }
-    if (!result.text && Array.isArray(response.output)) {
+    if (Array.isArray(response.output) && response.output.length) {
+      // The complete reply takes the place of what the deltas added up to.
+      result.text = "";
+      result.tools = [];
       for (const item of response.output) {
         for (const part of item.content || []) if (part.type === "output_text") result.text += part.text || "";
         if (item.type === "function_call") result.tools.push({ name: item.name || "", args: item.arguments || "" });

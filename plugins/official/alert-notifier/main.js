@@ -11,9 +11,9 @@ const STRINGS = {
     slowMs: "Slower than (ms, 0 to turn off)", keyword: "Keyword in URL or response body (empty to turn off)",
     notify: "Show desktop notifications", mark: "Mark matching requests with 🔔",
     webhook: "Webhook URL (Feishu, DingTalk, WeCom, Slack or any JSON endpoint)",
-    secret: "Signing secret (Feishu or DingTalk, optional)",
+    secret: "Signing secret (Feishu or DingTalk, optional; stored unencrypted on this computer)",
     save: "Save", saved: "Alert rules saved",
-    webhookHint: "Before sending, add the webhook host under this plugin's Authorized outbound hosts.",
+    webhookHint: "Before sending, add the webhook host under this plugin's Authorized outbound hosts. Time, method, address without parameters and reason of each alert are sent.",
     none: "No alerts yet.", off: "Alerts are off.",
     time: "Time", request: "Request", reason: "Reason", open: "Open", clear: "Clear list",
     send: (n) => "Send " + n + " new alert" + (n === 1 ? "" : "s") + " to webhook",
@@ -33,9 +33,9 @@ const STRINGS = {
     slowMs: "慢于（毫秒，0 为关闭）", keyword: "URL 或响应体包含关键词（留空为关闭）",
     notify: "弹出桌面通知", mark: "用 🔔 标记命中的请求",
     webhook: "Webhook 地址（飞书、钉钉、企业微信、Slack 或任意 JSON 接口）",
-    secret: "签名密钥（飞书或钉钉，可选）",
+    secret: "签名密钥（飞书或钉钉，可选；以明文保存在本机）",
     save: "保存", saved: "已保存告警规则",
-    webhookHint: "发送前，请在本插件的「已授权的外部主机」中添加 Webhook 的域名。",
+    webhookHint: "发送前，请在本插件的「已授权的外部主机」中添加 Webhook 的域名。会发送每条告警的时间、方法、不含参数的地址和原因。",
     none: "还没有告警。", off: "告警已关闭。",
     time: "时间", request: "请求", reason: "原因", open: "打开", clear: "清空列表",
     send: (n) => "把 " + n + " 条新告警发送到 Webhook",
@@ -111,6 +111,13 @@ function reasons(summary, rules, t) {
   return found;
 }
 
+/** Local time of day, as in the flow list. */
+function clock(seconds) {
+  const date = new Date(seconds * 1000);
+  return [date.getHours(), date.getMinutes(), date.getSeconds()]
+    .map((part) => String(part).padStart(2, "0")).join(":");
+}
+
 function remember(id) {
   processed.add(id);
   if (processed.size > MAX_PROCESSED) processed.delete(processed.values().next().value);
@@ -156,10 +163,15 @@ mitmora.onEvent("flow.cleared", () => {
 // ---------------------------------------------------------------------------------------------
 // Webhook digest
 
+/** The request without the parts of its URL that often carry credentials. */
+function shareable(request) {
+  return request.replace(/:\/\/[^/?#]*@/, "://").replace(/[?#].*$/, "?…");
+}
+
 function digestText(items, t) {
   const lines = [t.title + " · " + t.count(items.length)];
   for (const alert of items.slice(0, 30)) {
-    lines.push("• " + new Date(alert.time * 1000).toISOString().slice(11, 19) + " " + alert.reason + " — " + alert.request.slice(0, 200));
+    lines.push("• " + clock(alert.time) + " " + alert.reason + " — " + shareable(alert.request).slice(0, 200));
   }
   if (items.length > 30) lines.push(t.more(items.length - 30));
   return lines.join("\n");
@@ -190,7 +202,7 @@ function webhookRequest(url, secret, text, items) {
   if (host === "hooks.slack.com") return { url, body: { text } };
   return {
     url,
-    body: { text, alerts: items.map((a) => ({ time: new Date(a.time * 1000).toISOString(), host: a.host, request: a.request, reason: a.reason })) },
+    body: { text, alerts: items.map((a) => ({ time: new Date(a.time * 1000).toISOString(), host: a.host, request: shareable(a.request), reason: a.reason })) },
   };
 }
 
@@ -306,7 +318,7 @@ mitmora.onUiRender("alerts", (context) => {
     weights: [0.9, 1.8, 4, 0.7],
     rows: alerts.slice().reverse().slice(0, 300).map((a, i) => ({
       value: a.id + "#" + i,
-      cells: [new Date(a.time * 1000).toISOString().slice(11, 19) + (a.sent ? " ✓" : ""), a.reason, a.request],
+      cells: [clock(a.time) + (a.sent ? " ✓" : ""), a.reason, a.request],
     })),
     action: "openAlert", label: t.open,
   });

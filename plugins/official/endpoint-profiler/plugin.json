@@ -1,7 +1,7 @@
 {
   "id": "com.mitmora.endpoint-profiler",
   "name": "Endpoint Profiler",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
   "description": "Groups traffic by endpoint (/users/42 and /users/7 count as /users/{id}) with call counts, error rates, P50/P95/P99 latency and size, and spots repeated N+1 bursts.",
   "compatibility": { "apiVersion": "^1.2" },

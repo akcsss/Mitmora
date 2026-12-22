@@ -1,7 +1,7 @@
 {
   "id": "com.mitmora.cors-unblock",
   "name": "CORS Unblocker",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
   "description": "Lets local front-end pages call any API during development: answers CORS preflights and adds the allow headers browsers require.",
   "compatibility": { "apiVersion": "^1.2" },

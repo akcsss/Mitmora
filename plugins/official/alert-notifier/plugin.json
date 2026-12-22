@@ -1,7 +1,7 @@
 {
   "id": "com.mitmora.alert-notifier",
   "name": "Traffic Alerts",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
   "description": "Watches traffic for server errors, failed or slow requests and keywords; marks matching requests, shows a desktop notification, and sends a digest to Feishu, DingTalk, WeCom or Slack on demand.",
   "compatibility": { "apiVersion": "^1.2" },

@@ -21,9 +21,12 @@ const STRINGS = {
 };
 
 const EXAMPLE = "1 = id\n2 = user\n2.1 = name\n2.3 = email";
-const MAX_INPUT = 1024 * 1024;
+const MAX_INPUT = 256 * 1024;
 const MAX_DEPTH = 32;
+// The host gives a codec 100 ms and disables a plugin that needs longer several times in a row.
+// This many items (fields, list entries) take half of that; reading 64 bytes takes as long as one.
 const MAX_ITEMS = 10000;
+const BYTES_PER_ITEM = 64;
 
 let fieldNames = loadNames();
 
@@ -56,103 +59,80 @@ function loadNames() {
 // ---------------------------------------------------------------------------------------------
 // Bytes
 
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const B64_INDEX = (() => {
-  const index = new Int16Array(128).fill(-1);
-  for (let i = 0; i < B64.length; i++) index[B64.charCodeAt(i)] = i;
-  index["-".charCodeAt(0)] = 62;
-  index["_".charCodeAt(0)] = 63;
-  return index;
-})();
-
-function fromBase64(text) {
-  const clean = String(text).replace(/[\s=]/g, "");
-  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
-  let bits = 0, value = 0, pos = 0;
-  for (let i = 0; i < clean.length; i++) {
-    const code = clean.charCodeAt(i);
-    const digit = code < 128 ? B64_INDEX[code] : -1;
-    if (digit < 0) throw new Error("invalid base64");
-    value = (value << 6) | digit;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      out[pos++] = (value >> bits) & 0xff;
-    }
-  }
-  return out.subarray(0, pos);
+/** How many items a message of `bytes` may have. */
+function itemsIn(bytes) {
+  return MAX_ITEMS - bytes.length / BYTES_PER_ITEM;
 }
 
-function toBase64(bytes) {
+/** Decodes Base64, also of several parts that were encoded one by one. */
+function fromBase64(text) {
+  const out = new Uint8Array(Math.ceil(text.length * 3 / 4));
+  let length = 0;
+  for (let start = 0; start < text.length;) {
+    // A part ends with its padding, the last one possibly without.
+    let end = text.indexOf("=", start) + 1 || text.length;
+    while (text[end] === "=") end += 1;
+    const part = Uint8Array.fromBase64(text.slice(start, end));
+    out.set(part, length);
+    length += part.length;
+    start = end;
+  }
+  return out.subarray(0, length);
+}
+
+/** The bytes as a string of characters up to U+00FF. */
+function toLatin1(bytes) {
   let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | ((bytes[i + 1] || 0) << 8) | (bytes[i + 2] || 0);
-    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63];
-    out += i + 1 < bytes.length ? B64[(n >> 6) & 63] : "=";
-    out += i + 2 < bytes.length ? B64[n & 63] : "=";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
   }
   return out;
-}
-
-function fromUtf8(text) {
-  const out = [];
-  for (const ch of String(text)) {
-    let code = ch.codePointAt(0);
-    if (code < 0x80) out.push(code);
-    else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 63));
-    else if (code < 0x10000) out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
-    else out.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 63), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
-  }
-  return Uint8Array.from(out);
 }
 
 /** Strict UTF-8 decoding; returns null for invalid sequences. */
 function toUtf8(bytes) {
-  let out = "";
-  for (let i = 0; i < bytes.length;) {
-    const b = bytes[i];
-    let code, extra;
-    if (b < 0x80) { code = b; extra = 0; }
-    else if (b >= 0xc2 && b < 0xe0) { code = b & 31; extra = 1; }
-    else if (b >= 0xe0 && b < 0xf0) { code = b & 15; extra = 2; }
-    else if (b >= 0xf0 && b < 0xf5) { code = b & 7; extra = 3; }
-    else return null;
-    for (let k = 1; k <= extra; k++) {
-      const c = bytes[i + k];
-      if (c === undefined || (c & 0xc0) !== 0x80) return null;
-      code = (code << 6) | (c & 63);
-    }
-    if ((extra === 2 && (code < 0x800 || (code >= 0xd800 && code < 0xe000))) || (extra === 3 && (code < 0x10000 || code > 0x10ffff))) return null;
-    out += String.fromCodePoint(code);
-    i += extra + 1;
+  const latin1 = toLatin1(bytes);
+  if (!/[^\0-\x7f]/.test(latin1)) return latin1;
+  try {
+    return decodeURIComponent(escape(latin1));
+  } catch (_) {
+    return null;
   }
-  return out;
 }
 
 function inputBytes(input) {
-  if (input.bodyBase64) return fromBase64(input.bodyBase64);
-  if (typeof input.bodyText === "string") return fromUtf8(input.bodyText);
-  return new Uint8Array(0);
+  const base64 = input.bodyBase64 || mitmora.encoding.base64Encode(String(input.bodyText || ""));
+  return fromBase64(base64);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Protobuf (schemaless)
 
+/** Reads a varint: a number as far as that is exact, a BigInt above. */
 function readVarint(bytes, state) {
-  let result = 0n;
-  let shift = 0n;
-  for (let i = 0; i < 10; i++) {
-    if (state.pos >= bytes.length) throw new Error("truncated varint");
-    const b = bytes[state.pos++];
-    result |= BigInt(b & 0x7f) << shift;
-    if (!(b & 0x80)) return result;
-    shift += 7n;
+  let result = 0;
+  for (let i = 0, scale = 1; i < 7; i++, scale *= 128) {
+    const b = nextByte(bytes, state);
+    result += (b & 0x7f) * scale;
+    if (b < 0x80) return result;
+  }
+  let big = BigInt(result);
+  for (let shift = 49n; shift < 70n; shift += 7n) {
+    const b = nextByte(bytes, state);
+    big |= BigInt(b & 0x7f) << shift;
+    if (b < 0x80) return big;
   }
   throw new Error("varint too long");
 }
 
-function numberValue(big) {
-  return big <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(big) : big.toString();
+function nextByte(bytes, state) {
+  if (state.pos >= bytes.length) throw new Error("truncated varint");
+  return bytes[state.pos++];
+}
+
+/** An integer as JSON can hold it without loss. */
+function numberValue(value) {
+  return value <= Number.MAX_SAFE_INTEGER ? Number(value) : value.toString();
 }
 
 /** Readable text: valid UTF-8 without control characters other than whitespace. */
@@ -169,9 +149,9 @@ function decodeMessage(bytes, path, depth, budget) {
   const fields = new Map();
   while (state.pos < bytes.length) {
     if (--budget.items < 0) throw new Error("too many fields");
-    const key = readVarint(bytes, state);
-    const number = Number(key >> 3n);
-    const wire = Number(key & 7n);
+    const key = Number(readVarint(bytes, state));
+    const number = Math.floor(key / 8);
+    const wire = key % 8;
     if (number < 1 || number > 536870911) throw new Error("bad field number");
     let value;
     if (wire === 0) {
@@ -204,22 +184,23 @@ function decodeMessage(bytes, path, depth, budget) {
 }
 
 /**
- * A length-delimited field is a string, a nested message or raw bytes. Nested messages almost
- * always contain control bytes (keys and lengths), so readable text is taken as a string.
+ * A length-delimited field is a string, a nested message or raw bytes. Readable text is taken
+ * as a string, since short texts often happen to be messages: "hi" is field 13 with value 105.
+ * The exception is a line feed at the start. It is also the key of a string in field 1, how
+ * most messages begin, and in text the next character hardly ever is the matching length.
  */
 function decodeLengthDelimited(chunk, path, depth, budget) {
-  if (!chunk.length) return "";
   const text = readableText(chunk);
-  if (text !== null) return text;
+  if (text !== null && !text.startsWith("\n")) return text;
   try {
     return decodeMessage(chunk, path, depth + 1, budget);
   } catch (_) {
-    return { base64: toBase64(chunk) };
+    return text ?? { base64: chunk.toBase64() };
   }
 }
 
 function decodeProtobuf(bytes) {
-  return decodeMessage(bytes, "", 0, { items: MAX_ITEMS });
+  return decodeMessage(bytes, "", 0, { items: itemsIn(bytes) });
 }
 
 /** gRPC and gRPC-Web frames: 1 flag byte, 4 length bytes, then a message or trailers. */
@@ -241,7 +222,7 @@ function decodeGrpc(bytes) {
       }
       continue;
     }
-    if (flag & 0x01) payload = fromBase64(mitmora.encoding.gzipDecompress(toBase64(payload)));
+    if (flag & 0x01) payload = fromBase64(mitmora.encoding.gzipDecompress(payload.toBase64()));
     messages.push(payload.length ? decodeProtobuf(payload) : {});
   }
   if (pos !== bytes.length) throw new Error("trailing bytes");
@@ -255,7 +236,7 @@ function decodeGrpc(bytes) {
 
 function decodeMsgpack(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const state = { pos: 0, items: MAX_ITEMS };
+  const state = { pos: 0, items: itemsIn(bytes) };
   const need = (n) => {
     if (state.pos + n > bytes.length) throw new Error("truncated msgpack");
   };
@@ -268,7 +249,7 @@ function decodeMsgpack(bytes) {
   };
   const bin = (n) => {
     need(n);
-    const out = { base64: toBase64(bytes.subarray(state.pos, state.pos + n)) };
+    const out = { base64: bytes.subarray(state.pos, state.pos + n).toBase64() };
     state.pos += n;
     return out;
   };
@@ -338,7 +319,7 @@ function decodeMsgpack(bytes) {
       const seconds = n === 4 ? d.getUint32(0) : n === 8 ? d.getUint32(4) + (d.getUint32(0) & 3) * 4294967296 : Number(d.getBigInt64(4));
       return { timestamp: new Date(seconds * 1000).toISOString() };
     }
-    return { ext: type, base64: toBase64(data) };
+    return { ext: type, base64: data.toBase64() };
   };
   const array = (n, depth) => {
     const out = [];
@@ -365,7 +346,7 @@ const BREAK = Symbol("break");
 
 function decodeCbor(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const state = { pos: 0, items: MAX_ITEMS };
+  const state = { pos: 0, items: itemsIn(bytes) };
   const need = (n) => {
     if (state.pos + n > bytes.length) throw new Error("truncated cbor");
   };
@@ -391,7 +372,7 @@ function decodeCbor(bytes) {
       if (part === BREAK) break;
       parts.push(part);
     }
-    return major === 3 ? parts.join("") : { base64: parts.map((p) => p.base64).join("") };
+    return major === 3 ? parts.join("") : { base64: fromBase64(parts.map((p) => p.base64).join("")).toBase64() };
   };
   const read = (depth) => {
     if (depth > MAX_DEPTH || --state.items < 0) throw new Error("too deep");
@@ -423,7 +404,7 @@ function decodeCbor(bytes) {
     switch (major) {
       case 0: return n;
       case 1: return typeof n === "number" ? -1 - n : "-" + (BigInt(n) + 1n).toString();
-      case 2: { need(n); const v = { base64: toBase64(bytes.subarray(state.pos, state.pos + n)) }; state.pos += n; return v; }
+      case 2: { need(n); const v = { base64: bytes.subarray(state.pos, state.pos + n).toBase64() }; state.pos += n; return v; }
       case 3: {
         need(n);
         const text = toUtf8(bytes.subarray(state.pos, state.pos + n));

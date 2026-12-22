@@ -72,7 +72,9 @@ function escapeRegex(text) {
 
 function originMatcher(pattern) {
   if (pattern === "*") return () => true;
-  const regex = new RegExp("^" + pattern.split("*").map(escapeRegex).join(".*") + "$", "i");
+  // Browsers leave out the default port, so `:*` is any port or none.
+  const [, base, anyPort] = /^(.*?)(:\*)?$/.exec(pattern);
+  const regex = new RegExp("^" + base.split("*").map(escapeRegex).join(".*") + (anyPort ? "(:\\d+)?" : "") + "$", "i");
   return (origin) => regex.test(origin);
 }
 

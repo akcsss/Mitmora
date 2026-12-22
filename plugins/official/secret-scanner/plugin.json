@@ -1,7 +1,7 @@
 {
   "id": "com.mitmora.secret-scanner",
   "name": "Secret & Security Scanner",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
   "description": "Finds leaked keys, tokens, private keys and personal data in traffic, and flags weak cookies, risky CORS and credentials sent over plain HTTP. Values are shown masked.",
   "compatibility": { "apiVersion": "^1.2" },

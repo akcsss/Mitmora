@@ -74,10 +74,17 @@ function escapeRegex(text) {
   return text.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** A traffic filter for a method and a pattern of the whole URL. */
+function requestFilter(method, urlPattern) {
+  // Filters drop a backslash inside quotes, unless there are two.
+  const quoted = (pattern) => '"^' + pattern.replace(/["\\]/g, "\\$&") + '$"';
+  return "~m " + quoted(escapeRegex(method)) + " & ~u " + quoted(urlPattern);
+}
+
 /** A traffic filter matching the requests of one endpoint. */
 function endpointFilter(method, host, template) {
-  const path = template.split("/").map((part) => (part === "{id}" ? "[^/]+" : escapeRegex(part))).join("/");
-  return "~m " + method + " & ~u ^https?://" + escapeRegex(host) + "(:\\d+)?" + path + "(\\?|$)";
+  const path = template.split("/").map((part) => (part === "{id}" ? "[^/?]+" : escapeRegex(part))).join("/");
+  return requestFilter(method, "https?://" + escapeRegex(host) + path + "/?(\\?.*)?");
 }
 
 function analyze(summaries) {
@@ -200,7 +207,7 @@ mitmora.onUiRender("profiler", (context) => {
   });
   if (endpoints.length > MAX_ROWS) children.push({ type: "text", tone: "muted", text: t.capped(MAX_ROWS) });
   const burstRows = result.bursts.slice(0, 30).map((b) => ({
-    value: "~m " + b.method + " & ~u ^" + escapeRegex(b.url) + "$",
+    value: requestFilter(b.method, escapeRegex(b.url)),
     cells: [b.method + " " + b.url, String(b.count), b.spanMs + " ms"],
   }));
   children.push({ type: "collapsible", title: t.bursts + " · " + result.bursts.length, open: result.bursts.length > 0, children: [

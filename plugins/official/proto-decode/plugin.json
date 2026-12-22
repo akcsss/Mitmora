@@ -1,7 +1,7 @@
 {
   "id": "com.mitmora.proto-decode",
   "name": "Protobuf & Binary Decoder",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
   "description": "Shows Protobuf (without a .proto), gRPC, gRPC-Web, MessagePack and CBOR bodies as readable JSON, searchable with ~b. Optional field names per field number.",
   "compatibility": { "apiVersion": "^1.2" },

@@ -423,7 +423,8 @@ function importHttpFile(input) {
       const colon = lines[i].indexOf(":");
       if (colon > 0) headers.push([lines[i].slice(0, colon).trim(), substitute(lines[i].slice(colon + 1).trim(), variables)]);
     }
-    const body = lines.slice(i + 1).filter((line) => !/^\s*(#|\/\/)/.test(line)).join("\n").replace(/\s+$/, "");
+    // Comments end where the body starts: `#` and `//` lines may be Markdown or source code.
+    const body = lines.slice(i + 1).join("\n").replace(/\s+$/, "");
     const flow = { method, url: absolute(substitute(url, variables)), requestHeaders: headers };
     if (body) flow.requestBodyText = substitute(body, variables);
     flows.push(flow);

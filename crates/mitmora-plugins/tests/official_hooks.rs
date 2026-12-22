@@ -150,15 +150,21 @@ async fn cors_unblocker_answers_preflights_and_relaxes_allowed_responses() {
         "isolation headers stay by default"
     );
 
-    // Pages outside the allowed origins pass through unchanged.
-    let mut foreign = request_flow(
-        "GET",
-        "api.mitmora.com",
-        &[("Origin", "https://evil.example")],
-    );
-    foreign.response = Some(Response::new(200, Headers::new(), "{}"));
-    hooks.response_headers(&mut foreign).await;
-    assert_eq!(header(&foreign, "access-control-allow-origin"), None);
+    // `http://localhost:*` includes the default port, which browsers leave out. Pages outside
+    // the allowed origins pass through unchanged.
+    for (origin, allowed) in [
+        ("http://localhost", true),
+        ("https://localhost", true),
+        ("https://evil.example", false),
+        ("http://localhost.evil.example", false),
+        ("http://localhost:1.evil.example", false),
+    ] {
+        let mut page = request_flow("GET", "api.mitmora.com", &[("Origin", origin)]);
+        page.response = Some(Response::new(200, Headers::new(), "{}"));
+        hooks.response_headers(&mut page).await;
+        let allow = header(&page, "access-control-allow-origin");
+        assert_eq!(allow.as_deref(), allowed.then_some(origin), "{origin}");
+    }
 
     // Saved settings restrict API hosts, drop credentials and strip isolation headers.
     let saved = host

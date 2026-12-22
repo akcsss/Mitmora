@@ -1,7 +1,7 @@
 {
   "id": "com.mitmora.code-export",
   "name": "Code & Collection Export",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
   "description": "Copies a request as code for 11 languages and libraries, and exports flows as Postman, Insomnia or .http collections.",
   "compatibility": { "apiVersion": "^1.2" },

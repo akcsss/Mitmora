@@ -1,32 +1,206 @@
 // AI Triage Prompts: MCP prompts and resources built from the captured traffic.
 //
-// Everything sent to the assistant is trimmed and has credentials masked: authorization and
-// cookie headers, token-like query parameters and long secrets in bodies.
+// Everything sent to the assistant is trimmed. Credentials are masked by the names of headers,
+// parameters, JSON, form and multipart fields, and where their form gives them away.
 
 const MAX_FLOWS = 1000;
 const MAX_BODY = 1500;
-const SECRET_HEADERS = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-csrf-token|x-xsrf-token)$/i;
-const SECRET_PARAMS = /([?&](?:access_token|refresh_token|id_token|token|api_key|apikey|key|secret|password|passwd|signature|sig|code)=)[^&#\s]+/gi;
-const SECRET_VALUES = /\b(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,})/g;
+// Redacted before it is trimmed, so that a secret cut in half is still recognized.
+const MAX_REDACTED = 8 * MAX_BODY;
 
-function maskValue(value) {
-  const text = String(value);
-  return text.length <= 8 ? "***" : text.slice(0, 4) + "***(" + text.length + " chars)";
+// --- Redaction -------------------------------------------------------------------------------
+// The same in redact-export and ai-prompts, checked by crates/mitmora-runtime/tests.
+//
+// Running out of memory ends a script for good. Parsed JSON takes many times the memory of its
+// text, and a regular expression takes some for every character of a long match. So values are
+// located in the text: a bounded pattern finds where one starts and a function where it ends.
+
+const REDACTED = "[REDACTED]";
+// Field, header and parameter names that hold secrets (`access_token`, `clientSecret`, `pwd`, ...).
+const SECRET_NAME = /pass(word|wd)?|pwd|secret|token|(api|access|private)[-_]?key|session|sid|sig(nature)?|auth|otp|cookie|credential/i;
+// Parameters that carry credentials even though their names look harmless (OAuth authorization
+// codes, Google API keys).
+const SECRET_PARAM = /^(code|state|nonce|key)$/i;
+// Tokens recognizable by their form: JWTs and keys of well-known services.
+const SECRET_VALUE = /(?<![\w-])(?:eyJ[\w-]{8,16384}\.[\w-]{3,16384}\.[\w-]{0,16384}|sk-[\w-]{16,256}|gh[pousr]_[A-Za-z0-9]{30,256}|glpat-[\w-]{20,256}|A[KS]IA[0-9A-Z]{16}|AIza[\w-]{35}|xox[abposr]-[A-Za-z0-9-]{10,256})/g;
+// `user:password@` of a URL. JSON can have a backslash in front of every slash.
+const URL_USER = /(:\\?\/\\?\/)[^\/?#\s"'<>\\]{1,1024}@/g;
+
+// Fields by the way they are written, up to the value.
+const URL_PARAMS = {
+  // JSON can have `\u0026` for `&`.
+  pattern: /(?:[?&#]|\\u0026)(?<name>[^=?&#\s"'<>\\]{1,200})=/g,
+  isSecret: isSecretParam,
+  endOf: (text, start) => find(text, /[&#\s"'<>]|\\["u]/g, start),
+};
+const FORM_PARAMS = {
+  pattern: /(?:^|&)(?<name>[^=&]{1,200})=/g,
+  isSecret: isSecretParam,
+  endOf: (text, start) => find(text, /&/g, start),
+};
+const JSON_FIELDS = {
+  // JSON in a string of other JSON has backslashes in front of its quotes.
+  pattern: /(?<slashes>\\{0,15})"(?<name>(?:[^"\\]|\\[^"]){1,100})\k<slashes>"\s{0,20}:\s{0,100}/g,
+  isSecret: (name) => SECRET_NAME.test(name),
+  endOf: endOfJsonValue,
+  quote: ({ slashes }) => slashes + "\"",
+};
+// A body like `name=value&...`, whatever its type.
+const FORM = /^[^\s=&{}\[\]<>":]{1,200}=[^\s{}<>"]{0,1000}(?:&|$)/;
+
+/** Counts what is replaced. */
+function counter() {
+  return {
+    count: 0,
+    hit(value) {
+      this.count += 1;
+      return value;
+    },
+  };
 }
 
+function isSecretParam(name) {
+  let decoded = name;
+  try {
+    decoded = decodeURIComponent(name);
+  } catch (_) {
+    // Not encoded properly: the name as it is has to do.
+  }
+  return SECRET_NAME.test(decoded) || SECRET_PARAM.test(decoded);
+}
+
+/** The position of the next match of `pattern` (a global one) or the end of the text. */
+function find(text, pattern, from) {
+  pattern.lastIndex = from;
+  const match = pattern.exec(text);
+  return match ? match.index : text.length;
+}
+
+/**
+ * Where the JSON value at `start` ends: an object or array with everything in it, or the end of
+ * the text if it was cut off. There is nothing to hide in `null`.
+ */
+function endOfJsonValue(text, start, { slashes }) {
+  if (text.startsWith("null", start)) return start;
+  const level = slashes.length;
+  let depth = 0;
+  let inString = false;
+  for (let at = start; at < text.length; at += 1) {
+    at = inString ? text.indexOf("\"", at) : find(text, /["{}\[\],\s]/g, at);
+    if (at < 0) break;
+    const mark = text[at];
+    if (mark === "\"") {
+      let before = 0;
+      while (text[at - 1 - before] === "\\") before += 1;
+      // Fewer backslashes: the string that holds this JSON ends here. More: a quote in a string.
+      if (before < level) return at;
+      if ((before - level) % (2 * level + 2) !== 0) continue;
+      inString = !inString;
+      if (!inString && depth === 0) return at + 1;
+    } else if (mark === "{" || mark === "[") {
+      depth += 1;
+    } else if (mark === "}" || mark === "]") {
+      depth -= 1;
+      if (depth <= 0) return depth < 0 ? at : at + 1;
+    } else if (depth === 0) {
+      return at;
+    }
+  }
+  return text.length;
+}
+
+/** Replaces the values of `fields` with secret names. */
+function redactFields(text, { pattern, isSecret, endOf, quote }, hits) {
+  let out = "";
+  let done = 0;
+  pattern.lastIndex = 0;
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    if (!isSecret(match.groups.name)) continue;
+    const start = pattern.lastIndex;
+    const end = endOf(text, start, match.groups);
+    pattern.lastIndex = end;
+    if (end === start || text.startsWith(REDACTED, start)) continue;
+    const mark = quote ? quote(match.groups) : "";
+    out += text.slice(done, start) + mark + hits.hit(REDACTED) + mark;
+    done = end;
+  }
+  return done ? out + text.slice(done) : text;
+}
+
+/** What gives itself away wherever it is. */
+function redactKnown(text, hits) {
+  return text
+    .replace(SECRET_VALUE, () => hits.hit(REDACTED))
+    .replace(URL_USER, (_, scheme) => scheme + hits.hit(REDACTED) + "@");
+}
+
+/** Any text: fields of JSON, also of several documents or one that was cut off, and URLs. */
+function redactText(text, hits) {
+  return redactFields(redactKnown(redactFields(text, JSON_FIELDS, hits), hits), URL_PARAMS, hits);
+}
+
+/** Every part by its field name, or else by its own content. */
+function redactMultipart(body, hits) {
+  const boundary = /^--[^\r\n]{1,100}/m.exec(body)?.[0];
+  if (!boundary) return redactText(body, hits);
+  return body.split(boundary).map((part) => {
+    const headEnd = /\r?\n\r?\n/.exec(part);
+    if (!headEnd) return part;
+    const start = headEnd.index + headEnd[0].length;
+    const head = part.slice(0, start);
+    const name = /;\s*name="?([^";\r\n]{0,200})/i.exec(head)?.[1] ?? "";
+    const type = /^content-type:\s*([^\r\n]{0,200})/im.exec(head)?.[1];
+    const end = part.endsWith("\r\n") ? part.length - 2 : part.length;
+    const content = part.slice(start, Math.max(start, end));
+    const secret = content && SECRET_NAME.test(name);
+    return head + (secret ? hits.hit(REDACTED) : redactBody(content, type, hits))
+      + part.slice(start + content.length);
+  }).join(boundary);
+}
+
+/** A message body, by field names as far as its format has them. */
+function redactBody(body, contentType, hits) {
+  const type = String(contentType || "").toLowerCase();
+  if (type.includes("x-www-form-urlencoded") || FORM.test(body)) {
+    return redactFields(redactKnown(body, hits), FORM_PARAMS, hits);
+  }
+  return type.includes("multipart/") ? redactMultipart(body, hits) : redactText(body, hits);
+}
+
+/** `Cookie` and `Set-Cookie` keep their names and attributes; every value goes. */
+function redactCookies(value, attributes, hits) {
+  return value.split(";").map((part, index) => {
+    const eq = part.indexOf("=");
+    const attribute = attributes && index > 0
+      && /^\s*(path|domain|expires|max-age|samesite)\s*$/i.test(part.slice(0, eq));
+    return eq < 0 || attribute ? part : part.slice(0, eq + 1) + hits.hit(REDACTED);
+  }).join(";");
+}
+
+function redactHeader(name, value, hits) {
+  if (/^cookie$/i.test(name)) return redactCookies(value, false, hits);
+  if (/^set-cookie$/i.test(name)) return redactCookies(value, true, hits);
+  return SECRET_NAME.test(name) ? hits.hit(REDACTED) : redactText(value, hits);
+}
+
+// --- End of redaction ------------------------------------------------------------------------
+
 function clean(text) {
-  return String(text).replace(SECRET_PARAMS, (_, prefix) => prefix + "***").replace(SECRET_VALUES, (m) => maskValue(m));
+  return redactText(String(text), counter());
 }
 
 function headersText(headers) {
-  return (headers || []).map(([name, value]) => name + ": " + (SECRET_HEADERS.test(name) ? maskValue(value) : clean(value))).join("\n");
+  return (headers || []).map(([name, value]) => name + ": " + redactHeader(name, value, counter())).join("\n");
 }
 
 function bodyText(message) {
   if (!message) return "";
   if (typeof message.bodyText === "string" && message.bodyText) {
-    const text = clean(message.bodyText);
-    return text.length > MAX_BODY ? text.slice(0, MAX_BODY) + "\n… (" + message.bodyText.length + " chars in total)" : text;
+    const type = (message.headers || []).find(([name]) => /^content-type$/i.test(name));
+    const text = redactBody(message.bodyText.slice(0, MAX_REDACTED), type && type[1], counter());
+    return text.length > MAX_BODY || message.bodyText.length > MAX_REDACTED
+      ? text.slice(0, MAX_BODY) + "\n… (" + message.bodyText.length + " chars in total)"
+      : text;
   }
   return message.bodySize ? "(" + message.bodySize + " bytes, binary)" : "";
 }
@@ -67,7 +241,7 @@ function exchange(id, title) {
     if (responseBody) lines.push("", responseBody);
     lines.push("```");
   } else {
-    lines.push("No response" + (flow.error ? ": " + flow.error : "") + ".");
+    lines.push("No response" + (flow.error ? ": " + clean(flow.error) : "") + ".");
   }
   if (Number.isFinite(flow.durationMs)) lines.push("", "Duration: " + Math.round(flow.durationMs) + " ms");
   return lines.join("\n");
@@ -108,7 +282,7 @@ mitmora.onMcpPrompt("triageErrors", () => {
   if (!failures.length) return prompt("No failing requests", "Mitmora shows no failing requests (4xx, 5xx or connection errors) in the captured traffic. Tell me so, and suggest what to capture next.");
   const sections = failures.map((f, i) => exchange(f.id, (i + 1) + ". " + (f.statusCode || "error") + " " + f.method + " " + clean(f.url) + " (flow " + f.id + ")"));
   return prompt("Triage " + failures.length + " failing requests", [
-    "You are debugging an application with the Mitmora HTTP proxy. Below are the most recent failing requests, newest first. Credentials are masked.",
+    "You are debugging an application with the Mitmora HTTP proxy. Below are the most recent failing requests, newest first. Values of credential fields are masked as [REDACTED].",
     "",
     "1. Group the failures by likely cause.",
     "2. For each group, explain the root cause using concrete evidence from the headers and bodies (status, error messages, missing or wrong parameters, auth problems, upstream failures).",
@@ -133,7 +307,7 @@ mitmora.onMcpPrompt("compareFailure", () => {
     ].join("\n"));
   }
   return prompt("Compare failure with success on " + key, [
-    "Two calls to the same endpoint (" + key + ") captured by Mitmora: one failed, one succeeded. Credentials are masked.",
+    "Two calls to the same endpoint (" + key + ") captured by Mitmora: one failed, one succeeded. Values of credential fields are masked as [REDACTED].",
     "",
     "List every meaningful difference (URL and query, headers, body, timing, response) and explain which difference most likely causes the failure. Ignore differences that cannot matter, such as request IDs or timestamps, unless they do.",
     "",
@@ -163,7 +337,7 @@ mitmora.onMcpPrompt("securityReview", () => {
     if (samples.length >= 12) break;
   }
   return prompt("Security review of " + host, [
-    "Review the API of " + host + " as captured by Mitmora, one sample per endpoint. Credentials are masked, but note where they are sent.",
+    "Review the API of " + host + " as captured by Mitmora, one sample per endpoint. Values of credential fields are masked as [REDACTED], but note where they are sent.",
     "",
     "Check against the OWASP API Security Top 10: broken object or function level authorization (guessable IDs), weak authentication or session handling, missing Secure/HttpOnly/SameSite on cookies, permissive CORS, sensitive data in URLs or responses (excessive data exposure), missing rate limiting hints, verbose errors, and missing security headers.",
     "Report each finding with severity, the evidence and a concrete fix. Do not report issues you cannot support with the samples.",
@@ -234,7 +408,7 @@ mitmora.onMcpResource("summary", () => ({ text: summaryMarkdown(recent()), mimeT
 mitmora.onMcpResource("errors", () => {
   const failures = recent().filter(failed).slice(-50).reverse().map((f) => ({
     flowId: f.id, method: f.method, url: clean(f.url), status: f.statusCode ?? null,
-    error: f.error ?? null, durationMs: f.durationMs ?? null, timestamp: f.timestamp,
+    error: f.error ? clean(f.error) : null, durationMs: f.durationMs ?? null, timestamp: f.timestamp,
   }));
   return { text: JSON.stringify({ count: failures.length, failures }, null, 2), mimeType: "application/json" };
 });

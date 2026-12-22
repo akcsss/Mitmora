@@ -1,20 +1,186 @@
 // Redacted HAR Export masks common sensitive fields and omits binary bodies.
 
+// --- Redaction -------------------------------------------------------------------------------
+// The same in redact-export and ai-prompts, checked by crates/mitmora-runtime/tests.
+//
+// Running out of memory ends a script for good. Parsed JSON takes many times the memory of its
+// text, and a regular expression takes some for every character of a long match. So values are
+// located in the text: a bounded pattern finds where one starts and a function where it ends.
+
 const REDACTED = "[REDACTED]";
-const SECRET_HEADERS = new Set([
-  "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key",
-  "x-auth-token", "x-access-token", "x-refresh-token", "x-csrf-token", "x-xsrf-token",
-  "x-amz-security-token", "x-goog-api-key",
-]);
-// Field and parameter names that hold secrets (`access_token`, `clientSecret`, `pwd`, ...).
-const SECRET_NAME = /(pass(word|wd)?|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|session|sid|signature|sig|auth|otp|cookie|credential)/i;
-const JWT = /eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*/g;
-// URL parameters that carry one-time credentials even though their names look harmless
-// (OAuth authorization codes and implicit-flow fragments).
-const SECRET_URL_PARAM = /^(code|id_token|refresh_token|state|nonce)$/i;
-// Headers whose value is a URL, redacted parameter by parameter.
-const URL_HEADERS = new Set(["location", "content-location", "referer", "origin", "refresh"]);
+// Field, header and parameter names that hold secrets (`access_token`, `clientSecret`, `pwd`, ...).
+const SECRET_NAME = /pass(word|wd)?|pwd|secret|token|(api|access|private)[-_]?key|session|sid|sig(nature)?|auth|otp|cookie|credential/i;
+// Parameters that carry credentials even though their names look harmless (OAuth authorization
+// codes, Google API keys).
+const SECRET_PARAM = /^(code|state|nonce|key)$/i;
+// Tokens recognizable by their form: JWTs and keys of well-known services.
+const SECRET_VALUE = /(?<![\w-])(?:eyJ[\w-]{8,16384}\.[\w-]{3,16384}\.[\w-]{0,16384}|sk-[\w-]{16,256}|gh[pousr]_[A-Za-z0-9]{30,256}|glpat-[\w-]{20,256}|A[KS]IA[0-9A-Z]{16}|AIza[\w-]{35}|xox[abposr]-[A-Za-z0-9-]{10,256})/g;
+// `user:password@` of a URL. JSON can have a backslash in front of every slash.
+const URL_USER = /(:\\?\/\\?\/)[^\/?#\s"'<>\\]{1,1024}@/g;
+
+// Fields by the way they are written, up to the value.
+const URL_PARAMS = {
+  // JSON can have `\u0026` for `&`.
+  pattern: /(?:[?&#]|\\u0026)(?<name>[^=?&#\s"'<>\\]{1,200})=/g,
+  isSecret: isSecretParam,
+  endOf: (text, start) => find(text, /[&#\s"'<>]|\\["u]/g, start),
+};
+const FORM_PARAMS = {
+  pattern: /(?:^|&)(?<name>[^=&]{1,200})=/g,
+  isSecret: isSecretParam,
+  endOf: (text, start) => find(text, /&/g, start),
+};
+const JSON_FIELDS = {
+  // JSON in a string of other JSON has backslashes in front of its quotes.
+  pattern: /(?<slashes>\\{0,15})"(?<name>(?:[^"\\]|\\[^"]){1,100})\k<slashes>"\s{0,20}:\s{0,100}/g,
+  isSecret: (name) => SECRET_NAME.test(name),
+  endOf: endOfJsonValue,
+  quote: ({ slashes }) => slashes + "\"",
+};
+// A body like `name=value&...`, whatever its type.
+const FORM = /^[^\s=&{}\[\]<>":]{1,200}=[^\s{}<>"]{0,1000}(?:&|$)/;
+
+/** Counts what is replaced. */
+function counter() {
+  return {
+    count: 0,
+    hit(value) {
+      this.count += 1;
+      return value;
+    },
+  };
+}
+
+function isSecretParam(name) {
+  let decoded = name;
+  try {
+    decoded = decodeURIComponent(name);
+  } catch (_) {
+    // Not encoded properly: the name as it is has to do.
+  }
+  return SECRET_NAME.test(decoded) || SECRET_PARAM.test(decoded);
+}
+
+/** The position of the next match of `pattern` (a global one) or the end of the text. */
+function find(text, pattern, from) {
+  pattern.lastIndex = from;
+  const match = pattern.exec(text);
+  return match ? match.index : text.length;
+}
+
+/**
+ * Where the JSON value at `start` ends: an object or array with everything in it, or the end of
+ * the text if it was cut off. There is nothing to hide in `null`.
+ */
+function endOfJsonValue(text, start, { slashes }) {
+  if (text.startsWith("null", start)) return start;
+  const level = slashes.length;
+  let depth = 0;
+  let inString = false;
+  for (let at = start; at < text.length; at += 1) {
+    at = inString ? text.indexOf("\"", at) : find(text, /["{}\[\],\s]/g, at);
+    if (at < 0) break;
+    const mark = text[at];
+    if (mark === "\"") {
+      let before = 0;
+      while (text[at - 1 - before] === "\\") before += 1;
+      // Fewer backslashes: the string that holds this JSON ends here. More: a quote in a string.
+      if (before < level) return at;
+      if ((before - level) % (2 * level + 2) !== 0) continue;
+      inString = !inString;
+      if (!inString && depth === 0) return at + 1;
+    } else if (mark === "{" || mark === "[") {
+      depth += 1;
+    } else if (mark === "}" || mark === "]") {
+      depth -= 1;
+      if (depth <= 0) return depth < 0 ? at : at + 1;
+    } else if (depth === 0) {
+      return at;
+    }
+  }
+  return text.length;
+}
+
+/** Replaces the values of `fields` with secret names. */
+function redactFields(text, { pattern, isSecret, endOf, quote }, hits) {
+  let out = "";
+  let done = 0;
+  pattern.lastIndex = 0;
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    if (!isSecret(match.groups.name)) continue;
+    const start = pattern.lastIndex;
+    const end = endOf(text, start, match.groups);
+    pattern.lastIndex = end;
+    if (end === start || text.startsWith(REDACTED, start)) continue;
+    const mark = quote ? quote(match.groups) : "";
+    out += text.slice(done, start) + mark + hits.hit(REDACTED) + mark;
+    done = end;
+  }
+  return done ? out + text.slice(done) : text;
+}
+
+/** What gives itself away wherever it is. */
+function redactKnown(text, hits) {
+  return text
+    .replace(SECRET_VALUE, () => hits.hit(REDACTED))
+    .replace(URL_USER, (_, scheme) => scheme + hits.hit(REDACTED) + "@");
+}
+
+/** Any text: fields of JSON, also of several documents or one that was cut off, and URLs. */
+function redactText(text, hits) {
+  return redactFields(redactKnown(redactFields(text, JSON_FIELDS, hits), hits), URL_PARAMS, hits);
+}
+
+/** Every part by its field name, or else by its own content. */
+function redactMultipart(body, hits) {
+  const boundary = /^--[^\r\n]{1,100}/m.exec(body)?.[0];
+  if (!boundary) return redactText(body, hits);
+  return body.split(boundary).map((part) => {
+    const headEnd = /\r?\n\r?\n/.exec(part);
+    if (!headEnd) return part;
+    const start = headEnd.index + headEnd[0].length;
+    const head = part.slice(0, start);
+    const name = /;\s*name="?([^";\r\n]{0,200})/i.exec(head)?.[1] ?? "";
+    const type = /^content-type:\s*([^\r\n]{0,200})/im.exec(head)?.[1];
+    const end = part.endsWith("\r\n") ? part.length - 2 : part.length;
+    const content = part.slice(start, Math.max(start, end));
+    const secret = content && SECRET_NAME.test(name);
+    return head + (secret ? hits.hit(REDACTED) : redactBody(content, type, hits))
+      + part.slice(start + content.length);
+  }).join(boundary);
+}
+
+/** A message body, by field names as far as its format has them. */
+function redactBody(body, contentType, hits) {
+  const type = String(contentType || "").toLowerCase();
+  if (type.includes("x-www-form-urlencoded") || FORM.test(body)) {
+    return redactFields(redactKnown(body, hits), FORM_PARAMS, hits);
+  }
+  return type.includes("multipart/") ? redactMultipart(body, hits) : redactText(body, hits);
+}
+
+/** `Cookie` and `Set-Cookie` keep their names and attributes; every value goes. */
+function redactCookies(value, attributes, hits) {
+  return value.split(";").map((part, index) => {
+    const eq = part.indexOf("=");
+    const attribute = attributes && index > 0
+      && /^\s*(path|domain|expires|max-age|samesite)\s*$/i.test(part.slice(0, eq));
+    return eq < 0 || attribute ? part : part.slice(0, eq + 1) + hits.hit(REDACTED);
+  }).join(";");
+}
+
+function redactHeader(name, value, hits) {
+  if (/^cookie$/i.test(name)) return redactCookies(value, false, hits);
+  if (/^set-cookie$/i.test(name)) return redactCookies(value, true, hits);
+  return SECRET_NAME.test(name) ? hits.hit(REDACTED) : redactText(value, hits);
+}
+
+// --- End of redaction ------------------------------------------------------------------------
+
 const BINARY_REMOVED = "[REDACTED: binary content removed]";
+const LARGE_REMOVED = "[REDACTED: body too large to check]";
+// Checking takes several times the memory of the text, of which a plugin has 16 MiB.
+const MAX_CHECKED = 2000000;
 
 const TEXT = {
   en: { none: "No HTTP flows to export", done: (n) => "Redacted " + n + " value" + (n === 1 ? "" : "s") },
@@ -25,80 +191,14 @@ function text(locale) {
   return String(locale || "").toLowerCase().startsWith("zh") ? TEXT.zh : TEXT.en;
 }
 
-/** Counts replacements while redacting. */
-function counter() {
-  let count = 0;
-  return {
-    hit(value) {
-      count += 1;
-      return value;
-    },
-    get count() {
-      return count;
-    },
-  };
-}
-
-function redactJwts(value, hits) {
-  return value.replace(JWT, () => hits.hit(REDACTED));
-}
-
-/** Redacts secret-named fields of parsed JSON, and JWTs in any string. */
-function redactJson(value, hits) {
-  if (Array.isArray(value)) return value.map((item) => redactJson(item, hits));
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const key of Object.keys(value)) {
-      const field = value[key];
-      // A secret-named field is replaced whole, also when it holds an object or array
-      // (`session: {...}`, `tokens: [...]`).
-      out[key] = SECRET_NAME.test(key) && field !== null
-        ? hits.hit(REDACTED)
-        : redactJson(field, hits);
-    }
-    return out;
-  }
-  return typeof value === "string" ? redactJwts(value, hits) : value;
-}
-
-function redactRequestCookieHeader(value, hits) {
-  return value
-    .split(";")
-    .map((part) => {
-      const eq = part.indexOf("=");
-      if (eq < 0) return part;
-      return part.slice(0, eq + 1) + hits.hit(REDACTED);
-    })
-    .join(";");
-}
-
-function redactSetCookieHeader(value, hits) {
-  return value
-    .split(";")
-    .map((part, index) => {
-      const eq = part.indexOf("=");
-      if (eq < 0) return part;
-      const name = part.slice(0, eq).trim();
-      // Only attributes after the leading `name=value` cookie pair are non-secret.
-      if (index > 0 && /^(path|domain|expires|max-age|samesite)$/i.test(name)) return part;
-      return part.slice(0, eq + 1) + hits.hit(REDACTED);
-    })
-    .join(";");
-}
-
 function redactHeaders(headers, hits) {
   for (const header of headers || []) {
-    const name = String(header.name).toLowerCase();
-    if (name === "cookie") header.value = redactRequestCookieHeader(String(header.value), hits);
-    else if (name === "set-cookie") header.value = redactSetCookieHeader(String(header.value), hits);
-    else if (SECRET_HEADERS.has(name) || SECRET_NAME.test(name)) header.value = hits.hit(REDACTED);
-    else if (URL_HEADERS.has(name)) header.value = redactUrl(String(header.value), hits);
-    else header.value = redactJwts(String(header.value), hits);
+    header.value = redactHeader(String(header.name), String(header.value), hits);
   }
 }
 
 /** Cookies are credentials whatever their name: every value goes, like in the Cookie header. */
-function redactCookies(cookies, hits) {
+function redactCookieList(cookies, hits) {
   for (const cookie of cookies || []) {
     if (cookie.value !== undefined && cookie.value !== "") cookie.value = hits.hit(REDACTED);
   }
@@ -106,86 +206,37 @@ function redactCookies(cookies, hits) {
 
 function redactPairs(pairs, hits) {
   for (const pair of pairs || []) {
-    if (SECRET_NAME.test(pair.name) || SECRET_URL_PARAM.test(pair.name)) pair.value = hits.hit(REDACTED);
-    else if (typeof pair.value === "string") pair.value = redactJwts(pair.value, hits);
+    if (typeof pair.value !== "string") continue;
+    pair.value = isSecretParam(String(pair.name)) ? hits.hit(REDACTED) : redactText(pair.value, hits);
   }
 }
 
-function redactUrl(url, hits) {
-  const raw = String(url);
-  const hashAt = raw.indexOf("#");
-  const beforeHash = hashAt < 0 ? raw : raw.slice(0, hashAt);
-  // Implicit OAuth flows put tokens in the fragment as `#access_token=...&...`.
-  const fragment = hashAt < 0 ? undefined : redactParams(raw.slice(hashAt + 1), hits);
-  const queryAt = beforeHash.indexOf("?");
-  const base = queryAt < 0 ? beforeHash : beforeHash.slice(0, queryAt);
-  const query = queryAt < 0 ? undefined : redactParams(beforeHash.slice(queryAt + 1), hits);
-  return (query === undefined ? redactJwts(base, hits) : base + "?" + query)
-    + (fragment === undefined ? "" : "#" + fragment);
-}
-
-function redactParams(query, hits) {
-  const params = query.split("&").map((part) => {
-    const eq = part.indexOf("=");
-    if (eq < 0) return part;
-    let name = part.slice(0, eq);
-    try {
-      name = decodeURIComponent(name);
-    } catch (_) {
-      // Keep the raw name.
-    }
-    return SECRET_NAME.test(name) || SECRET_URL_PARAM.test(name)
-      ? part.slice(0, eq + 1) + hits.hit(REDACTED)
-      : redactJwts(part, hits);
-  });
-  return params.join("&");
-}
-
-/** A body text: JSON is redacted field by field, form bodies by parameter, others for JWTs. */
-function redactBody(body, mimeType, hits) {
-  if (typeof body !== "string" || body === "") return body;
-  try {
-    return JSON.stringify(redactJson(JSON.parse(body), hits));
-  } catch (_) {
-    // Not JSON.
+/** The body in `message` (`postData` or `content`). What cannot be checked is not shared. */
+function redactMessage(message, hits) {
+  if (!message || typeof message.text !== "string" || message.text === "") return;
+  const binary = message.encoding === "base64";
+  if (binary || message.text.length > MAX_CHECKED) {
+    message.text = "";
+    delete message.encoding;
+    message.comment = hits.hit(binary ? BINARY_REMOVED : LARGE_REMOVED);
+  } else {
+    message.text = redactBody(message.text, message.mimeType, hits);
   }
-  if (/x-www-form-urlencoded/i.test(mimeType || "")) return redactParams(body, hits);
-  return redactJwts(body, hits);
 }
 
 function redactEntry(entry, hits) {
   const request = entry.request || {};
-  request.url = redactUrl(request.url || "", hits);
+  request.url = redactText(String(request.url || ""), hits);
   redactHeaders(request.headers, hits);
   redactPairs(request.queryString, hits);
-  redactCookies(request.cookies, hits);
-  if (request.postData) {
-    redactPairs(request.postData.params, hits);
-    if (request.postData.encoding === "base64") {
-      if (request.postData.text) {
-        request.postData.text = "";
-        delete request.postData.encoding;
-        request.postData.comment = hits.hit(BINARY_REMOVED);
-      }
-    } else {
-      request.postData.text = redactBody(request.postData.text, request.postData.mimeType, hits);
-    }
-  }
+  redactCookieList(request.cookies, hits);
+  redactPairs(request.postData && request.postData.params, hits);
+  redactMessage(request.postData, hits);
   const response = entry.response || {};
   redactHeaders(response.headers, hits);
-  redactCookies(response.cookies, hits);
-  const content = response.content;
-  if (content && content.encoding === "base64") {
-    // Binary content cannot be reviewed for secrets, so it is not shared.
-    if (content.text) {
-      content.text = "";
-      delete content.encoding;
-      content.comment = hits.hit(BINARY_REMOVED);
-    }
-  } else if (content) {
-    content.text = redactBody(content.text, content.mimeType, hits);
-  }
-  if (response.redirectURL) response.redirectURL = redactUrl(response.redirectURL, hits);
+  redactCookieList(response.cookies, hits);
+  redactMessage(response.content, hits);
+  if (response.redirectURL) response.redirectURL = redactText(String(response.redirectURL), hits);
   // WebSocket payloads and free-form flow comments cannot be safely parsed for secrets.
   if (Array.isArray(entry._webSocketMessages) && entry._webSocketMessages.length > 0) {
     for (const msg of entry._webSocketMessages) {

@@ -1,7 +1,7 @@
 {
   "id": "com.mitmora.ai-prompts",
   "name": "AI Triage Prompts",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
   "description": "Ready-made MCP prompts and resources for AI assistants: triage recent errors, compare a failing request with a working one, review security and slow endpoints, summarize a session. Credentials are masked.",
   "compatibility": { "apiVersion": "^1.2" },

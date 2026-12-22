@@ -104,9 +104,9 @@ const csharp = (text) => quoted(text, hex4);
 const kotlin = (text) => quoted(text, hex4, { $: "\\$" });
 const rust = (text) => quoted(text, braced);
 const swift = (text) => quoted(text, braced);
-/** PHP and PowerShell single-quoted literals. */
+/** PHP and PowerShell single-quoted literals. To PowerShell curly quotes end them as well. */
 const php = (text) => "'" + String(text).replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
-const ps = (text) => "'" + String(text).replace(/'/g, "''") + "'";
+const ps = (text) => "'" + String(text).replace(/['\u2018-\u201b]/g, "$&$&") + "'";
 /** A POSIX shell single-quoted word. */
 const sh = (text) => "'" + String(text).replace(/'/g, "'\"'\"'") + "'";
 
@@ -448,10 +448,10 @@ function httpie(flow) {
   if (r.body && r.body.omitted) lines.push("# " + omittedNote(r.body));
   if (r.body && r.body.text !== undefined) prefix = "http --raw " + sh(r.body.text);
   if (r.body && r.body.base64) prefix = "printf %s " + sh(r.body.base64) + " | base64 -d | http";
-  const words = [prefix + " " + r.method + " " + sh(r.url)];
+  const words = [prefix + " " + sh(r.method) + " " + sh(r.url)];
   for (const [name, value] of r.headers) {
-    // `Name;` sends a header with an empty value.
-    words.push(sh(value === "" ? name + ";" : name + ":" + value));
+    // `Name;` sends a header with an empty value, and `Name:@path` the contents of a file.
+    words.push(sh(value === "" ? name + ";" : name + ":" + value.replace(/^@/, "\\@")));
   }
   lines.push(words.join(" \\\n  "));
   return lines.join("\n");

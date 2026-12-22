@@ -7,16 +7,61 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use mitmora_model::{Body, ClientConn, Flow, Headers, HttpFlow, Request, Response, ServerConn};
-use mitmora_runtime::{PluginId, PluginService, PluginStatus, Runtime, RuntimeConfig};
+use mitmora_runtime::{
+    FlowService, PluginId, PluginService, PluginStatus, Runtime, RuntimeConfig, ScriptLimits,
+};
 use serde_json::{Value, json};
 
 fn official(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../plugins/official/{name}"))
+}
+
+/// A runtime with the official plugin `name`.
+struct Fixture {
+    runtime: Runtime,
+    plugin: PluginId,
+    _data: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let data = tempfile::tempdir().unwrap();
+        let runtime = Runtime::build(RuntimeConfig {
+            dev_plugin_dirs: vec![official(name)],
+            plugin_data_dir: Some(data.path().to_owned()),
+            // The script engine is many times slower in a debug build.
+            script_limits: ScriptLimits {
+                call_timeout: Duration::from_secs(5),
+                ..ScriptLimits::default()
+            },
+            ..RuntimeConfig::default()
+        });
+        Self {
+            runtime: runtime.unwrap(),
+            plugin: format!("com.mitmora.{name}").parse().unwrap(),
+            _data: data,
+        }
+    }
+
+    /// Stores the flow and returns its id.
+    fn add(&self, flow: Flow) -> String {
+        let id = flow.id().to_string();
+        self.runtime.store().upsert(flow);
+        id
+    }
+
+    async fn call(&self, category: &str, id: &str, input: Value) -> Value {
+        self.runtime
+            .call_plugin_extension(&self.plugin, category, id, &input)
+            .await
+            .unwrap()
+    }
 }
 
 /// An HTTP flow: method, URL path with query, request headers and body, response headers
@@ -588,7 +633,7 @@ async fn code_export_copies_requests_as_code_and_exports_collections() {
     );
     let httpie = generated("httpie").await;
     assert!(
-        httpie.starts_with("http --raw '{\"name\":\"line1\\nline2\"}' POST"),
+        httpie.starts_with("http --raw '{\"name\":\"line1\\nline2\"}' 'POST' "),
         "{httpie}"
     );
     for generator in [
@@ -1787,7 +1832,7 @@ async fn ai_prompts_build_masked_triage_prompts_and_resources() {
         text.contains("qty must be positive") && text.contains(&bad_id),
         "{text}"
     );
-    assert!(text.contains("access_token=***"), "{text}");
+    assert!(text.contains("access_token=[REDACTED]"), "{text}");
     assert!(
         !text.contains("c2lnbmF0dXJlLXZhbHVl") && !text.contains("abc123"),
         "{text}"
@@ -1831,4 +1876,504 @@ async fn ai_prompts_build_masked_triage_prompts_and_resources() {
             "{prompt}: {built}"
         );
     }
+}
+
+/// Bodies whose secrets have to go, whatever their format, with the secrets in them.
+const LOGINS: [(&str, &str, &[&str]); 12] = [
+    (
+        "multipart/form-data; boundary=x",
+        "--x\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nmp-secret\r\n\
+         --x\r\nContent-Disposition: form-data; name=\"meta\"\r\nContent-Type: application/json\r\n\r\n\
+         {\"token\":\"part-secret\"}\r\n\
+         --x\r\nContent-Disposition: form-data; name=\"kept\"\r\n\r\nplain\r\n--x--",
+        &["mp-secret", "part-secret"],
+    ),
+    (
+        "application/x-ndjson",
+        "{\"password\":\"nd-secret\",\"kept\":1}\n{\"session\":{\"id\":\"obj-secret\"}}\n",
+        &["nd-secret", "obj-secret"],
+    ),
+    (
+        "text/event-stream",
+        "event: login\ndata: {\"access_token\":\"sse-secret\",\"kept\":true}\n\n",
+        &["sse-secret"],
+    ),
+    (
+        "application/json",
+        "{\"kept\":1,\"client_secret\":\"cut-secret\",\"otp\":987654,\"list\":[{\"a\"",
+        &["cut-secret", "987654"],
+    ),
+    (
+        "application/json",
+        r#"{"kept":"{\"password\":\"inner-secret\"}","next":"https://u:url-secret@a.test/?token=t-secret&page=2"}"#,
+        &["inner-secret", "url-secret", "t-secret"],
+    ),
+    // As written by encoders that escape slashes or ampersands.
+    (
+        "application/json",
+        r#"{"kept":"https:\/\/bob:slash-secret@a.test\/","next":"\/?a=1\u0026token=amp-secret\u0026b=2"}"#,
+        &["slash-secret", "amp-secret"],
+    ),
+    (
+        "application/json",
+        r#"{"log":"{\"password\":\"cut-log-secret","kept":1}"#,
+        &["cut-log-secret"],
+    ),
+    (
+        "application/json",
+        "{\n  \"kept\": \"a \\\"quoted\\\" word\",\n  \"tokens\": [\n    \"list-secret\",\n    {\"a\": \"]\"}\n  ]\n}",
+        &["list-secret"],
+    ),
+    (
+        "application/json",
+        r#"{"kept":null,"log":"{\"inner\":\"{\\\"password\\\":\\\"deep \\\\\\\"secret\\\"}\"}"}"#,
+        &["deep", "secret"],
+    ),
+    (
+        "application/x-www-form-urlencoded",
+        "password=first-secret&kept=1&client_secret=form-secret",
+        &["first-secret", "form-secret"],
+    ),
+    ("", "passwd=untyped-secret&kept=1", &["untyped-secret"]),
+    (
+        "text/plain",
+        "kept: key sk-abcdefghijklmnopqrst0123 in a log",
+        &["sk-abcdefghijklmnopqrst0123"],
+    ),
+];
+
+#[tokio::test]
+async fn redacted_exports_mask_secrets_in_every_body_format() {
+    let fixture = Fixture::new("redact-export");
+    let entries: Vec<Value> = LOGINS
+        .iter()
+        .map(|(mime, body, _)| {
+            json!({
+                "request": {"method": "POST", "url": "https://bob:user-secret@a.test/?code=code-secret&page=2",
+                    "headers": [{"name": "X-Access-Token", "value": "header-secret"}],
+                    "queryString": [{"name": "code", "value": "code-secret"}],
+                    "postData": {"mimeType": mime, "text": body}},
+                "response": {"status": 302,
+                    "headers": [{"name": "Location", "value": "https://bob:location-secret@b.test/cb#id_token=hash-secret&kept=1"}],
+                    "redirectURL": "https://bob:location-secret@b.test/",
+                    "content": {"mimeType": mime, "text": body}},
+                "comment": "comment-secret",
+                "_webSocketMessages": [{"type": "send", "opcode": 1, "data": "ws-secret"}],
+            })
+        })
+        .collect();
+    let har = json!({"log": {"version": "1.2", "entries": entries}}).to_string();
+    let redacted = fixture
+        .call("mcpTool", "redactHar", json!({ "har": har }))
+        .await;
+    for (entry, (mime, body, secrets)) in redacted["har"]["log"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(LOGINS)
+    {
+        for text in [
+            &entry["request"]["postData"]["text"],
+            &entry["response"]["content"]["text"],
+        ] {
+            let text = text.as_str().unwrap();
+            assert!(
+                secrets.iter().all(|secret| !text.contains(secret)),
+                "{text}"
+            );
+            assert!(text.contains("kept"), "{mime}: {body} became {text}");
+            if serde_json::from_str::<Value>(body).is_ok() {
+                assert!(serde_json::from_str::<Value>(text).is_ok(), "{text}");
+            }
+        }
+        let entry = entry.to_string();
+        for secret in [
+            "user", "code", "header", "location", "hash", "comment", "ws",
+        ] {
+            assert!(!entry.contains(&format!("{secret}-secret")), "{entry}");
+        }
+        assert!(
+            entry.contains("page=2") && entry.contains("b.test/cb"),
+            "{entry}"
+        );
+    }
+}
+
+/// A script that runs out of memory is ended and its export fails, so large bodies have to be
+/// redacted in little memory or left out.
+#[tokio::test]
+async fn large_bodies_are_redacted_or_left_out_but_never_shared_as_they_are() {
+    let fixture = Fixture::new("redact-export");
+    let row = r#"{"id":12345,"name":"some user","token":"row-secret"},"#;
+    let rows = |bytes: usize| row.repeat(bytes / row.len());
+    for (mime, body, kept) in [
+        ("application/json", format!("[{}1]", rows(1_500_000)), true),
+        ("application/json", format!("[{}", rows(1_500_000)), true),
+        ("text/plain", "a".repeat(1_500_000), true),
+        (
+            "text/plain",
+            format!("token=row-secret&a={}", "a".repeat(1_500_000)),
+            true,
+        ),
+        ("application/json", format!("[{}1]", rows(2_500_000)), false),
+    ] {
+        let har = json!({"log": {"entries": [{
+            "request": {"method": "GET", "url": "https://a.test/", "headers": []},
+            "response": {"headers": [], "content": {"mimeType": mime, "text": body}},
+        }]}});
+        let redacted = fixture
+            .call("mcpTool", "redactHar", json!({ "har": har.to_string() }))
+            .await;
+        let content = &redacted["har"]["log"]["entries"][0]["response"]["content"];
+        let text = content["text"].as_str().unwrap();
+        assert!(!text.contains("row-secret"), "{mime}, {} bytes", body.len());
+        assert_eq!(text.is_empty(), !kept, "{mime}, {} bytes", body.len());
+        assert_eq!(content["comment"].is_string(), !kept);
+    }
+}
+
+#[tokio::test]
+async fn ai_prompts_mask_secrets_in_every_body_format() {
+    for (mime, body, secrets) in LOGINS {
+        let fixture = Fixture::new("ai-prompts");
+        fixture.add(timed(
+            flow(&Exchange {
+                method: "POST",
+                path: "/login",
+                request_headers: &[("Content-Type", mime), ("X-Access-Token", "header-secret")],
+                request_body: body,
+                response_headers: &[("Content-Type", mime)],
+                response_body: body,
+            }),
+            10.0,
+            0.1,
+            401,
+        ));
+        let prompt = fixture.call("mcpPrompt", "triageErrors", json!({})).await;
+        let text = prompt["messages"][0]["text"].as_str().unwrap();
+        assert!(
+            secrets.iter().all(|secret| !text.contains(secret)),
+            "{text}"
+        );
+        assert!(
+            !text.contains("header-secret") && text.contains("kept"),
+            "{text}"
+        );
+    }
+}
+
+/// Plugins are installed one by one and cannot share code, so this part exists twice.
+#[test]
+fn redaction_is_the_same_in_both_plugins_that_have_it() {
+    let redaction = |plugin: &str| {
+        let script = std::fs::read_to_string(official(plugin).join("main.js")).unwrap();
+        let (_, rest) = script.split_once("// --- Redaction ---").unwrap();
+        let (code, _) = rest.split_once("// --- End of redaction ---").unwrap();
+        code.to_owned()
+    };
+    assert_eq!(redaction("redact-export"), redaction("ai-prompts"));
+}
+
+#[tokio::test]
+async fn generated_commands_cannot_be_broken_out_of() {
+    let fixture = Fixture::new("code-export");
+    let attack = flow(&Exchange {
+        method: "GET;INJECTED;",
+        path: "/",
+        request_headers: &[("X-File", "@/etc/passwd")],
+        request_body: "x\u{2019}; Remove-Item INJECTED; \u{2018}y '\u{201a}\u{201b}",
+        response_headers: &[],
+        response_body: "",
+    });
+    let id = attack.id();
+    fixture.add(attack);
+    let generated = async |generator: &str| {
+        fixture
+            .runtime
+            .generate_code_with_plugin(id, &fixture.plugin, generator)
+            .await
+            .unwrap()
+    };
+    let powershell = generated("powershell").await;
+    // PowerShell takes curly quotes for straight ones; doubled they stand for themselves.
+    assert!(
+        powershell.contains(
+            "$body = 'x\u{2019}\u{2019}; Remove-Item INJECTED; \u{2018}\u{2018}y ''\u{201a}\u{201a}\u{201b}\u{201b}'\n"
+        ),
+        "{powershell}"
+    );
+    let httpie = generated("httpie").await;
+    assert!(httpie.contains(" 'GET;INJECTED;' "), "{httpie}");
+    // HTTPie would read `Name:@path` from a file.
+    assert!(httpie.contains(r"'X-File:\@/etc/passwd'"), "{httpie}");
+}
+
+#[tokio::test]
+async fn every_filter_of_the_profiler_finds_the_requests_of_its_row() {
+    let fixture = Fixture::new("endpoint-profiler");
+    let paths = [
+        "/users/1/orders",
+        "/users/2/orders?page=2",
+        "/users/3/orders/",
+        "/users/1",
+    ];
+    for path in paths {
+        fixture.add(timed(get(path), 1.0, 0.1, 200));
+    }
+    for offset in [0.0, 0.1, 0.2] {
+        let burst = timed(get("/search?q=(a)~b\"c\\d"), 50.0 + offset, 0.1, 200);
+        fixture.add(burst);
+    }
+    let page = fixture
+        .call(
+            "uiRender",
+            "profiler",
+            json!({"toolWindowId": "profiler", "flowIds": [], "locale": "en"}),
+        )
+        .await;
+    fn rows<'a>(node: &'a Value, found: &mut Vec<(&'a str, &'a str)>) {
+        if let (Some(filter), Some(count)) = (node["value"].as_str(), node["cells"][1].as_str()) {
+            found.push((filter, count));
+        }
+        match node {
+            Value::Array(items) => items.iter().for_each(|item| rows(item, found)),
+            Value::Object(map) => map.values().for_each(|item| rows(item, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    rows(&page, &mut found);
+    assert_eq!(found.len(), 4, "three endpoints and a burst: {found:?}");
+    for (filter, count) in found {
+        let matching = fixture.runtime.count(Some(filter)).unwrap();
+        assert_eq!(matching.to_string(), count, "{filter}");
+    }
+}
+
+#[tokio::test]
+async fn protobuf_messages_that_look_like_text_are_told_from_text() {
+    let fixture = Fixture::new("proto-decode");
+    let decode = async |bytes: &[u8]| {
+        let input = json!({
+            "contentType": "application/x-protobuf",
+            "bodyBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
+            "size": bytes.len(),
+        });
+        let decoded = fixture.call("bodyCodec", "protobuf", input).await;
+        decoded
+            .as_str()
+            .map(|text| serde_json::from_str::<Value>(text).unwrap())
+    };
+    // Field 2 with the given bytes.
+    let nested = |content: &[u8]| {
+        let mut message = vec![0x12, u8::try_from(content.len()).unwrap()];
+        message.extend_from_slice(content);
+        message
+    };
+    for length in [1_u8, 5, 32, 40, 100, 125] {
+        let name = "a".repeat(length.into());
+        let mut message = vec![0x0a, length];
+        message.extend_from_slice(name.as_bytes());
+        assert_eq!(
+            decode(&nested(&message)).await,
+            Some(json!({"2": {"1": name}}))
+        );
+    }
+    // Some of these happen to be valid messages, too: "hi" is field 13 with value 105.
+    for text in [
+        "hi",
+        "01",
+        "8.8.",
+        "x1",
+        "(5",
+        "",
+        "\nHello",
+        "\n",
+        "\n\n",
+        "line 1\nline 2",
+        "\ttab",
+        "中文",
+    ] {
+        assert_eq!(
+            decode(&nested(text.as_bytes())).await,
+            Some(json!({ "2": text })),
+            "{text:?}"
+        );
+    }
+    let large = |number: u64| {
+        let mut message = vec![0x08];
+        let mut rest = number;
+        while rest >= 0x80 {
+            message.push(u8::try_from(rest & 0x7f).unwrap() | 0x80);
+            rest >>= 7;
+        }
+        message.push(u8::try_from(rest).unwrap());
+        message
+    };
+    for number in [0, 127, 128, 1 << 32, (1 << 49) - 1, 1 << 49, (1 << 53) - 1] {
+        assert_eq!(decode(&large(number)).await, Some(json!({ "1": number })));
+    }
+    assert_eq!(
+        decode(&large(u64::MAX)).await,
+        Some(json!({"1": u64::MAX.to_string()}))
+    );
+    let mut long = vec![0x0a, 0x80, 0x80, 0x0c];
+    long.extend_from_slice(&[b'a'; 0x3_0000]);
+    assert_eq!(
+        decode(&long).await.unwrap()["1"].as_str().unwrap().len(),
+        0x3_0000
+    );
+    // So many fields would exceed the time a codec has and get the plugin disabled.
+    assert_eq!(decode(&nested(b"a").repeat(10_000)).await, None);
+}
+
+#[tokio::test]
+async fn grpc_web_text_frames_can_be_encoded_one_by_one() {
+    let fixture = Fixture::new("proto-decode");
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let body = encode(&[0, 0, 0, 0, 2, 8, 1]) + &encode(&[0x80, 0, 0, 0, 3, b'a', b':', b'b']);
+    assert!(body.trim_end_matches('=').contains('='), "{body}");
+    let decoded = fixture
+        .call(
+            "bodyCodec",
+            "protobuf",
+            json!({"contentType": "application/grpc-web-text", "bodyText": body, "size": body.len()}),
+        )
+        .await;
+    let decoded: Value = serde_json::from_str(decoded.as_str().unwrap()).unwrap();
+    assert_eq!(
+        decoded,
+        json!({"messages": [{"1": 1}], "trailers": {"a": "b"}})
+    );
+}
+
+#[tokio::test]
+async fn auth_tracer_survives_a_token_without_a_valid_expiry() {
+    let fixture = Fixture::new("auth-tracer");
+    for expiry in [json!(1_700_000_000), json!(1e20)] {
+        let bearer = format!("Bearer {}", jwt(&json!({"sub": "ada", "exp": expiry})));
+        fixture.add(flow(&Exchange {
+            method: "GET",
+            path: "/me",
+            request_headers: &[("Authorization", &bearer)],
+            request_body: "",
+            response_headers: &[],
+            response_body: "",
+        }));
+    }
+    let page = fixture
+        .call("uiRender", "auth", json!({"flowIds": [], "locale": "en"}))
+        .await;
+    let text = strings(&page).join("\n");
+    for shown in ["exp=2023-11-14T22:13:20Z", "exp=100000000000000000000"] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn a_streamed_tool_call_without_text_is_listed_once() {
+    let fixture = Fixture::new("sse-viewer");
+    let events = [
+        json!({"type": "response.output_item.added", "output_index": 0,
+            "item": {"type": "function_call", "name": "get_weather"}}),
+        json!({"type": "response.function_call_arguments.delta", "output_index": 0, "delta": "{}"}),
+        json!({"type": "response.completed", "response": {"object": "response", "model": "m",
+            "status": "completed",
+            "output": [{"type": "function_call", "name": "get_weather", "arguments": "{}"}]}}),
+    ];
+    let body: String = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    let id = fixture.add(flow(&Exchange {
+        method: "POST",
+        path: "/v1/responses",
+        request_headers: &[],
+        request_body: "",
+        response_headers: &[("Content-Type", "text/event-stream")],
+        response_body: &body,
+    }));
+    let page = fixture
+        .call("uiRender", "llm", json!({"flowId": id, "locale": "en"}))
+        .await;
+    let calls = strings(&page)
+        .iter()
+        .filter(|text| *text == "get_weather")
+        .count();
+    assert_eq!(calls, 1, "{page}");
+}
+
+#[tokio::test]
+async fn http_files_keep_every_line_of_a_body() {
+    let fixture = Fixture::new("importers");
+    let body = "# Title\n\n// kept\nend";
+    let file =
+        format!("# a comment\nPOST https://a.test/ HTTP/1.1\nX-A: 1\n\n{body}\n\n### next\n");
+    fixture
+        .runtime
+        .import_bytes_with_plugin(&fixture.plugin, "http", "notes.http", file.as_bytes())
+        .await
+        .unwrap();
+    let flows = http_flows(&fixture.runtime);
+    assert_eq!(&flows[0].request.body.to_bytes()[..], body.as_bytes());
+}
+
+#[tokio::test]
+async fn openapi_documents_leave_out_names_that_are_data() {
+    let fixture = Fixture::new("openapi");
+    fixture.add(flow(&Exchange {
+        method: "GET",
+        path: "/v2beta1/users/alice@corp.test/reset/tok9f3a?address1Line2=x&1766361600000=1",
+        request_headers: &[],
+        request_body: "",
+        response_headers: &[("Content-Type", "application/json")],
+        response_body: r#"{"address1Line2":"x","balances":{"bob@corp.test":10,"eve@corp.test":2}}"#,
+    }));
+    let document = fixture.call("mcpTool", "inferOpenapi", json!({})).await;
+    let text = document.to_string();
+    for data in ["corp.test", "tok9f3a", "1766361600000"] {
+        assert!(!text.contains(data), "{data}: {text}");
+    }
+    let path = &document["paths"]["/v2beta1/users/{userId}/reset/{resetId}"]["get"];
+    assert_eq!(path["parameters"][0]["name"], "address1Line2", "{text}");
+    let schema = &path["responses"]["200"]["content"]["application/json"]["schema"];
+    assert_eq!(schema["properties"]["address1Line2"]["type"], "string");
+    assert_eq!(
+        schema["properties"]["balances"],
+        json!({"type": "object", "additionalProperties": {"type": "integer"}})
+    );
+    let id = fixture.runtime.store().all()[0].id();
+    let types = fixture
+        .runtime
+        .export_flows_with_plugin(&[id], &fixture.plugin, "typescript")
+        .await
+        .unwrap();
+    let types = String::from_utf8(types.bytes).unwrap();
+    assert!(
+        types.contains("  balances: Record<string, number>;"),
+        "{types}"
+    );
+}
+
+#[tokio::test]
+async fn the_scanner_masks_secrets_in_the_urls_it_reports() {
+    let fixture = Fixture::new("secret-scanner");
+    let id = fixture.add(get("/x?access_token=URLSECRET123456&page=2&token=toke"));
+    let report = fixture.call("mcpTool", "scanSecrets", json!({})).await;
+    let url = report["results"][0]["url"].as_str().unwrap();
+    assert!(
+        url.contains("/x?access_token=URLS…56 (15)&page=2&token=t…"),
+        "{url}"
+    );
+    assert!(!report.to_string().contains("URLSECRET123456"), "{report}");
+    assert!(report.get("notScanned").is_none());
+
+    let step = fixture
+        .call(
+            "jobStep",
+            "scanOne",
+            json!({"item": id, "index": 0, "context": {"locale": "en"}}),
+        )
+        .await;
+    assert!(!step.to_string().contains("URLSECRET123456"), "{step}");
 }

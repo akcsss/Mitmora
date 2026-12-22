@@ -1,9 +1,9 @@
 {
   "id": "com.mitmora.importers",
   "name": "Import from Other Tools",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
-  "description": "Opens Fiddler session archives (.saz), Charles JSON sessions (.chlsj), Postman and Insomnia collections and .http request files as flows.",
+  "description": "Opens Fiddler session archives (.saz), Charles JSON sessions (.chlsj), Postman and Insomnia collections and .http request files as flows. Files can have up to 2 MiB.",
   "compatibility": { "apiVersion": "^1.2" },
   "main": "main.js",
   "permissions": { "flows": "read" },

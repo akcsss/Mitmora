@@ -1,7 +1,7 @@
 {
   "id": "com.mitmora.redact-export",
   "name": "Redacted HAR Export",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": {
     "name": "Mitmora",
     "url": "https://github.com/nomukii/Mitmora"

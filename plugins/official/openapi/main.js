@@ -2,7 +2,8 @@
 //
 // Paths are templated from identifier-like segments (`/users/42` → `/users/{userId}`), and
 // JSON bodies, query strings and form bodies are merged into schemas across all samples.
-// No example values are written, so the output carries no captured data.
+// No example values are written. Path segments and field names that look like data (numbers,
+// dates, email addresses, tokens) become parameters and maps; other names appear as captured.
 
 const MAX_FLOWS = 1000;
 const MAX_JSON = 1024 * 1024;
@@ -30,13 +31,21 @@ function decodeSegment(text) {
   }
 }
 
+/** Whether a name looks like data rather than a word a developer chose. */
+function isData(name) {
+  return /^\d+$/.test(name)
+    || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(name)
+    || /^[0-9a-f]{16,}$/i.test(name)
+    || /^\d{4}-\d{2}-\d{2}/.test(name)
+    || name.includes("@")
+    // Letters and digits in turns, like `tok9f3a` but unlike `address1Line2`.
+    || (name.match(/[A-Za-z]+|\d+/g) || []).length >= 5;
+}
+
 /** Whether a path segment looks like an identifier rather than a fixed name. */
 function isIdentifier(segment) {
-  return /^\d+$/.test(segment)
-    || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segment)
-    || /^[0-9a-f]{16,}$/i.test(segment)
-    || (/^[A-Za-z0-9_-]{16,}$/.test(segment) && /\d/.test(segment) && /[A-Za-z]/.test(segment))
-    || /^\d{4}-\d{2}-\d{2}$/.test(segment);
+  return isData(segment)
+    || (/^[A-Za-z0-9_-]{16,}$/.test(segment) && /\d/.test(segment) && /[A-Za-z]/.test(segment));
 }
 
 function singular(word) {
@@ -69,7 +78,18 @@ function templateOf(segments) {
 // Schema inference: values are added to a node, which becomes a JSON Schema at the end.
 
 function node() {
-  return { types: new Set(), formats: new Set(), props: new Map(), keyCounts: new Map(), objects: 0, items: null };
+  return { types: new Set(), formats: new Set(), props: new Map(), keyCounts: new Map(), objects: 0, items: null, values: null };
+}
+
+/** The node of a field. Fields named after data are the values of a map and share one node. */
+function fieldOf(target, name) {
+  if (isData(name)) {
+    if (!target.values) target.values = node();
+    return target.values;
+  }
+  if (!target.props.has(name)) target.props.set(name, node());
+  target.keyCounts.set(name, (target.keyCounts.get(name) || 0) + 1);
+  return target.props.get(name);
 }
 
 function stringFormat(value) {
@@ -92,11 +112,7 @@ function add(target, value, depth) {
   } else if (typeof value === "object") {
     target.types.add("object");
     target.objects += 1;
-    for (const [key, child] of Object.entries(value)) {
-      if (!target.props.has(key)) target.props.set(key, node());
-      target.keyCounts.set(key, (target.keyCounts.get(key) || 0) + 1);
-      add(target.props.get(key), child, depth + 1);
-    }
+    for (const [key, child] of Object.entries(value)) add(fieldOf(target, key), child, depth + 1);
   } else if (typeof value === "boolean") {
     target.types.add("boolean");
   } else if (typeof value === "number") {
@@ -129,7 +145,8 @@ function schemaOf(target) {
   if (types.has("object")) {
     const properties = {};
     for (const [key, child] of target.props) properties[key] = schemaOf(child);
-    schema.properties = properties;
+    if (target.props.size || !target.values) schema.properties = properties;
+    if (target.values) schema.additionalProperties = schemaOf(target.values);
     const required = [...target.keyCounts].filter(([, count]) => count === target.objects).map(([key]) => key);
     if (required.length) schema.required = required;
   }
@@ -188,11 +205,7 @@ function addBody(content, message) {
     for (const [key, value] of formPairs(text)) values[key] = value;
     entry.node.types.add("object");
     entry.node.objects += 1;
-    for (const [key, value] of Object.entries(values)) {
-      if (!entry.node.props.has(key)) entry.node.props.set(key, node());
-      entry.node.keyCounts.set(key, (entry.node.keyCounts.get(key) || 0) + 1);
-      addScalar(entry.node.props.get(key), value);
-    }
+    for (const [key, value] of Object.entries(values)) addScalar(fieldOf(entry.node, key), value);
     entry.kind = "json";
     return true;
   }
@@ -231,7 +244,7 @@ function collect(flows) {
     }
     const seen = new Set();
     for (const [name, value] of formPairs(url.query)) {
-      if (!name || seen.has(name)) continue;
+      if (!name || seen.has(name) || isData(name)) continue;
       seen.add(name);
       if (!op.query.has(name)) op.query.set(name, { node: node(), count: 0 });
       const entry = op.query.get(name);
@@ -354,11 +367,14 @@ function tsType(schema, indent) {
     }
     if (type === "object") {
       const entries = Object.entries(schema.properties || {});
-      if (!entries.length) return "Record<string, unknown>";
+      const values = schema.additionalProperties;
+      if (!entries.length) return "Record<string, " + (values ? tsType(values, indent) : "unknown") + ">";
       const required = new Set(schema.required || []);
       const pad = "  ".repeat(indent + 1);
       const lines = entries.map(([name, child]) =>
         pad + propertyName(name) + (required.has(name) ? "" : "?") + ": " + tsType(child, indent + 1) + ";");
+      // An index signature has to cover the named fields as well.
+      if (values) lines.push(pad + "[key: string]: unknown;");
       return "{\n" + lines.join("\n") + "\n" + "  ".repeat(indent) + "}";
     }
     return "unknown";

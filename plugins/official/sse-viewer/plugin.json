@@ -1,7 +1,7 @@
 {
   "id": "com.mitmora.sse-viewer",
   "name": "Streams & LLM Viewer",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
   "description": "Lists Server-Sent Events and NDJSON streams event by event, and rebuilds OpenAI- and Anthropic-style LLM responses: reply text, tool calls and token usage.",
   "compatibility": { "apiVersion": "^1.1" },

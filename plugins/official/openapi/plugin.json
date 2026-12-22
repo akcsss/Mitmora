@@ -1,7 +1,7 @@
 {
   "id": "com.mitmora.openapi",
   "name": "OpenAPI & Type Generator",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": { "name": "Mitmora", "url": "https://github.com/nomukii/Mitmora" },
   "description": "Infers an API description from captured traffic: path parameters, query parameters and JSON schemas, exported as OpenAPI 3.1, TypeScript types or JSON Schema.",
   "compatibility": { "apiVersion": "^1.2" },
