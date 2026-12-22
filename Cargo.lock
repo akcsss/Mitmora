@@ -3233,7 +3233,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-addons"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3251,7 +3251,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-capture"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "base64 0.22.1",
  "boringtun",
@@ -3268,7 +3268,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-cli"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3283,7 +3283,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-contentview"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "flate2",
  "insta",
@@ -3296,7 +3296,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-desktop"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -3314,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-filter"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bytes",
  "flate2",
@@ -3329,7 +3329,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-formats"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3345,7 +3345,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-mcp"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3368,7 +3368,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-model"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bytes",
  "thiserror 2.0.21",
@@ -3377,7 +3377,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-platform"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "core-foundation 0.10.1",
  "rustls-pki-types",
@@ -3395,7 +3395,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-plugin-api"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "semver",
  "serde",
@@ -3405,7 +3405,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-plugins"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3430,7 +3430,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-proto"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "brotli",
  "bytes",
@@ -3446,7 +3446,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-proxy"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3468,7 +3468,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-runtime"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3502,7 +3502,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-store"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bytes",
  "mitmora-model",
@@ -3512,7 +3512,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-tests"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -3528,7 +3528,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-tls"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "p12-keystore",
  "pem",
@@ -3545,7 +3545,7 @@ dependencies = [
 
 [[package]]
 name = "mitmora-ui"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -7498,7 +7498,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "flate2",
