@@ -3,3 +3,6 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-dbg-in-tests = true
 allow-print-in-tests = true
+disallowed-methods = [
+    { path = "egui::Modal::new", reason = "use mitmora_ui's views::dialog::dialog, which frames every dialog alike" },
+]

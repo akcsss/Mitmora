@@ -422,6 +422,17 @@ pub(crate) fn primary_button(ui: &mut Ui, label: &str, tokens: &DesignTokens) ->
     )
 }
 
+/// Confirms an action that cannot be undone.
+pub(crate) fn danger_button(ui: &mut Ui, label: &str, tokens: &DesignTokens) -> Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).color(tokens.error_fg).strong())
+            .fill(tokens.error_bg)
+            .stroke(Stroke::new(1.0_f32, tokens.error_fg.gamma_multiply(0.35)))
+            .corner_radius(CornerRadius::same(tokens.radius_sm as u8))
+            .min_size(vec2(0.0, CONTROL_HEIGHT)),
+    )
+}
+
 /// Quiet secondary button; `active` renders the selected/toggled state.
 pub(crate) fn subtle_button(
     ui: &mut Ui,

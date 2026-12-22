@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use egui::{ComboBox, Context, Id, Modal, ScrollArea, Ui};
+use egui::{ComboBox, Context, ScrollArea, Ui};
 use mitmora_model::FlowId;
 use mitmora_runtime::{
     ConnectionOutcome, ConnectionReport, DeviceReport, FlowService, ONBOARDING_PLUGIN_ID,
@@ -12,7 +12,8 @@ use crate::model::capture::DeviceSelection;
 use crate::model::{ActivePage, AppViewModel};
 use crate::theme::DesignTokens;
 use crate::views::detail::kv_row;
-use crate::views::widgets::{row_divider, subtle_button, two_col_row};
+use crate::views::dialog;
+use crate::views::widgets::row_divider;
 
 pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) {
     let Some(mut selection) = vm.capture.diagnostics.take() else {
@@ -22,20 +23,12 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
     ctx.request_repaint_after(Duration::from_secs(1));
     let reports = vm.runtime().device_reports();
     let mut open = None;
-    let modal = Modal::new(Id::new("device-diagnostics")).show(ctx, |ui| {
-        ui.set_width((ctx.content_rect().width() - 64.0).clamp(240.0, 470.0));
+    let modal = dialog::dialog(ctx, "device-diagnostics", 470.0, tokens, |ui| {
         let t = &vm.i18n;
-        let close = two_col_row(
-            ui,
-            84.0,
-            |ui| {
-                ui.heading(t.t("diagnostics-title"));
-            },
-            |ui| subtle_button(ui, &t.t("toast-close"), false, tokens).clicked(),
-        );
-        ui.add_space(tokens.spacing_md);
+        let (title, close) = (t.t("diagnostics-title"), t.t("toast-close"));
+        let close = dialog::title_bar(ui, &title, &close, tokens, |_| {});
         ScrollArea::vertical()
-            .max_height((ctx.content_rect().height() - 128.0).max(100.0))
+            .max_height(dialog::body_height(ctx, 48.0, tokens))
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 let Some(first) = reports.first() else {

@@ -3,13 +3,14 @@
 //! Skip / Get started actions. Escape dismisses it like Skip.
 
 use egui::{
-    Align, Align2, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, RichText, ScrollArea,
+    Align, Align2, CornerRadius, Frame, Key, Layout, Margin, Modifiers, RichText, ScrollArea,
     Sense, Stroke, Ui, vec2,
 };
 
 use crate::icon::paint_brand_mark;
 use crate::model::AppViewModel;
 use crate::theme::DesignTokens;
+use crate::views::dialog;
 use crate::views::system::{
     SystemAction, apply_action, badge, cert_badge, cert_button, cert_download_row, copy_row,
     proxy_switch,
@@ -17,12 +18,8 @@ use crate::views::system::{
 use crate::views::widgets::{primary_button, split_row, subtle_button, two_col_row};
 use mitmora_runtime::CertTrustStatus;
 
-/// Preferred width of the guide card.
-const CARD_WIDTH: f32 = 600.0;
-/// Minimum distance between the card and the window edges.
-const WINDOW_GUTTER: f32 = 24.0;
-/// Inner padding of the guide card.
-const CARD_PADDING: i8 = 22;
+/// Preferred width of the guide's content column.
+const CONTENT_WIDTH: f32 = 560.0;
 /// Vertical space reserved for the header and footer outside the scrollable steps.
 const CHROME_HEIGHT: f32 = 150.0;
 /// Diameter of the numbered step badge.
@@ -36,30 +33,10 @@ enum GuideAction {
 
 /// Renders the guide modal over the whole window.
 pub(crate) fn show_onboarding(ctx: &egui::Context, vm: &mut AppViewModel, tokens: &DesignTokens) {
-    let screen = ctx.content_rect();
-    let width = CARD_WIDTH
-        .min(screen.width() - WINDOW_GUTTER * 2.0)
-        .max(280.0);
-    let padding = f32::from(CARD_PADDING);
-    let body_height =
-        (screen.height() - WINDOW_GUTTER * 2.0 - padding * 2.0 - CHROME_HEIGHT).max(120.0);
-    let frame = Frame::new()
-        .fill(tokens.bg_surface)
-        .stroke(Stroke::new(1.0_f32, tokens.border))
-        .corner_radius(CornerRadius::same(tokens.radius_lg as u8 + 2))
-        .inner_margin(Margin::same(CARD_PADDING));
-    let response = egui::Modal::new(Id::new("mitmora_onboarding"))
-        .frame(frame)
-        .backdrop_color(tokens.shadow(110))
-        .show(ctx, |ui| {
-            let inner = width - padding * 2.0;
-            ui.set_width(inner);
-            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.set_width(inner);
-                guide_contents(ui, vm, body_height, tokens)
-            })
-            .inner
-        });
+    let body_height = dialog::body_height(ctx, CHROME_HEIGHT, tokens);
+    let response = dialog::dialog(ctx, "mitmora_onboarding", CONTENT_WIDTH, tokens, |ui| {
+        guide_contents(ui, vm, body_height, tokens)
+    });
     let escape =
         response.is_top_modal && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     match response.inner {
@@ -151,10 +128,7 @@ fn guide_contents(
         .inner
         .map(GuideAction::System);
 
-    ui.add_space(tokens.spacing_lg);
-    let row = vec2(ui.available_width(), 30.0);
-    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+    dialog::actions(ui, tokens, |ui| {
         if primary_button(ui, &t("onboarding-finish"), tokens).clicked() {
             action = Some(GuideAction::Finish);
         }

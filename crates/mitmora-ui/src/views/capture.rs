@@ -5,12 +5,13 @@
 //! The client configuration (with its private key) is never rendered as text: it is offered
 //! for copying and as a QR code that only appears in a dialog the user opens on purpose.
 
-use egui::{Color32, CornerRadius, Frame, Id, Margin, RichText, Sense, Stroke, TextEdit, Ui, vec2};
+use egui::{Color32, Id, Margin, RichText, Sense, Stroke, TextEdit, Ui, vec2};
 use egui_phosphor::regular as icons;
 use mitmora_runtime::{ModeState, ModeStatus};
 
 use crate::model::{AppViewModel, CaptureKind, QrMatrix, WireGuardBind};
 use crate::theme::DesignTokens;
+use crate::views::dialog;
 use crate::views::dropdown::drop_down;
 use crate::views::process_picker::show_process_picker;
 use crate::views::system::{SystemAction, badge, copy_row};
@@ -540,61 +541,44 @@ fn qr_dialog(
         .min(screen.width() - 96.0)
         .min(screen.height() - 220.0)
         .max(QR_MIN_SIDE);
-    let padding = tokens.spacing_lg as i8;
-    let frame = Frame::new()
-        .fill(tokens.bg_surface)
-        .stroke(Stroke::new(1.0_f32, tokens.border))
-        .corner_radius(CornerRadius::same(tokens.radius_lg as u8 + 2))
-        .inner_margin(Margin::same(padding));
     let mut action = None;
-    let response = egui::Modal::new(Id::new("capture_wg_qr_dialog"))
-        .frame(frame)
-        .backdrop_color(tokens.shadow(110))
-        .show(ctx, |ui| {
-            ui.set_width(side);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(
-                RichText::new(vm.i18n.t("capture-wg-scan"))
-                    .size(tokens.font_body + 2.0)
-                    .strong()
-                    .color(tokens.text_primary),
+    let response = dialog::dialog(ctx, "capture_wg_qr_dialog", side, tokens, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        dialog::title(ui, &vm.i18n.t("capture-wg-scan"), tokens);
+        ui.add_space(tokens.spacing_sm);
+        paint_qr(ui, qr, side);
+        ui.add_space(tokens.spacing_md);
+        if vm
+            .runtime()
+            .is_plugin_active(mitmora_runtime::ONBOARDING_PLUGIN_ID)
+        {
+            let cert = vm.i18n.t_text(
+                "capture-wg-cert",
+                &[("url", vm.system.onboarding_url.as_str())],
             );
-            ui.add_space(tokens.spacing_md);
-            paint_qr(ui, qr, side);
-            ui.add_space(tokens.spacing_md);
-            if vm
-                .runtime()
-                .is_plugin_active(mitmora_runtime::ONBOARDING_PLUGIN_ID)
-            {
-                let cert = vm.i18n.t_text(
-                    "capture-wg-cert",
-                    &[("url", vm.system.onboarding_url.as_str())],
-                );
-                ui.add(
-                    egui::Label::new(RichText::new(cert).color(tokens.text_primary).size(12.5))
-                        .wrap()
-                        .selectable(true),
-                );
-                ui.add_space(tokens.spacing_sm);
-            }
-            let secret = format!("{} {}", icons::LOCK_SIMPLE, vm.i18n.t("capture-wg-secret"));
             ui.add(
-                egui::Label::new(RichText::new(secret).color(tokens.warning_fg).size(12.5)).wrap(),
+                egui::Label::new(RichText::new(cert).color(tokens.text_primary).size(12.5))
+                    .wrap()
+                    .selectable(true),
             );
-            ui.add_space(tokens.spacing_md);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let copy = format!("{} {}", icons::COPY, vm.i18n.t("capture-wg-copy"));
-                if subtle_button(ui, &copy, false, tokens).clicked() {
-                    action = Some(CaptureAction::CopyConfig);
+            ui.add_space(tokens.spacing_sm);
+        }
+        let secret = format!("{} {}", icons::LOCK_SIMPLE, vm.i18n.t("capture-wg-secret"));
+        ui.add(egui::Label::new(RichText::new(secret).color(tokens.warning_fg).size(12.5)).wrap());
+        ui.add_space(tokens.spacing_md);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let copy = format!("{} {}", icons::COPY, vm.i18n.t("capture-wg-copy"));
+            if subtle_button(ui, &copy, false, tokens).clicked() {
+                action = Some(CaptureAction::CopyConfig);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if subtle_button(ui, &vm.i18n.t("toast-close"), false, tokens).clicked() {
+                    action = Some(CaptureAction::ShowQr(false));
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if subtle_button(ui, &vm.i18n.t("toast-close"), false, tokens).clicked() {
-                        action = Some(CaptureAction::ShowQr(false));
-                    }
-                });
             });
         });
+    });
     if action.is_none() && response.should_close() {
         action = Some(CaptureAction::ShowQr(false));
     }

@@ -5,6 +5,7 @@ pub(crate) mod capture;
 pub(crate) mod detail;
 pub(crate) mod detail_tabs;
 pub(crate) mod diagnostics;
+pub(crate) mod dialog;
 mod diff;
 mod dropdown;
 mod editor;

@@ -8,7 +8,10 @@ use crate::{
         groups::{RuleEditor, transfer::Direction},
     },
     theme::DesignTokens,
-    views::widgets::{primary_button, subtle_button},
+    views::{
+        dialog,
+        widgets::{primary_button, subtle_button},
+    },
 };
 
 use super::action;
@@ -24,16 +27,14 @@ pub(super) fn show(
         return;
     };
     let import = transfer.direction == Direction::Import;
-    ui.heading(vm.i18n.t(if import {
-        "groups-import"
+    let (title, hint) = if import {
+        ("groups-import", "groups-append-hint")
     } else {
-        "groups-export"
-    }));
-    ui.weak(vm.i18n.t(if import {
-        "groups-append-hint"
-    } else {
-        "groups-export-hint"
-    }));
+        ("groups-export", "groups-export-hint")
+    };
+    dialog::title(ui, &vm.i18n.t(title), tokens);
+    dialog::note(ui, vm.i18n.t(hint), tokens);
+    ui.add_space(tokens.spacing_sm);
     ScrollArea::vertical()
         .max_height(height)
         .auto_shrink([false, false])
@@ -67,7 +68,7 @@ pub(super) fn show(
         ui.colored_label(tokens.error_fg, error);
     }
     let mut done = false;
-    ui.horizontal(|ui| {
+    dialog::actions(ui, tokens, |ui| {
         let count = transfer.count();
         let key = if import {
             "groups-append"

@@ -1,26 +1,29 @@
 //! Schedule and progress for the current client replay queue.
 
-use egui::{Context, DragValue, Id, Modal, ScrollArea, TextEdit};
+use egui::{Context, DragValue, ScrollArea, TextEdit};
 
 use crate::model::{AppViewModel, FlowScope};
+use crate::theme::DesignTokens;
+use crate::views::dialog;
+use crate::views::widgets::{primary_button, row_divider, subtle_button};
 
-pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel) {
+/// Height of the title, schedule, error and action rows around the request list.
+const CHROME_HEIGHT: f32 = 240.0;
+
+pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) {
     let mut reveal = None;
     let mut start = false;
     let mut restart = false;
     let t = &vm.i18n;
     let p = &mut vm.replay_queue;
-    let dialog = Modal::new(Id::new("replay-queue")).show(ctx, |ui| {
-        ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 690.0));
-        ui.horizontal(|ui| {
-            ui.heading(t.t("queue-title"));
-            ui.label(format!("{} / {}", p.results.len(), p.total()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("×").clicked() {
-                    p.visible = false;
-                }
-            });
-        });
+    let dialog = dialog::dialog(ctx, "replay-queue", 690.0, tokens, |ui| {
+        let progress = format!("{} / {}", p.results.len(), p.total());
+        let (title, close) = (t.t("queue-title"), t.t("toast-close"));
+        if dialog::title_bar(ui, &title, &close, tokens, |ui| {
+            dialog::note(ui, progress, tokens);
+        }) {
+            p.visible = false;
+        }
         ui.add_enabled_ui(p.reviewing(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(t.t("queue-repeat"));
@@ -50,10 +53,10 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel) {
                 ui.weak(t.t("queue-lifetime"));
             }
         });
-        ui.separator();
+        row_divider(ui, tokens);
         let row_height = ui.spacing().interact_size.y;
         ScrollArea::vertical()
-            .max_height(ctx.content_rect().height() * 0.48)
+            .max_height(dialog::body_height(ctx, CHROME_HEIGHT, tokens))
             .show_rows(ui, row_height, p.total().min(10_000), |ui, range| {
                 for i in range {
                     ui.horizontal(|ui| {
@@ -93,23 +96,25 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel) {
         if let Some(err) = &p.error {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
-        if p.reviewing() {
-            start = ui
-                .add_enabled(
-                    (1..=10_000).contains(&p.total()),
-                    egui::Button::new(t.t("queue-start")),
-                )
-                .clicked();
-            if !(1..=10_000).contains(&p.total()) {
-                ui.weak(t.t("queue-limit"));
-            }
-        } else if p.running() {
-            if ui.button(t.t("queue-cancel")).clicked() {
-                p.cancel();
-            }
-        } else {
-            restart = ui.button(t.t("queue-new")).clicked();
+        let within_limit = (1..=10_000).contains(&p.total());
+        if p.reviewing() && !within_limit {
+            ui.colored_label(tokens.warning_fg, t.t("queue-limit"));
         }
+        dialog::actions(ui, tokens, |ui| {
+            if p.reviewing() {
+                start = ui
+                    .add_enabled_ui(within_limit, |ui| {
+                        primary_button(ui, &t.t("queue-start"), tokens).clicked()
+                    })
+                    .inner;
+            } else if p.running() {
+                if subtle_button(ui, &t.t("queue-cancel"), false, tokens).clicked() {
+                    p.cancel();
+                }
+            } else {
+                restart = subtle_button(ui, &t.t("queue-new"), false, tokens).clicked();
+            }
+        });
     });
     if dialog.should_close() || reveal.is_some() {
         p.visible = false;

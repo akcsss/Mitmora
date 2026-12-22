@@ -1,8 +1,10 @@
 //! Shared plugin action entries for menus and the global search.
 
-use egui::{Context, Id, Ui};
+use egui::{Context, Ui};
 
 use crate::model::AppViewModel;
+use crate::theme::DesignTokens;
+use crate::views::dialog;
 
 pub(crate) fn menu(ui: &mut Ui, vm: &mut AppViewModel) {
     if vm.plugin_contributions.actions.is_empty() {
@@ -26,21 +28,20 @@ pub(crate) fn menu(ui: &mut Ui, vm: &mut AppViewModel) {
     }
 }
 
-pub(crate) fn palette(ctx: &Context, vm: &mut AppViewModel) {
+pub(crate) fn palette(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) {
     let Some(mut query) = vm.plugin_tasks.palette.take() else {
         return;
     };
     let flows = vm.plugin_selection();
-    let title = vm.i18n.t("plugin-action-search");
+    let hint = vm.i18n.t("plugin-action-search");
     let mut chosen = None;
-    let modal = egui::Modal::new(Id::new("plugin_action_palette")).show(ctx, |ui| {
-        ui.set_width(360.0_f32.min(ctx.content_rect().width() - 24.0));
-        ui.heading(&title);
+    let modal = dialog::dialog(ctx, "plugin_action_palette", 400.0, tokens, |ui| {
         let edit = ui.add(
             egui::TextEdit::singleline(&mut query)
-                .hint_text(&title)
+                .hint_text(hint)
                 .desired_width(f32::INFINITY),
         );
+        ui.add_space(tokens.spacing_sm);
         let focus_id = edit.id.with("opened");
         let opened = ui.data_mut(|data| data.get_temp::<bool>(focus_id).unwrap_or(false));
         if !opened {

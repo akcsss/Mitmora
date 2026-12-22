@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use egui_phosphor::regular as icons;
 
-use egui::{Align, Button, Context, Id, Modal, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Align, Button, Context, RichText, ScrollArea, TextEdit, Ui};
 use mitmora_model::RuleSource;
 
 use crate::{
@@ -18,24 +18,29 @@ use crate::{
         groups::{RuleEditor, transfer::Transfer},
     },
     theme::DesignTokens,
-    views::widgets::{primary_button, subtle_button},
+    views::{
+        dialog,
+        widgets::{primary_button, subtle_button},
+    },
 };
+
+/// Height of the title row, dividers and actions around the lists.
+const CHROME_HEIGHT: f32 = 110.0;
 
 pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) {
     let Some(mut edit) = vm.group_editor.take() else {
         return;
     };
     let mut close = false;
-    let height = (ctx.content_rect().height() - 180.0).clamp(140.0, 560.0);
+    let height = dialog::body_height(ctx, CHROME_HEIGHT, tokens).min(560.0);
     let picking = edit.transfer.is_some();
-    let dialog = Modal::new(Id::new("rule-groups")).show(ctx, |ui| {
-        ui.set_width((ctx.content_rect().width() - 60.0).clamp(290.0, 880.0));
+    let dialog = dialog::dialog(ctx, "rule-groups", 880.0, tokens, |ui| {
         if picking {
             transfer::show(ui, vm, &mut edit, height, tokens);
             return;
         }
         ui.add_enabled_ui(!edit.applying(), |ui| {
-            toolbar(ui, vm, &mut edit);
+            toolbar(ui, vm, &mut edit, tokens);
             ui.separator();
             if ui.available_width() < 530.0 {
                 list(ui, vm, &mut edit, height * 0.32);
@@ -63,7 +68,7 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
                 ui.add(egui::Label::new(RichText::new(error).color(tokens.error_fg)).truncate())
                     .on_hover_text(error);
             }
-            ui.horizontal(|ui| {
+            dialog::actions(ui, tokens, |ui| {
                 if primary_button(ui, &vm.i18n.t("settings-apply"), tokens).clicked() {
                     edit.apply(vm.runtime());
                 }
@@ -86,30 +91,34 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
     }
 }
 
-fn toolbar(ui: &mut Ui, vm: &mut AppViewModel, edit: &mut RuleEditor) {
+fn toolbar(ui: &mut Ui, vm: &mut AppViewModel, edit: &mut RuleEditor, tokens: &DesignTokens) {
     ui.horizontal_wrapped(|ui| {
-        ui.heading(vm.i18n.t("groups-title"));
-        if ui.button(vm.i18n.t("groups-add")).clicked() {
+        // Shares the title's line: the editor below needs the height in small windows.
+        ui.label(dialog::title_text(&vm.i18n.t("groups-title"), tokens));
+        ui.add_space(tokens.spacing_md);
+        let button = |ui: &mut Ui, vm: &AppViewModel, key: &str| {
+            subtle_button(ui, &vm.i18n.t(key), false, tokens).clicked()
+        };
+        if button(ui, vm, "groups-add") {
             edit.add_group(&vm.i18n.t("groups-default"));
         }
         if ui
-            .add_enabled(
-                !edit.groups.is_empty(),
-                Button::new(vm.i18n.t("groups-add-rule")),
-            )
-            .clicked()
+            .add_enabled_ui(!edit.groups.is_empty(), |ui| {
+                button(ui, vm, "groups-add-rule")
+            })
+            .inner
         {
             edit.add_rule(&vm.i18n.t("groups-default-rule"));
         }
         ui.add_enabled_ui(!vm.files.busy(), |ui| {
             if vm.files.dialogs_available {
-                if ui.button(vm.i18n.t("groups-import")).clicked() {
+                if button(ui, vm, "groups-import") {
                     vm.load_file(LoadTarget::Rules(Arc::downgrade(&edit.token)));
                 }
                 let any = edit.groups.iter().any(|g| !g.rules.is_empty());
                 if ui
-                    .add_enabled(any, Button::new(vm.i18n.t("groups-export")))
-                    .clicked()
+                    .add_enabled_ui(any, |ui| button(ui, vm, "groups-export"))
+                    .inner
                 {
                     edit.transfer = Some(Transfer::export(edit.groups.clone()));
                 }
@@ -118,7 +127,7 @@ fn toolbar(ui: &mut Ui, vm: &mut AppViewModel, edit: &mut RuleEditor) {
             if defs
                 .iter()
                 .any(|d| matches!(d.key.source, RuleSource::Setting(_)))
-                && ui.button(vm.i18n.t("groups-copy")).clicked()
+                && button(ui, vm, "groups-copy")
             {
                 edit.transfer = Some(Transfer::from_settings(vm.i18n.t("groups-settings"), defs));
             }

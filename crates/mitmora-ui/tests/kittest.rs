@@ -214,6 +214,7 @@ mod layout_geometry {
 
     mod capture;
     mod detail;
+    mod dialogs;
     mod flows_page;
     mod notices;
     mod plugin_pages;

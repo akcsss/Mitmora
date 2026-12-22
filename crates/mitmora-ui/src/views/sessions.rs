@@ -1,7 +1,7 @@
 //! Profile session library, opened from the capture file menu.
 
-use egui::{Context, Id, Modal, RichText, ScrollArea, TextEdit, Ui};
-use mitmora_runtime::sessions::{Kind, Session};
+use egui::{Align, Button, Context, Layout, RichText, ScrollArea, TextEdit, Ui, vec2};
+use mitmora_runtime::sessions::{Flags, Kind, Session};
 
 use crate::i18n::I18n;
 use crate::model::{
@@ -9,6 +9,16 @@ use crate::model::{
     clock::{format_clock, local_time},
     format_size,
 };
+use crate::theme::DesignTokens;
+use crate::views::dialog;
+use crate::views::widgets::{CONTROL_HEIGHT, danger_button, row_divider, split_row, subtle_button};
+
+/// Height of the title, save, option and search rows around the entry list.
+const CHROME_HEIGHT: f32 = 230.0;
+/// Width reserved for the actions at the right of an entry.
+const CONTROLS_WIDTH: f32 = 340.0;
+/// Below this list width the actions move under the entry's title.
+const STACKED_WIDTH: f32 = 640.0;
 
 fn entry_title(i18n: &I18n, entry: &Session) -> String {
     match entry.kind {
@@ -18,21 +28,17 @@ fn entry_title(i18n: &I18n, entry: &Session) -> String {
     }
 }
 
-pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel) {
+pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) {
     let busy = vm.sessions.busy();
-    let dialog = Modal::new(Id::new("sessions")).show(ctx, |ui| {
-        ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 780.0));
-        ui.horizontal(|ui| {
-            ui.heading(vm.i18n.t("sessions-title"));
+    let dialog = dialog::dialog(ctx, "sessions", 780.0, tokens, |ui| {
+        let (title, close) = (vm.i18n.t("sessions-title"), vm.i18n.t("toast-close"));
+        if dialog::title_bar(ui, &title, &close, tokens, |ui| {
             if busy {
                 ui.spinner();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("×").clicked() {
-                    vm.sessions.visible = false;
-                }
-            });
-        });
+        }) {
+            vm.sessions.visible = false;
+        }
         ui.add_enabled_ui(!busy, |ui| {
             save_row(ui, vm);
             if let Some((_, name, count)) = vm.mock_session() {
@@ -55,9 +61,10 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel) {
                 }
                 ui.checkbox(&mut vm.recovery.drafts, vm.i18n.t("sessions-drafts"));
             });
-            ui.separator();
+            row_divider(ui, tokens);
             search_row(ui, vm);
-            let height = (ctx.content_rect().height() * 0.48).clamp(110.0, 520.0);
+            ui.add_space(tokens.spacing_sm);
+            let height = dialog::body_height(ctx, CHROME_HEIGHT, tokens).min(400.0);
             ScrollArea::vertical()
                 .id_salt("history")
                 .max_height(height)
@@ -66,7 +73,7 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel) {
                     if vm.sessions.hits.is_some() {
                         matches(ui, vm);
                     } else {
-                        entries(ui, vm);
+                        entries(ui, vm, tokens);
                     }
                 });
             if let Some(error) = &vm.sessions.error {
@@ -94,7 +101,7 @@ fn save_row(ui: &mut Ui, vm: &mut AppViewModel) {
                     FlowScope::All => ("scope-all", vm.runtime().store().len()),
                 };
                 let title = vm.i18n.t_with(key, &[("count", n as i64)]);
-                if ui.add_enabled(n > 0, egui::Button::new(title)).clicked() {
+                if ui.add_enabled(n > 0, Button::new(title)).clicked() {
                     vm.save_named_session(scope);
                     ui.close();
                 }
@@ -144,95 +151,149 @@ fn search_row(ui: &mut Ui, vm: &mut AppViewModel) {
     }
 }
 
-fn entries(ui: &mut Ui, vm: &mut AppViewModel) {
-    let mut update = None;
-    let mut mock = None;
-    let mut remove = None;
-    let mut open = None;
+/// What the user did to one library entry.
+enum EntryAction {
+    Open,
+    Mock,
+    Flags(Flags),
+    Remove,
+}
+
+fn entries(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
+    let mut chosen = None;
+    let i18n = &vm.i18n;
     let p = &mut vm.sessions;
-    for entry in p
+    let shown = p
         .entries
         .iter()
-        .filter(|s| !p.favorites || s.flags.favorite)
-    {
-        ui.push_id(&entry.id, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let mut selected = p.selected.contains(&entry.id);
-                if ui.checkbox(&mut selected, "").changed() {
-                    if selected {
-                        p.selected.insert(entry.id.clone());
-                    } else {
-                        p.selected.remove(&entry.id);
-                    }
-                }
-                let title = entry_title(&vm.i18n, entry);
-                if ui.add(egui::Button::new(title).truncate()).clicked() {
-                    open = Some(entry.id.clone());
-                }
-                let t = local_time(entry.flags.opened.max(entry.created) as f64 / 1000.0);
-                ui.label(
-                    RichText::new(format!(
-                        "{:04}-{:02}-{:02} {:02}:{:02} · {} · {}",
-                        t.year,
-                        t.month,
-                        t.day,
-                        t.hour,
-                        t.minute,
-                        entry.count,
-                        format_size(entry.bytes)
-                    ))
-                    .weak(),
-                );
-                if entry.kind == Kind::Named {
-                    if ui
-                        .button(vm.i18n.t("mock-use"))
-                        .on_hover_text(vm.i18n.t("mock-policy"))
-                        .clicked()
-                    {
-                        mock = Some(entry.id.clone());
-                    }
-                    let mut flags = entry.flags.clone();
-                    let pin = ui
-                        .selectable_label(flags.favorite, if flags.favorite { "★" } else { "☆" })
-                        .on_hover_text(vm.i18n.t("sessions-favorites"))
-                        .clicked();
-                    if pin {
-                        flags.favorite = !flags.favorite;
-                    }
-                    if ui
-                        .checkbox(&mut flags.mcp, "MCP")
-                        .on_hover_text(vm.i18n.t("sessions-share"))
-                        .changed()
-                        || pin
-                    {
-                        update = Some((entry.id.clone(), flags));
-                    }
-                }
-                if p.deleting.as_deref() == Some(&entry.id) {
-                    if ui.button(vm.i18n.t("sessions-confirm")).clicked() {
-                        remove = Some(entry.id.clone());
-                    }
-                    if ui.button(vm.i18n.t("plugin-cancel")).clicked() {
-                        p.deleting = None;
-                    }
-                } else if ui.small_button(vm.i18n.t("sessions-delete")).clicked() {
-                    p.deleting = Some(entry.id.clone());
-                }
+        .filter(|s| !p.favorites || s.flags.favorite);
+    for (index, entry) in shown.enumerate() {
+        if index > 0 {
+            ui.separator();
+        }
+        let mut selected = p.selected.contains(&entry.id);
+        let (selected_ref, deleting) = (&mut selected, &mut p.deleting);
+        let action = ui
+            .push_id(&entry.id, |ui| {
+                let mut left = |ui: &mut Ui| entry_summary(ui, i18n, entry, selected_ref, tokens);
+                let right = |ui: &mut Ui| entry_controls(ui, i18n, entry, deleting, tokens);
+                let layout = Layout::right_to_left(Align::Center);
+                let total = ui.available_width();
+                let (open, changed) = if total < STACKED_WIDTH {
+                    let open = left(ui);
+                    let row = vec2(total, CONTROL_HEIGHT);
+                    (open, ui.allocate_ui_with_layout(row, layout, right).inner)
+                } else {
+                    let left_width = total - CONTROLS_WIDTH - 16.0;
+                    split_row(ui, left_width, 16.0, CONTROL_HEIGHT, layout, left, right)
+                };
+                open.or(changed)
             })
-        });
+            .inner;
+        if selected {
+            p.selected.insert(entry.id.clone());
+        } else {
+            p.selected.remove(&entry.id);
+        }
+        if let Some(action) = action {
+            chosen = Some((entry.id.clone(), action));
+        }
     }
-    if let Some(id) = open {
-        vm.restore_session(id, 0);
+    match chosen {
+        Some((id, EntryAction::Open)) => vm.restore_session(id, 0),
+        Some((id, EntryAction::Mock)) => vm.activate_mock(id),
+        Some((id, EntryAction::Flags(flags))) => vm.update_session(id, flags.favorite, flags.mcp),
+        Some((id, EntryAction::Remove)) => vm.remove_session(id),
+        None => {}
     }
-    if let Some(id) = mock {
-        vm.activate_mock(id);
+}
+
+/// Selection box and title (opens the session) above its date and size.
+fn entry_summary(
+    ui: &mut Ui,
+    i18n: &I18n,
+    entry: &Session,
+    selected: &mut bool,
+    tokens: &DesignTokens,
+) -> Option<EntryAction> {
+    ui.horizontal_top(|ui| {
+        ui.checkbox(selected, "");
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let title = Button::new(entry_title(i18n, entry))
+                .frame_when_inactive(false)
+                .truncate();
+            let open = ui.add(title).clicked();
+            let t = local_time(entry.flags.opened.max(entry.created) as f64 / 1000.0);
+            let details = format!(
+                "{:04}-{:02}-{:02} {:02}:{:02} · {} · {}",
+                t.year,
+                t.month,
+                t.day,
+                t.hour,
+                t.minute,
+                entry.count,
+                format_size(entry.bytes)
+            );
+            ui.horizontal(|ui| {
+                // Line up with the title, which is inset by the button padding.
+                ui.add_space(ui.spacing().button_padding.x);
+                ui.label(RichText::new(details).small().color(tokens.text_muted));
+            });
+            open.then_some(EntryAction::Open)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// Actions of one entry from the right edge; deleting asks for confirmation in their place.
+fn entry_controls(
+    ui: &mut Ui,
+    i18n: &I18n,
+    entry: &Session,
+    deleting: &mut Option<String>,
+    tokens: &DesignTokens,
+) -> Option<EntryAction> {
+    let mut action = None;
+    if deleting.as_deref() == Some(&entry.id) {
+        if danger_button(ui, &i18n.t("sessions-confirm"), tokens).clicked() {
+            action = Some(EntryAction::Remove);
+        }
+        if subtle_button(ui, &i18n.t("plugin-cancel"), false, tokens).clicked() {
+            *deleting = None;
+        }
+        return action;
     }
-    if let Some((id, flags)) = update {
-        vm.update_session(id, flags.favorite, flags.mcp);
+    if subtle_button(ui, &i18n.t("sessions-delete"), false, tokens).clicked() {
+        *deleting = Some(entry.id.clone());
     }
-    if let Some(id) = remove {
-        vm.remove_session(id);
+    if entry.kind != Kind::Named {
+        return action;
     }
+    if subtle_button(ui, &i18n.t("mock-use"), false, tokens)
+        .on_hover_text(i18n.t("mock-policy"))
+        .clicked()
+    {
+        action = Some(EntryAction::Mock);
+    }
+    let mut flags = entry.flags.clone();
+    let mut changed = ui
+        .checkbox(&mut flags.mcp, "MCP")
+        .on_hover_text(i18n.t("sessions-share"))
+        .changed();
+    if ui
+        .selectable_label(flags.favorite, if flags.favorite { "★" } else { "☆" })
+        .on_hover_text(i18n.t("sessions-favorites"))
+        .clicked()
+    {
+        flags.favorite = !flags.favorite;
+        changed = true;
+    }
+    if changed {
+        action = Some(EntryAction::Flags(flags));
+    }
+    action
 }
 
 fn matches(ui: &mut Ui, vm: &mut AppViewModel) {
@@ -254,7 +315,10 @@ fn matches(ui: &mut Ui, vm: &mut AppViewModel) {
             hit.index + 1,
             hit.summary
         );
-        if ui.add(egui::Button::new(label).truncate()).clicked() {
+        if ui
+            .add(Button::new(label).frame_when_inactive(false).truncate())
+            .clicked()
+        {
             open = Some((entry.id.clone(), hit.index));
         }
     }

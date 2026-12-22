@@ -337,9 +337,9 @@ impl MitmoraApp {
         } else if self.vm.group_editor.is_some() {
             views::groups::show(ctx, &mut self.vm, &tokens);
         } else if self.vm.replay_queue.visible {
-            views::replay::show(ctx, &mut self.vm);
+            views::replay::show(ctx, &mut self.vm, &tokens);
         } else if self.vm.sessions.visible {
-            views::sessions::show(ctx, &mut self.vm);
+            views::sessions::show(ctx, &mut self.vm, &tokens);
         } else if self.vm.recording_editor.is_some() {
             views::recording::editor(ctx, &mut self.vm, &tokens);
         } else if self.vm.flow_review.is_some() {
@@ -348,7 +348,7 @@ impl MitmoraApp {
             views::diagnostics::show(ctx, &mut self.vm, &tokens);
         } else {
             views::plugin_jobs::show(ctx, &mut self.vm, &tokens);
-            views::plugin_actions::palette(ctx, &mut self.vm);
+            views::plugin_actions::palette(ctx, &mut self.vm, &tokens);
         }
         views::notices::show_toasts(ctx, &mut self.vm, &tokens);
         self.dispatch_file_work(ctx);

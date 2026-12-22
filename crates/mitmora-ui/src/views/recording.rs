@@ -2,11 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use egui::{ComboBox, Context, DragValue, Id, Modal, TextEdit, Ui};
+use egui::{ComboBox, Context, DragValue, TextEdit, Ui};
 use egui_phosphor::regular as icons;
 
 use crate::model::{AppViewModel, format_size};
 use crate::theme::DesignTokens;
+use crate::views::dialog;
 use crate::views::widgets::{primary_button, subtle_button};
 
 pub(super) fn sources(ui: &mut Ui, vm: &mut AppViewModel) {
@@ -69,21 +70,22 @@ pub(crate) fn editor(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens
     };
     let t = &vm.i18n;
     let stats = vm.runtime().store().usage();
-    let window = Modal::new(Id::new("record-settings")).show(ctx, |ui| {
-        ui.set_width(390.0_f32.min(ctx.content_rect().width() - 48.0));
-        ui.heading(t.t("record-settings"));
+    let window = dialog::dialog(ctx, "record-settings", 420.0, tokens, |ui| {
+        dialog::title(ui, &t.t("record-settings"), tokens);
         ui.checkbox(&mut draft.options.enabled, t.t("record-enabled"));
-        ui.label(t.t("record-filter"));
+        ui.add_space(tokens.spacing_sm);
+        dialog::note(ui, t.t("record-filter"), tokens);
         ui.add(
             TextEdit::singleline(&mut draft.options.filter)
                 .hint_text("~d example.org & ~u /api/")
                 .desired_width(f32::INFINITY),
         );
+        ui.add_space(tokens.spacing_sm);
         ui.horizontal(|ui| {
-            ui.label(t.t("record-limit"));
+            dialog::note(ui, t.t("record-limit"), tokens);
             ui.add(DragValue::new(&mut draft.options.max_flows).range(1..=usize::MAX));
         });
-        ui.label(t.t_text(
+        let usage = t.t_text(
             "record-usage",
             &[
                 ("count", &stats.flows.to_string()),
@@ -91,7 +93,8 @@ pub(crate) fn editor(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens
                 ("used", &format_size(stats.body_bytes as u64)),
                 ("budget", &format_size(stats.limits.max_body_bytes as u64)),
             ],
-        ));
+        );
+        dialog::note(ui, usage, tokens);
         if stats.flows > draft.options.max_flows {
             ui.colored_label(
                 tokens.warning_fg,
@@ -104,7 +107,7 @@ pub(crate) fn editor(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens
         if let Some(error) = &draft.error {
             ui.colored_label(tokens.error_fg, error);
         }
-        ui.horizontal(|ui| {
+        dialog::actions(ui, tokens, |ui| {
             if primary_button(ui, &t.t("record-apply"), tokens).clicked() {
                 return Some(true);
             }
@@ -113,7 +116,6 @@ pub(crate) fn editor(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens
             }
             None
         })
-        .inner
     });
     if window.should_close() || window.inner == Some(false) {
         return;

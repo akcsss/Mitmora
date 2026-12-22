@@ -1,19 +1,19 @@
 //! A single confirmation surface for toolbar, shortcut and context-menu actions.
 
-use egui::{Align, Button, Context, Id, Layout, Modal, RichText, Ui, vec2};
+use egui::{Context, Ui};
 
 use crate::model::review::{ExportTarget, FlowReview, ReviewSummary};
 use crate::model::{AppViewModel, format_size};
 use crate::theme::DesignTokens;
-use crate::views::widgets::{CONTROL_HEIGHT, primary_button, subtle_button};
+use crate::views::dialog;
+use crate::views::widgets::{danger_button, primary_button, subtle_button};
 use mitmora_runtime::BatchFormat;
 
 pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) {
     let Some(review) = vm.review_summary() else {
         return;
     };
-    let response = Modal::new(Id::new("flow-review")).show(ctx, |ui| {
-        ui.set_width((ctx.content_rect().width() - 64.0).clamp(240.0, 420.0));
+    let response = dialog::dialog(ctx, "flow-review", 420.0, tokens, |ui| {
         let t = &vm.i18n;
         match review {
             ReviewSummary::Clear {
@@ -21,9 +21,11 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
                 hidden,
                 intercepted,
             } => {
-                ui.heading(t.t_with("flows-clear-title", &[("count", total as i64)]));
+                let title = t.t_with("flows-clear-title", &[("count", total as i64)]);
+                dialog::title(ui, &title, tokens);
                 if hidden > 0 {
-                    ui.label(t.t_with("flows-clear-hidden", &[("count", hidden as i64)]));
+                    let hidden = t.t_with("flows-clear-hidden", &[("count", hidden as i64)]);
+                    dialog::note(ui, hidden, tokens);
                 }
                 if intercepted > 0 {
                     ui.colored_label(
@@ -31,7 +33,7 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
                         t.t_with("flows-clear-intercepted", &[("count", intercepted as i64)]),
                     );
                 }
-                ui.label(t.t("flows-clear-warning"));
+                dialog::note(ui, t.t("flows-clear-warning"), tokens);
             }
             ReviewSummary::Export(stats) => {
                 let plugin_exporters = vm.plugin_contributions.exporters.clone();
@@ -42,7 +44,8 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
                     ExportTarget::Builtin(format) => batch.count(*format),
                     ExportTarget::Plugin(_) => batch.count(BatchFormat::Mitm),
                 };
-                ui.heading(t.t_with("har-review-title", &[("count", count as i64)]));
+                let title = t.t_with("har-review-title", &[("count", count as i64)]);
+                dialog::title(ui, &title, tokens);
                 ui.horizontal_wrapped(|ui| {
                     for (choice, name) in [
                         (BatchFormat::Har, "HAR"),
@@ -57,38 +60,38 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
                         ui.selectable_value(target, ExportTarget::Plugin(exporter), label);
                     }
                 });
-                ui.label(t.t_text(
+                ui.add_space(tokens.spacing_sm);
+                let estimate = t.t_text(
                     "export-estimate",
                     &[
                         ("request", &format_size(batch.request_bytes)),
                         ("response", &format_size(batch.response_bytes)),
                     ],
-                ));
-                match target {
+                );
+                dialog::note(ui, estimate, tokens);
+                let summary = match target {
                     ExportTarget::Builtin(BatchFormat::Mitm) | ExportTarget::Plugin(_) => {
-                        ui.label(t.t_with("export-native", &[("count", stats.excluded as i64)]));
+                        t.t_with("export-native", &[("count", stats.excluded as i64)])
                     }
-                    ExportTarget::Builtin(_) => {
-                        ui.label(t.t_with(
-                            "har-review-summary",
-                            &[
-                                ("truncated", stats.truncated as i64),
-                                ("incomplete", stats.incomplete as i64),
-                                ("excluded", stats.excluded as i64),
-                            ],
-                        ));
-                    }
-                }
+                    ExportTarget::Builtin(_) => t.t_with(
+                        "har-review-summary",
+                        &[
+                            ("truncated", stats.truncated as i64),
+                            ("incomplete", stats.incomplete as i64),
+                            ("excluded", stats.excluded as i64),
+                        ],
+                    ),
+                };
+                dialog::note(ui, summary, tokens);
                 if stats.truncated > 0 {
                     ui.colored_label(tokens.warning_fg, t.t("har-review-truncated"));
                 }
                 if stats.incomplete > 0 {
-                    ui.label(t.t("har-review-incomplete"));
+                    dialog::note(ui, t.t("har-review-incomplete"), tokens);
                 }
             }
         }
-        ui.add_space(12.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        dialog::actions(ui, tokens, |ui| {
             if confirm_button(ui, vm, review, tokens) {
                 Some(true)
             } else if subtle_button(ui, &t.t("plugin-cancel"), false, tokens).clicked() {
@@ -97,7 +100,6 @@ pub(crate) fn show(ctx: &Context, vm: &mut AppViewModel, tokens: &DesignTokens) 
                 None
             }
         })
-        .inner
     });
     match response.inner {
         Some(true) => vm.confirm_flow_review(),
@@ -114,17 +116,9 @@ fn confirm_button(
     tokens: &DesignTokens,
 ) -> bool {
     match review {
-        ReviewSummary::Clear { .. } => ui
-            .add(
-                Button::new(
-                    RichText::new(vm.i18n.t("flows-confirm-clear"))
-                        .color(tokens.error_fg)
-                        .strong(),
-                )
-                .fill(tokens.error_bg)
-                .min_size(vec2(0.0, CONTROL_HEIGHT)),
-            )
-            .clicked(),
+        ReviewSummary::Clear { .. } => {
+            danger_button(ui, &vm.i18n.t("flows-confirm-clear"), tokens).clicked()
+        }
         ReviewSummary::Export(_) => {
             let can_save = match &vm.flow_review {
                 Some(FlowReview::Export(batch, ExportTarget::Builtin(format))) => {
