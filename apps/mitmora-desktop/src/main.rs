@@ -304,6 +304,20 @@ fn restore_proxy_if_dirty() -> anyhow::Result<()> {
 }
 
 fn main() -> std::process::ExitCode {
+    // Called by the uninstallers before they remove files (docs/PACKAGING.md §6). There may be
+    // nobody to answer a dialog, so they get to know about a failure from the exit code.
+    if std::env::args().any(|arg| arg == "--restore-proxy") {
+        return match restore_proxy_if_dirty() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(err) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "cannot restore the system proxy: {err:#}"
+                );
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
@@ -337,12 +351,6 @@ fn run() -> anyhow::Result<()> {
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
-    }
-
-    // Support `--restore-proxy` invoked by the NSIS uninstaller before removing files
-    // (docs/PACKAGING.md §6).
-    if args.iter().any(|a| a == "--restore-proxy") {
-        return restore_proxy_if_dirty();
     }
 
     init_logging()?;

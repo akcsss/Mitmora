@@ -46,6 +46,15 @@
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
 
+    <!-- Before the program goes, it gives back a system proxy it still holds. An upgrade leaves
+         that to the new version. The proxy belongs to the user, so this runs as the user. -->
+    <CustomAction Id="RestoreProxy" FileRef="DesktopExe" ExeCommand="--restore-proxy"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="RestoreProxy" Before="RemoveFiles"
+              Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
     <WixVariable Id="WixUILicenseRtf" Value="packaging/license.rtf" />
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.LaunchApp)" />
