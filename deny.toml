@@ -1,4 +1,4 @@
-# cargo-deny configuration. See docs/ROADMAP.md M0 and CLAUDE.md "新增第三方依赖前".
+# cargo-deny configuration. See docs/ARCHITECTURE.md §7 before adding a dependency.
 
 [graph]
 all-features = true

@@ -15,7 +15,7 @@ Prerequisite: `cargo install cargo-deny --locked`.
 
 ## 规范摘要 / Guidelines
 
-- **单向分层 / Layering**：依赖方向由 `cargo xtask check-layers` 在 CI 中强制校验（规则定义于 `xtask/src/layers/`）。
+- **单向分层 / Layering**：依赖方向由 `cargo xtask check-layers` 在 CI 中强制校验（规则与各部分的职责见[架构文档](docs/ARCHITECTURE.md)）。
 - **测试 / Testing**：新功能和 bug 修复需配套回归测试；测试不得修改本机真实系统代理、证书库或用户数据目录。Windows 上默认不监听局域网地址，以免防火墙逐个询问测试程序；CI 会测这部分，本地需要时设置环境变量 `MITMORA_TEST_LAN=1`。
 - **新依赖 / Dependencies**：确认维护状态与许可证（需符合 `deny.toml` 白名单），并在 PR 中说明原因。
 - **语言 / Language**：代码、注释、提交信息使用英文；界面文本统一通过 `crates/mitmora-ui/assets/locales/` 管理。
