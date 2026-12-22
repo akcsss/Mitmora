@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The release workflow runs these checks on the tagged commit.
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -53,6 +55,10 @@ jobs:
       - run: cargo xtask check-layers
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
+      # A workspace of its own that is only run by hand, so nothing else notices when it breaks.
+      - name: check fuzz targets
+        if: runner.os == 'Linux'
+        run: cargo check --manifest-path fuzz/Cargo.toml
 
   coverage:
     name: coverage (ubuntu-24.04)
@@ -82,7 +88,7 @@ jobs:
 
   benchmark:
     name: benchmark (windows-2025)
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref_type == 'branch'
     continue-on-error: true
     timeout-minutes: 45
     runs-on: windows-2025

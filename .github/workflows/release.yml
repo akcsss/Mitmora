@@ -64,6 +64,11 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+  # The checks of the tagged commit. For pull requests ci.yml runs by itself.
+  checks:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: build (${{ matrix.os }})
     needs: verify
@@ -144,7 +149,7 @@ jobs:
   draft:
     name: draft release
     if: github.event_name == 'push'
-    needs: assemble
+    needs: [assemble, checks]
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:

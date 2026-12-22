@@ -1,6 +1,7 @@
 //! `cargo xtask ci`: the full local check that must pass before claiming a change is done.
 //!
-//! Mirrors `.github/workflows/ci.yml`: formatting, layering, clippy, tests and cargo-deny.
+//! Mirrors `.github/workflows/ci.yml`: formatting, layering, clippy, tests, fuzz targets and
+//! cargo-deny.
 
 use std::path::Path;
 use std::process::Command;
@@ -39,6 +40,11 @@ fn checks(root: &Path) -> Result<()> {
         root,
         &cargo,
         &["test", "--workspace", "--all-features", "--locked"],
+    )?;
+    exec(
+        root,
+        &cargo,
+        &["check", "--manifest-path", "fuzz/Cargo.toml"],
     )?;
     let deny_installed = Command::new(&cargo)
         .args(["deny", "--version"])
