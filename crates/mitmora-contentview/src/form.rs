@@ -5,6 +5,7 @@
 
 use mitmora_model::urlencoded;
 
+use crate::lines::Lines;
 use crate::{ContentView, Error, Line, Metadata, Span, TokenKind, View};
 
 /// Renders `application/x-www-form-urlencoded` bodies as decoded `key = value` pairs.
@@ -33,7 +34,7 @@ impl ContentView for UrlEncodedView {
     fn render(&self, data: &[u8], _meta: &Metadata<'_>) -> Result<View, Error> {
         let text = std::str::from_utf8(data)
             .map_err(|_| Error::Decode("URL-encoded form is not valid UTF-8".into()))?;
-        let lines = urlencoded::parse_pairs(text)
+        let lines: Lines = urlencoded::parse_pairs(text)
             .into_iter()
             .map(|(key, value)| {
                 Line::new(vec![
@@ -43,7 +44,7 @@ impl ContentView for UrlEncodedView {
                 ])
             })
             .collect();
-        Ok(View::new("URL-encoded form", lines))
+        Ok(View::new("URL-encoded form", lines.into_vec()))
     }
 }
 
@@ -92,8 +93,11 @@ impl ContentView for MultipartView {
             ));
         }
 
-        let mut lines = Vec::new();
+        let mut lines = Lines::default();
         for (index, part) in parts.iter().enumerate() {
+            if lines.is_full() {
+                break;
+            }
             if index > 0 {
                 lines.push(Line::plain(""));
             }
@@ -137,7 +141,7 @@ impl ContentView for MultipartView {
                 ]));
             }
         }
-        Ok(View::new("Multipart form", lines))
+        Ok(View::new("Multipart form", lines.into_vec()))
     }
 }
 

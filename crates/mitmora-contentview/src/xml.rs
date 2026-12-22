@@ -1,5 +1,6 @@
 //! XML and HTML lightweight formatter and syntax highlighter.
 
+use crate::lines::Lines;
 use crate::{ContentView, Error, Line, Metadata, Span, TokenKind, View};
 
 /// Pretty-prints and highlights XML and HTML bodies.
@@ -43,12 +44,12 @@ impl ContentView for XmlHtmlView {
     fn render(&self, data: &[u8], _meta: &Metadata<'_>) -> Result<View, Error> {
         let text = std::str::from_utf8(data)
             .map_err(|_| Error::Decode("XML/HTML body is not valid UTF-8".into()))?;
-        let mut lines = Vec::new();
+        let mut lines = Lines::default();
         let mut depth = 0usize;
         let bytes = text.as_bytes();
         let mut i = 0;
 
-        while i < bytes.len() {
+        while i < bytes.len() && !lines.is_full() {
             if bytes[i] == b'<' {
                 if text[i..].starts_with("<!--") {
                     let end = text[i + 4..]
@@ -89,7 +90,7 @@ impl ContentView for XmlHtmlView {
             }
         }
 
-        Ok(View::new("XML/HTML", lines))
+        Ok(View::new("XML/HTML", lines.into_vec()))
     }
 }
 

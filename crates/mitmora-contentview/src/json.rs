@@ -6,6 +6,7 @@
 
 use serde::de::IgnoredAny;
 
+use crate::lines::Lines;
 use crate::{ContentView, Error, Line, Metadata, SourceRow, Span, TokenKind, View};
 
 /// Pretty-prints JSON payloads with token highlighting.
@@ -42,31 +43,28 @@ impl ContentView for JsonView {
     }
 
     fn render(&self, data: &[u8], _meta: &Metadata<'_>) -> Result<View, Error> {
-        // serde_json checks the syntax (and nesting depth); the tree is then read in order.
+        // serde_json checks the syntax (and nesting depth); the text is then laid out in order.
         serde_json::from_slice::<IgnoredAny>(data)
             .map_err(|err| Error::Decode(format!("invalid JSON: {err}")))?;
         let text = std::str::from_utf8(data)
             .map_err(|err| Error::Decode(format!("invalid JSON: {err}")))?;
-        let mut parser = Parser {
+        let mut renderer = Renderer {
             text,
             pos: 0,
+            depth: 0,
             rows: Vec::new(),
+            lines: Lines::default(),
+            line: Vec::new(),
         };
-        parser.begin_row();
-        let value = parser
+        renderer.begin_row();
+        renderer
             .value()
             .ok_or_else(|| Error::Decode("invalid JSON".into()))?;
-        let mut lines = Vec::new();
-        let mut current = Vec::new();
-        format_value(&value, 0, &mut current, &mut lines);
-        if !current.is_empty() {
-            lines.push(Line::new(current));
-        }
-        debug_assert_eq!(parser.rows.len(), lines.len());
+        renderer.end_line();
         Ok(View {
             description: "JSON".into(),
-            lines,
-            source_rows: parser.rows,
+            lines: renderer.lines.into_vec(),
+            source_rows: renderer.rows,
         })
     }
 }
@@ -82,45 +80,39 @@ fn trim_ascii_start(mut data: &[u8]) -> &[u8] {
     data
 }
 
-fn push_indent(spans: &mut Vec<Span>, depth: usize) {
-    if depth > 0 {
-        spans.push(Span::new(TokenKind::Plain, "  ".repeat(depth)));
-    }
-}
-
-/// A JSON value with members in payload order and numbers as written.
-enum Node<'a> {
-    Null,
-    Bool(bool),
-    Number(&'a str),
-    /// The string literal as written, quotes included.
-    String(&'a str),
-    Array(Vec<Node<'a>>),
-    Object(Vec<(&'a str, Node<'a>)>),
-}
-
-/// Reads JSON already validated by serde_json; `None` only if the two disagree.
-struct Parser<'a> {
+/// Lays out JSON already validated by serde_json, with members in payload order and numbers as
+/// written. Its methods return `None` only if the two disagree.
+struct Renderer<'a> {
     text: &'a str,
     pos: usize,
+    depth: usize,
+    /// One row per line, the current one included.
     rows: Vec<SourceRow>,
+    lines: Lines,
+    /// The spans of the current line.
+    line: Vec<Span>,
 }
 
-impl<'a> Parser<'a> {
+impl<'a> Renderer<'a> {
+    /// Starts the line of the next token.
     fn begin_row(&mut self) {
         self.skip_ws();
-        self.rows.push(SourceRow {
-            offset: self.pos,
-            end: None,
-        });
+        self.start_line(self.pos);
     }
 
-    fn close_row(&mut self, start: usize) {
-        self.rows[start].end = Some(self.rows.len());
-        self.rows.push(SourceRow {
-            offset: self.pos - 1,
-            end: None,
-        });
+    fn start_line(&mut self, offset: usize) {
+        self.rows.push(SourceRow { offset, end: None });
+        if self.depth > 0 {
+            self.push(TokenKind::Plain, "  ".repeat(self.depth));
+        }
+    }
+
+    fn end_line(&mut self) {
+        self.lines.push(Line::new(std::mem::take(&mut self.line)));
+    }
+
+    fn push(&mut self, kind: TokenKind, text: impl Into<String>) {
+        self.line.push(Span::new(kind, text));
     }
 
     fn skip_ws(&mut self) {
@@ -134,45 +126,103 @@ impl<'a> Parser<'a> {
     }
 
     fn eat(&mut self, byte: u8) -> bool {
-        if self.peek() == Some(byte) {
-            self.pos += 1;
-            true
-        } else {
-            false
-        }
+        let found = self.peek() == Some(byte);
+        self.pos += usize::from(found);
+        found
     }
 
-    fn value(&mut self) -> Option<Node<'a>> {
+    fn value(&mut self) -> Option<()> {
         match self.peek()? {
-            b'{' => self.object(),
-            b'[' => self.array(),
-            b'"' => self.string().map(Node::String),
-            b't' => self.word("true").map(|()| Node::Bool(true)),
-            b'f' => self.word("false").map(|()| Node::Bool(false)),
-            b'n' => self.word("null").map(|()| Node::Null),
-            _ => self.number().map(Node::Number),
+            b'{' => self.container(["{", "}"], Self::member),
+            b'[' => self.container(["[", "]"], Self::value),
+            b'"' => {
+                let literal = self.string()?;
+                self.push(TokenKind::String, display_string(literal));
+                Some(())
+            }
+            b't' => self.word("true", TokenKind::Bool),
+            b'f' => self.word("false", TokenKind::Bool),
+            b'n' => self.word("null", TokenKind::Null),
+            _ => self.number(),
         }
     }
 
-    fn word(&mut self, word: &str) -> Option<()> {
-        self.text[self.pos..]
-            .starts_with(word)
-            .then(|| self.pos += word.len())
+    fn member(&mut self) -> Option<()> {
+        let key = self.string()?;
+        self.push(TokenKind::Key, display_string(key));
+        if !self.eat(b':') {
+            return None;
+        }
+        self.push(TokenKind::Punctuation, ": ");
+        self.value()
     }
 
-    fn number(&mut self) -> Option<&'a str> {
-        let start = self.pos;
-        let rest = &self.text.as_bytes()[start..];
+    /// Lays out an array or object, one item per line. Leaves off, still open, once the view is
+    /// full.
+    fn container(
+        &mut self,
+        [open, close]: [&'static str; 2],
+        item: fn(&mut Self) -> Option<()>,
+    ) -> Option<()> {
+        let end = close.as_bytes()[0];
+        self.pos += 1;
+        if self.eat(end) {
+            self.push(TokenKind::Punctuation, format!("{open}{close}"));
+            return Some(());
+        }
+        self.push(TokenKind::Punctuation, open);
+        let start = self.rows.len() - 1;
+        self.depth += 1;
+        loop {
+            self.end_line();
+            if self.lines.is_full() {
+                return Some(());
+            }
+            self.begin_row();
+            item(self)?;
+            if self.lines.is_full() {
+                return Some(());
+            }
+            if self.eat(end) {
+                break;
+            }
+            if !self.eat(b',') {
+                return None;
+            }
+            self.push(TokenKind::Punctuation, ",");
+        }
+        self.end_line();
+        self.depth -= 1;
+        self.rows[start].end = Some(self.rows.len());
+        self.start_line(self.pos - 1);
+        self.push(TokenKind::Punctuation, close);
+        Some(())
+    }
+
+    fn word(&mut self, word: &'static str, kind: TokenKind) -> Option<()> {
+        if !self.text[self.pos..].starts_with(word) {
+            return None;
+        }
+        self.pos += word.len();
+        self.push(kind, word);
+        Some(())
+    }
+
+    fn number(&mut self) -> Option<()> {
+        let rest = &self.text[self.pos..];
         let len = rest
-            .iter()
+            .bytes()
             .take_while(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E'))
             .count();
-        (len > 0).then(|| {
-            self.pos += len;
-            &self.text[start..start + len]
-        })
+        if len == 0 {
+            return None;
+        }
+        self.pos += len;
+        self.push(TokenKind::Number, &rest[..len]);
+        Some(())
     }
 
+    /// Reads a string literal, quotes included.
     fn string(&mut self) -> Option<&'a str> {
         let start = self.pos;
         let bytes = self.text.as_bytes();
@@ -189,50 +239,6 @@ impl<'a> Parser<'a> {
         }
         None
     }
-
-    fn array(&mut self) -> Option<Node<'a>> {
-        self.pos += 1;
-        let mut items = Vec::new();
-        if self.eat(b']') {
-            return Some(Node::Array(items));
-        }
-        let start = self.rows.len() - 1;
-        loop {
-            self.begin_row();
-            items.push(self.value()?);
-            if self.eat(b']') {
-                self.close_row(start);
-                return Some(Node::Array(items));
-            }
-            if !self.eat(b',') {
-                return None;
-            }
-        }
-    }
-
-    fn object(&mut self) -> Option<Node<'a>> {
-        self.pos += 1;
-        let mut members = Vec::new();
-        if self.eat(b'}') {
-            return Some(Node::Object(members));
-        }
-        let start = self.rows.len() - 1;
-        loop {
-            self.begin_row();
-            let key = self.string()?;
-            if !self.eat(b':') {
-                return None;
-            }
-            members.push((key, self.value()?));
-            if self.eat(b'}') {
-                self.close_row(start);
-                return Some(Node::Object(members));
-            }
-            if !self.eat(b',') {
-                return None;
-            }
-        }
-    }
 }
 
 /// A string literal re-encoded the way mitmproxy shows it (escapes such as `\u00e9`
@@ -242,55 +248,4 @@ fn display_string(literal: &str) -> String {
         .ok()
         .and_then(|text| serde_json::to_string(&text).ok())
         .unwrap_or_else(|| literal.to_owned())
-}
-
-fn format_value(value: &Node<'_>, depth: usize, current: &mut Vec<Span>, lines: &mut Vec<Line>) {
-    match value {
-        Node::Null => current.push(Span::new(TokenKind::Null, "null")),
-        Node::Bool(b) => current.push(Span::new(
-            TokenKind::Bool,
-            if *b { "true" } else { "false" },
-        )),
-        Node::Number(n) => current.push(Span::new(TokenKind::Number, *n)),
-        Node::String(s) => current.push(Span::new(TokenKind::String, display_string(s))),
-        Node::Array(items) => {
-            if items.is_empty() {
-                current.push(Span::new(TokenKind::Punctuation, "[]"));
-                return;
-            }
-            current.push(Span::new(TokenKind::Punctuation, "["));
-            lines.push(Line::new(std::mem::take(current)));
-            for (index, item) in items.iter().enumerate() {
-                push_indent(current, depth + 1);
-                format_value(item, depth + 1, current, lines);
-                if index + 1 < items.len() {
-                    current.push(Span::new(TokenKind::Punctuation, ","));
-                }
-                lines.push(Line::new(std::mem::take(current)));
-            }
-            push_indent(current, depth);
-            current.push(Span::new(TokenKind::Punctuation, "]"));
-        }
-        Node::Object(map) => {
-            if map.is_empty() {
-                current.push(Span::new(TokenKind::Punctuation, "{}"));
-                return;
-            }
-            current.push(Span::new(TokenKind::Punctuation, "{"));
-            lines.push(Line::new(std::mem::take(current)));
-            let len = map.len();
-            for (index, (key, val)) in map.iter().enumerate() {
-                push_indent(current, depth + 1);
-                current.push(Span::new(TokenKind::Key, display_string(key)));
-                current.push(Span::new(TokenKind::Punctuation, ": "));
-                format_value(val, depth + 1, current, lines);
-                if index + 1 < len {
-                    current.push(Span::new(TokenKind::Punctuation, ","));
-                }
-                lines.push(Line::new(std::mem::take(current)));
-            }
-            push_indent(current, depth);
-            current.push(Span::new(TokenKind::Punctuation, "}"));
-        }
-    }
 }

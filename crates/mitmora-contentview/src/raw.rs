@@ -1,5 +1,6 @@
 //! Raw text and hexadecimal dump content views.
 
+use crate::lines::Lines;
 use crate::{ContentView, Error, Line, Metadata, Span, TokenKind, View};
 
 /// Renders the body as UTF-8 text (lossy for invalid byte sequences).
@@ -29,14 +30,12 @@ impl ContentView for RawView {
 
     fn render(&self, data: &[u8], _meta: &Metadata<'_>) -> Result<View, Error> {
         let text = String::from_utf8_lossy(data);
-        let lines = if text.is_empty() {
-            Vec::new()
-        } else {
-            text.split('\n')
-                .map(|line| Line::plain(line.strip_suffix('\r').unwrap_or(line)))
-                .collect()
-        };
-        Ok(View::new("Raw", lines))
+        let lines: Lines = text
+            .split('\n')
+            .filter(|_| !text.is_empty())
+            .map(|line| Line::plain(line.strip_suffix('\r').unwrap_or(line)))
+            .collect();
+        Ok(View::new("Raw", lines.into_vec()))
     }
 }
 
@@ -61,39 +60,53 @@ impl ContentView for HexView {
     }
 
     fn render(&self, data: &[u8], _meta: &Metadata<'_>) -> Result<View, Error> {
-        let mut lines = Vec::with_capacity(data.len().div_ceil(16));
-        for (row, chunk) in data.chunks(16).enumerate() {
-            let offset = format!("{:08x}  ", row * 16);
-            let mut hex = String::with_capacity(49);
-            for i in 0..16 {
-                if i == 8 {
-                    hex.push(' ');
-                }
-                if let Some(byte) = chunk.get(i) {
-                    use std::fmt::Write as _;
-                    let _ = write!(hex, "{byte:02x} ");
-                } else {
-                    hex.push_str("   ");
-                }
-            }
-            let mut ascii = String::with_capacity(chunk.len() + 3);
-            ascii.push_str(" |");
-            for &byte in chunk {
-                if (0x20..=0x7e).contains(&byte) {
-                    ascii.push(byte as char);
-                } else {
-                    ascii.push('.');
-                }
-            }
-            ascii.push('|');
-            lines.push(Line::new(vec![
-                Span::new(TokenKind::Offset, offset),
-                Span::new(TokenKind::Hex, hex),
-                Span::new(TokenKind::Plain, ascii),
-            ]));
-        }
-        Ok(View::new("Hex Dump", lines))
+        let lines: Lines = data.chunks(16).enumerate().map(hex_line).collect();
+        Ok(View::new("Hex Dump", lines.into_vec()))
     }
+}
+
+fn hex_line((row, chunk): (usize, &[u8])) -> Line {
+    use std::fmt::Write as _;
+
+    let offset = format!("{:08x}  ", row * 16);
+    let mut hex = String::with_capacity(49);
+    for i in 0..16 {
+        if i == 8 {
+            hex.push(' ');
+        }
+        if let Some(byte) = chunk.get(i) {
+            let _ = write!(hex, "{byte:02x} ");
+        } else {
+            hex.push_str("   ");
+        }
+    }
+    let mut ascii = String::with_capacity(chunk.len() + 3);
+    ascii.push_str(" |");
+    for &byte in chunk {
+        if (0x20..=0x7e).contains(&byte) {
+            ascii.push(byte as char);
+        } else {
+            ascii.push('.');
+        }
+    }
+    ascii.push('|');
+    Line::new(vec![
+        Span::new(TokenKind::Offset, offset),
+        Span::new(TokenKind::Hex, hex),
+        Span::new(TokenKind::Plain, ascii),
+    ])
+}
+
+/// `bytes` as one hexadecimal number.
+pub(crate) fn hex_inline(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(bytes.len() * 2 + 2);
+    out.push_str("0x");
+    for &byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 /// Returns whether a sample of `data` looks like UTF-8 text without control bytes.

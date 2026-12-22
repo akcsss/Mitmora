@@ -1,5 +1,7 @@
 //! Pure-Rust MessagePack content view.
 
+use crate::lines::Lines;
+use crate::raw::hex_inline;
 use crate::{ContentView, Error, Line, Metadata, Span, TokenKind, View};
 
 /// Maximum nesting depth for MessagePack arrays and maps (NFR-SEC-003).
@@ -29,289 +31,290 @@ impl ContentView for MsgPackView {
     }
 
     fn render(&self, data: &[u8], _meta: &Metadata<'_>) -> Result<View, Error> {
-        let mut cursor = data;
-        let value = decode_value(&mut cursor, 0)?;
-        if !cursor.is_empty() {
+        let mut renderer = Renderer {
+            reader: Reader(data),
+            lines: Lines::default(),
+            line: Vec::new(),
+        };
+        renderer.value(0)?;
+        renderer.end_line();
+        let rest = renderer.reader.0;
+        if !renderer.lines.is_full() && !rest.is_empty() {
             return Err(Error::Decode(format!(
                 "trailing {} byte(s) after MessagePack value",
-                cursor.len()
+                rest.len()
             )));
         }
-        let mut lines = Vec::new();
-        let mut current = Vec::new();
-        format_value(&value, 0, &mut current, &mut lines);
-        if !current.is_empty() {
-            lines.push(Line::new(current));
-        }
-        Ok(View::new("MsgPack", lines))
+        Ok(View::new("MsgPack", renderer.lines.into_vec()))
     }
 }
 
-enum MsgPackValue {
+/// A value, or the start of an array or map.
+enum Token<'a> {
     Nil,
     Bool(bool),
     Int(i64),
     Uint(u64),
     Float(f64),
-    Str(String),
-    Bin(Vec<u8>),
-    Ext(i8, Vec<u8>),
-    Array(Vec<MsgPackValue>),
-    Map(Vec<(MsgPackValue, MsgPackValue)>),
+    Str(&'a [u8]),
+    Bin(&'a [u8]),
+    Ext(i8, usize),
+    /// Followed by this many values.
+    Array(usize),
+    /// Followed by this many keys, each with its value.
+    Map(usize),
 }
 
-fn take<'a>(data: &mut &'a [u8], len: usize) -> Result<&'a [u8], Error> {
-    if data.len() < len {
-        return Err(Error::Decode(
-            "unexpected EOF in MessagePack payload".into(),
-        ));
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], Error> {
+        let (head, tail) = self
+            .0
+            .split_at_checked(len)
+            .ok_or_else(|| Error::Decode("unexpected EOF in MessagePack payload".into()))?;
+        self.0 = tail;
+        Ok(head)
     }
-    let (head, tail) = data.split_at(len);
-    *data = tail;
-    Ok(head)
-}
 
-fn take_u8(data: &mut &[u8]) -> Result<u8, Error> {
-    Ok(take(data, 1)?[0])
-}
-
-fn take_u16(data: &mut &[u8]) -> Result<u16, Error> {
-    let b = take(data, 2)?;
-    Ok(u16::from_be_bytes([b[0], b[1]]))
-}
-
-fn take_u32(data: &mut &[u8]) -> Result<u32, Error> {
-    let b = take(data, 4)?;
-    Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-}
-
-fn take_u64(data: &mut &[u8]) -> Result<u64, Error> {
-    let b = take(data, 8)?;
-    Ok(u64::from_be_bytes([
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-    ]))
-}
-
-fn decode_value(data: &mut &[u8], depth: usize) -> Result<MsgPackValue, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Decode("MessagePack nesting exceeds limit".into()));
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+        let mut bytes = [0; N];
+        bytes.copy_from_slice(self.take(N)?);
+        Ok(bytes)
     }
-    let marker = take_u8(data)?;
-    match marker {
-        0x00..=0x7f => Ok(MsgPackValue::Uint(u64::from(marker))),
-        0xe0..=0xff => Ok(MsgPackValue::Int(i64::from(marker as i8))),
-        0x80..=0x8f => decode_map(data, usize::from(marker & 0x0f), depth),
-        0x90..=0x9f => decode_array(data, usize::from(marker & 0x0f), depth),
-        0xa0..=0xbf => decode_str(data, usize::from(marker & 0x1f)),
-        0xc0 => Ok(MsgPackValue::Nil),
-        0xc2 => Ok(MsgPackValue::Bool(false)),
-        0xc3 => Ok(MsgPackValue::Bool(true)),
-        0xc4 => {
-            let len = usize::from(take_u8(data)?);
-            Ok(MsgPackValue::Bin(take(data, len)?.to_vec()))
-        }
-        0xc5 => {
-            let len = usize::from(take_u16(data)?);
-            Ok(MsgPackValue::Bin(take(data, len)?.to_vec()))
-        }
-        0xc6 => {
-            let len = take_u32(data)? as usize;
-            Ok(MsgPackValue::Bin(take(data, len)?.to_vec()))
-        }
-        0xc7 => {
-            let len = usize::from(take_u8(data)?);
-            decode_ext(data, len)
-        }
-        0xc8 => {
-            let len = usize::from(take_u16(data)?);
-            decode_ext(data, len)
-        }
-        0xc9 => {
-            let len = take_u32(data)? as usize;
-            decode_ext(data, len)
-        }
-        0xca => Ok(MsgPackValue::Float(f64::from(f32::from_bits(take_u32(
-            data,
-        )?)))),
-        0xcb => Ok(MsgPackValue::Float(f64::from_bits(take_u64(data)?))),
-        0xcc => Ok(MsgPackValue::Uint(u64::from(take_u8(data)?))),
-        0xcd => Ok(MsgPackValue::Uint(u64::from(take_u16(data)?))),
-        0xce => Ok(MsgPackValue::Uint(u64::from(take_u32(data)?))),
-        0xcf => Ok(MsgPackValue::Uint(take_u64(data)?)),
-        0xd0 => Ok(MsgPackValue::Int(i64::from(take_u8(data)? as i8))),
-        0xd1 => Ok(MsgPackValue::Int(i64::from(take_u16(data)? as i16))),
-        0xd2 => Ok(MsgPackValue::Int(i64::from(take_u32(data)? as i32))),
-        0xd3 => Ok(MsgPackValue::Int(take_u64(data)? as i64)),
-        0xd4 => decode_ext(data, 1),
-        0xd5 => decode_ext(data, 2),
-        0xd6 => decode_ext(data, 4),
-        0xd7 => decode_ext(data, 8),
-        0xd8 => decode_ext(data, 16),
-        0xd9 => {
-            let len = usize::from(take_u8(data)?);
-            decode_str(data, len)
-        }
-        0xda => {
-            let len = usize::from(take_u16(data)?);
-            decode_str(data, len)
-        }
-        0xdb => {
-            let len = take_u32(data)? as usize;
-            decode_str(data, len)
-        }
-        0xdc => {
-            let len = usize::from(take_u16(data)?);
-            decode_array(data, len, depth)
-        }
-        0xdd => {
-            let len = take_u32(data)? as usize;
-            decode_array(data, len, depth)
-        }
-        0xde => {
-            let len = usize::from(take_u16(data)?);
-            decode_map(data, len, depth)
-        }
-        0xdf => {
-            let len = take_u32(data)? as usize;
-            decode_map(data, len, depth)
-        }
-        0xc1 => Err(Error::Decode("invalid MessagePack marker 0xc1".into())),
-    }
-}
 
-fn decode_str(data: &mut &[u8], len: usize) -> Result<MsgPackValue, Error> {
-    let bytes = take(data, len)?;
-    let s = String::from_utf8_lossy(bytes).into_owned();
-    Ok(MsgPackValue::Str(s))
-}
-
-fn decode_ext(data: &mut &[u8], len: usize) -> Result<MsgPackValue, Error> {
-    let kind = take_u8(data)? as i8;
-    let payload = take(data, len)?.to_vec();
-    Ok(MsgPackValue::Ext(kind, payload))
-}
-
-fn decode_array(data: &mut &[u8], len: usize, depth: usize) -> Result<MsgPackValue, Error> {
-    if len > data.len() {
-        return Err(Error::Decode(
-            "MessagePack array exceeds remaining bytes".into(),
-        ));
+    /// Reads an unsigned big-endian integer of `N` bytes.
+    fn uint<const N: usize>(&mut self) -> Result<u64, Error> {
+        let bytes = self.array::<N>()?;
+        Ok(bytes
+            .iter()
+            .fold(0, |value, &byte| value << 8 | u64::from(byte)))
     }
-    let mut items = Vec::with_capacity(len.min(1024));
-    for _ in 0..len {
-        items.push(decode_value(data, depth + 1)?);
-    }
-    Ok(MsgPackValue::Array(items))
-}
 
-fn decode_map(data: &mut &[u8], len: usize, depth: usize) -> Result<MsgPackValue, Error> {
-    if len.saturating_mul(2) > data.len() {
-        return Err(Error::Decode(
-            "MessagePack map exceeds remaining bytes".into(),
-        ));
+    /// Reads a length of `N` bytes.
+    fn len<const N: usize>(&mut self) -> Result<usize, Error> {
+        usize::try_from(self.uint::<N>()?)
+            .map_err(|_| Error::Decode("MessagePack length overflow".into()))
     }
-    let mut entries = Vec::with_capacity(len.min(1024));
-    for _ in 0..len {
-        let k = decode_value(data, depth + 1)?;
-        let v = decode_value(data, depth + 1)?;
-        entries.push((k, v));
-    }
-    Ok(MsgPackValue::Map(entries))
-}
 
-fn push_indent(spans: &mut Vec<Span>, depth: usize) {
-    if depth > 0 {
-        spans.push(Span::new(TokenKind::Plain, "  ".repeat(depth)));
-    }
-}
-
-fn format_key(value: &MsgPackValue) -> String {
-    match value {
-        MsgPackValue::Str(s) => serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\"")),
-        MsgPackValue::Int(n) => n.to_string(),
-        MsgPackValue::Uint(n) => n.to_string(),
-        MsgPackValue::Bool(b) => b.to_string(),
-        MsgPackValue::Nil => "null".into(),
-        MsgPackValue::Float(f) => f.to_string(),
-        MsgPackValue::Bin(b) => format!("<bin:{} bytes>", b.len()),
-        MsgPackValue::Ext(t, b) => format!("<ext({t}):{} bytes>", b.len()),
-        MsgPackValue::Array(a) => format!("<array:{}>", a.len()),
-        MsgPackValue::Map(m) => format!("<map:{}>", m.len()),
-    }
-}
-
-fn format_value(
-    value: &MsgPackValue,
-    depth: usize,
-    current: &mut Vec<Span>,
-    lines: &mut Vec<Line>,
-) {
-    match value {
-        MsgPackValue::Nil => current.push(Span::new(TokenKind::Null, "null")),
-        MsgPackValue::Bool(b) => current.push(Span::new(
-            TokenKind::Bool,
-            if *b { "true" } else { "false" },
-        )),
-        MsgPackValue::Int(n) => current.push(Span::new(TokenKind::Number, n.to_string())),
-        MsgPackValue::Uint(n) => current.push(Span::new(TokenKind::Number, n.to_string())),
-        MsgPackValue::Float(f) => current.push(Span::new(TokenKind::Number, f.to_string())),
-        MsgPackValue::Str(s) => {
-            let encoded = serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\""));
-            current.push(Span::new(TokenKind::String, encoded));
-        }
-        MsgPackValue::Bin(b) => {
-            let mut hex = String::with_capacity(b.len() * 2 + 2);
-            hex.push_str("0x");
-            for &byte in b {
-                use std::fmt::Write as _;
-                let _ = write!(hex, "{byte:02x}");
+    fn token(&mut self) -> Result<Token<'a>, Error> {
+        let marker = self.array::<1>()?[0];
+        Ok(match marker {
+            0x00..=0x7f => Token::Uint(u64::from(marker)),
+            0xe0..=0xff => Token::Int(i64::from(marker as i8)),
+            0x80..=0x8f => self.map(usize::from(marker & 0x0f))?,
+            0x90..=0x9f => self.list(usize::from(marker & 0x0f))?,
+            0xa0..=0xbf => Token::Str(self.take(usize::from(marker & 0x1f))?),
+            0xc0 => Token::Nil,
+            0xc1 => return Err(Error::Decode("invalid MessagePack marker 0xc1".into())),
+            0xc2 => Token::Bool(false),
+            0xc3 => Token::Bool(true),
+            0xc4 => {
+                let len = self.len::<1>()?;
+                Token::Bin(self.take(len)?)
             }
-            current.push(Span::new(TokenKind::Hex, hex));
-        }
-        MsgPackValue::Ext(kind, b) => {
-            current.push(Span::new(
-                TokenKind::Comment,
-                format!("ext(type={kind}, len={})", b.len()),
+            0xc5 => {
+                let len = self.len::<2>()?;
+                Token::Bin(self.take(len)?)
+            }
+            0xc6 => {
+                let len = self.len::<4>()?;
+                Token::Bin(self.take(len)?)
+            }
+            0xc7 => {
+                let len = self.len::<1>()?;
+                self.ext(len)?
+            }
+            0xc8 => {
+                let len = self.len::<2>()?;
+                self.ext(len)?
+            }
+            0xc9 => {
+                let len = self.len::<4>()?;
+                self.ext(len)?
+            }
+            0xca => Token::Float(f64::from(f32::from_be_bytes(self.array()?))),
+            0xcb => Token::Float(f64::from_be_bytes(self.array()?)),
+            0xcc => Token::Uint(self.uint::<1>()?),
+            0xcd => Token::Uint(self.uint::<2>()?),
+            0xce => Token::Uint(self.uint::<4>()?),
+            0xcf => Token::Uint(self.uint::<8>()?),
+            0xd0 => Token::Int(i64::from(i8::from_be_bytes(self.array()?))),
+            0xd1 => Token::Int(i64::from(i16::from_be_bytes(self.array()?))),
+            0xd2 => Token::Int(i64::from(i32::from_be_bytes(self.array()?))),
+            0xd3 => Token::Int(i64::from_be_bytes(self.array()?)),
+            0xd4..=0xd8 => self.ext(1 << (marker - 0xd4))?,
+            0xd9 => {
+                let len = self.len::<1>()?;
+                Token::Str(self.take(len)?)
+            }
+            0xda => {
+                let len = self.len::<2>()?;
+                Token::Str(self.take(len)?)
+            }
+            0xdb => {
+                let len = self.len::<4>()?;
+                Token::Str(self.take(len)?)
+            }
+            0xdc => {
+                let len = self.len::<2>()?;
+                self.list(len)?
+            }
+            0xdd => {
+                let len = self.len::<4>()?;
+                self.list(len)?
+            }
+            0xde => {
+                let len = self.len::<2>()?;
+                self.map(len)?
+            }
+            0xdf => {
+                let len = self.len::<4>()?;
+                self.map(len)?
+            }
+        })
+    }
+
+    fn ext(&mut self, len: usize) -> Result<Token<'a>, Error> {
+        let kind = i8::from_be_bytes(self.array()?);
+        self.take(len)?;
+        Ok(Token::Ext(kind, len))
+    }
+
+    fn list(&self, len: usize) -> Result<Token<'a>, Error> {
+        if len > self.0.len() {
+            return Err(Error::Decode(
+                "MessagePack array exceeds remaining bytes".into(),
             ));
         }
-        MsgPackValue::Array(items) => {
-            if items.is_empty() {
-                current.push(Span::new(TokenKind::Punctuation, "[]"));
-                return;
-            }
-            current.push(Span::new(TokenKind::Punctuation, "["));
-            lines.push(Line::new(std::mem::take(current)));
-            for (index, item) in items.iter().enumerate() {
-                push_indent(current, depth + 1);
-                format_value(item, depth + 1, current, lines);
-                if index + 1 < items.len() {
-                    current.push(Span::new(TokenKind::Punctuation, ","));
-                }
-                lines.push(Line::new(std::mem::take(current)));
-            }
-            push_indent(current, depth);
-            current.push(Span::new(TokenKind::Punctuation, "]"));
+        Ok(Token::Array(len))
+    }
+
+    fn map(&self, len: usize) -> Result<Token<'a>, Error> {
+        if len.saturating_mul(2) > self.0.len() {
+            return Err(Error::Decode(
+                "MessagePack map exceeds remaining bytes".into(),
+            ));
         }
-        MsgPackValue::Map(entries) => {
-            if entries.is_empty() {
-                current.push(Span::new(TokenKind::Punctuation, "{}"));
-                return;
-            }
-            current.push(Span::new(TokenKind::Punctuation, "{"));
-            lines.push(Line::new(std::mem::take(current)));
-            let len = entries.len();
-            for (index, (k, v)) in entries.iter().enumerate() {
-                push_indent(current, depth + 1);
-                current.push(Span::new(TokenKind::Key, format_key(k)));
-                current.push(Span::new(TokenKind::Punctuation, ": "));
-                format_value(v, depth + 1, current, lines);
-                if index + 1 < len {
-                    current.push(Span::new(TokenKind::Punctuation, ","));
-                }
-                lines.push(Line::new(std::mem::take(current)));
-            }
-            push_indent(current, depth);
-            current.push(Span::new(TokenKind::Punctuation, "}"));
+        Ok(Token::Map(len))
+    }
+
+    /// Passes over the contents of an array or map used as a key.
+    fn skip(&mut self, mut values: usize) -> Result<(), Error> {
+        while values > 0 {
+            values -= 1;
+            values += match self.token()? {
+                Token::Array(len) => len,
+                Token::Map(len) => 2 * len,
+                _ => 0,
+            };
+        }
+        Ok(())
+    }
+}
+
+/// Lays out a value while reading it.
+struct Renderer<'a> {
+    reader: Reader<'a>,
+    lines: Lines,
+    /// The spans of the current line.
+    line: Vec<Span>,
+}
+
+impl Renderer<'_> {
+    fn end_line(&mut self) {
+        self.lines.push(Line::new(std::mem::take(&mut self.line)));
+    }
+
+    fn push(&mut self, kind: TokenKind, text: impl Into<String>) {
+        self.line.push(Span::new(kind, text));
+    }
+
+    fn indent(&mut self, depth: usize) {
+        if depth > 0 {
+            self.push(TokenKind::Plain, "  ".repeat(depth));
         }
     }
+
+    fn value(&mut self, depth: usize) -> Result<(), Error> {
+        if depth > MAX_DEPTH {
+            return Err(Error::Decode("MessagePack nesting exceeds limit".into()));
+        }
+        match self.reader.token()? {
+            Token::Nil => self.push(TokenKind::Null, "null"),
+            Token::Bool(b) => self.push(TokenKind::Bool, b.to_string()),
+            Token::Int(n) => self.push(TokenKind::Number, n.to_string()),
+            Token::Uint(n) => self.push(TokenKind::Number, n.to_string()),
+            Token::Float(n) => self.push(TokenKind::Number, n.to_string()),
+            Token::Str(s) => self.push(TokenKind::String, quoted(s)),
+            Token::Bin(bytes) => self.push(TokenKind::Hex, hex_inline(bytes)),
+            Token::Ext(kind, len) => {
+                self.push(TokenKind::Comment, format!("ext(type={kind}, len={len})"))
+            }
+            Token::Array(len) => return self.container(["[", "]"], len, depth, Self::value),
+            Token::Map(len) => return self.container(["{", "}"], len, depth, Self::entry),
+        }
+        Ok(())
+    }
+
+    fn entry(&mut self, depth: usize) -> Result<(), Error> {
+        let key = match self.reader.token()? {
+            Token::Nil => "null".into(),
+            Token::Bool(b) => b.to_string(),
+            Token::Int(n) => n.to_string(),
+            Token::Uint(n) => n.to_string(),
+            Token::Float(n) => n.to_string(),
+            Token::Str(s) => quoted(s),
+            Token::Bin(bytes) => format!("<bin:{} bytes>", bytes.len()),
+            Token::Ext(kind, len) => format!("<ext({kind}):{len} bytes>"),
+            Token::Array(len) => {
+                self.reader.skip(len)?;
+                format!("<array:{len}>")
+            }
+            Token::Map(len) => {
+                self.reader.skip(2 * len)?;
+                format!("<map:{len}>")
+            }
+        };
+        self.push(TokenKind::Key, key);
+        self.push(TokenKind::Punctuation, ": ");
+        self.value(depth)
+    }
+
+    /// Lays out an array or map, one item per line. Leaves off, still open, once the view is
+    /// full.
+    fn container(
+        &mut self,
+        [open, close]: [&'static str; 2],
+        len: usize,
+        depth: usize,
+        item: fn(&mut Self, usize) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.push(TokenKind::Punctuation, open);
+        if len == 0 {
+            self.push(TokenKind::Punctuation, close);
+            return Ok(());
+        }
+        self.end_line();
+        for index in 0..len {
+            if self.lines.is_full() {
+                return Ok(());
+            }
+            self.indent(depth + 1);
+            item(self, depth + 1)?;
+            if index + 1 < len {
+                self.push(TokenKind::Punctuation, ",");
+            }
+            self.end_line();
+        }
+        self.indent(depth);
+        self.push(TokenKind::Punctuation, close);
+        Ok(())
+    }
+}
+
+/// A string as a JSON literal, replacing invalid UTF-8.
+fn quoted(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    serde_json::to_string(&text).unwrap_or_else(|_| format!("\"{text}\""))
 }

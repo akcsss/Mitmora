@@ -18,6 +18,7 @@
 mod form;
 mod image;
 mod json;
+mod lines;
 mod msgpack;
 mod protobuf;
 mod raw;
@@ -25,6 +26,8 @@ mod web;
 mod xml;
 
 use std::sync::Arc;
+
+use mitmora_model::utf8_prefix;
 
 pub use form::{MultipartView, UrlEncodedView, multipart_header_ranges};
 pub use image::ImageView;
@@ -294,16 +297,17 @@ impl Registry {
         let view = self
             .get(id)
             .ok_or_else(|| Error::UnknownView(id.to_owned()))?;
-        let (shown, total) = bounded(data);
-        view.render(shown, meta).map(|view| finish(view, total))
+        let shown = utf8_prefix(data, MAX_RENDER_BYTES);
+        view.render(shown, meta)
+            .map(|view| finish(view, shown.len(), data.len()))
     }
 
     /// Automatically chooses the highest-priority view that successfully renders `data`,
     /// returning its id and rendered [`View`].
     pub fn render_auto(&self, data: &[u8], meta: &Metadata<'_>) -> (&'static str, View) {
-        let (shown, total) = bounded(data);
+        let shown = utf8_prefix(data, MAX_RENDER_BYTES);
         let (id, view) = self.render_auto_unbounded(shown, meta);
-        (id, finish(view, total))
+        (id, finish(view, shown.len(), data.len()))
     }
 
     fn render_auto_unbounded(&self, data: &[u8], meta: &Metadata<'_>) -> (&'static str, View) {
@@ -340,37 +344,25 @@ pub const MAX_RENDER_BYTES: usize = 2 << 20;
 /// Most lines a rendered view keeps.
 pub const MAX_RENDER_LINES: usize = 100_000;
 
-/// The part of `data` to render, and the full length when that is only a prefix.
-fn bounded(data: &[u8]) -> (&[u8], Option<usize>) {
-    if data.len() > MAX_RENDER_BYTES {
-        (&data[..MAX_RENDER_BYTES], Some(data.len()))
-    } else {
-        (data, None)
-    }
-}
-
-/// Caps the lines of `view` and says when only part of the body is shown.
-fn finish(mut view: View, total: Option<usize>) -> View {
+/// Caps the lines of `view` and says when only part of a body of `total` bytes is shown.
+fn finish(mut view: View, shown: usize, total: usize) -> View {
+    let note = |text| Line::new(vec![Span::new(TokenKind::Comment, text)]);
     if view.lines.len() > MAX_RENDER_LINES {
-        let dropped = view.lines.len() - MAX_RENDER_LINES;
         view.lines.truncate(MAX_RENDER_LINES);
         view.source_rows.truncate(MAX_RENDER_LINES);
-        view.lines.push(Line::new(vec![Span::new(
-            TokenKind::Comment,
-            format!("… {dropped} more lines not shown"),
-        )]));
+        view.lines.push(note(format!(
+            "… only the first {MAX_RENDER_LINES} lines are shown"
+        )));
     }
-    if let Some(total) = total {
+    if shown < total {
         view.description = format!(
             "{} (first {} KiB of {} KiB)",
             view.description,
             MAX_RENDER_BYTES / 1024,
             total.div_ceil(1024)
         );
-        view.lines.push(Line::new(vec![Span::new(
-            TokenKind::Comment,
-            format!("… {} more bytes not shown", total - MAX_RENDER_BYTES),
-        )]));
+        view.lines
+            .push(note(format!("… {} more bytes not shown", total - shown)));
     }
     view
 }

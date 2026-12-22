@@ -22,6 +22,7 @@ pub mod message_log;
 mod rules;
 pub mod status;
 mod tcp;
+mod text;
 pub mod urlencoded;
 mod websocket;
 
@@ -33,4 +34,5 @@ pub use message::{HTTP_2, Request, Response};
 pub use message_log::{MessageLog, Omitted};
 pub use rules::{NetworkEffects, RuleKey, RuleOutcome, RuleSource, RuleStage, RuleStep, RuleTrace};
 pub use tcp::{TcpFlow, TcpMessage, TransportFlow};
+pub use text::utf8_prefix;
 pub use websocket::{MessageKind, WebSocketData, WebSocketMessage};

@@ -1,6 +1,7 @@
 //! JavaScript and CSS lightweight beautifiers and syntax highlighters.
 
-use crate::{ContentView, Error, Line, Metadata, Span, TokenKind, View};
+use crate::lines::Lines;
+use crate::{ContentView, Error, Line, MAX_RENDER_LINES, Metadata, Span, TokenKind, View};
 
 /// Beautifies and highlights JavaScript bodies.
 #[derive(Debug, Default, Clone, Copy)]
@@ -35,8 +36,8 @@ impl ContentView for JavaScriptView {
         let text = std::str::from_utf8(data)
             .map_err(|_| Error::Decode("JavaScript body is not valid UTF-8".into()))?;
         let formatted = beautify_braces(text);
-        let lines = formatted.lines().map(highlight_js_line).collect();
-        Ok(View::new("JavaScript", lines))
+        let lines: Lines = formatted.lines().map(highlight_js_line).collect();
+        Ok(View::new("JavaScript", lines.into_vec()))
     }
 }
 
@@ -65,53 +66,77 @@ impl ContentView for CssView {
         let text = std::str::from_utf8(data)
             .map_err(|_| Error::Decode("CSS body is not valid UTF-8".into()))?;
         let formatted = beautify_braces(text);
-        let lines = formatted.lines().map(highlight_css_line).collect();
-        Ok(View::new("CSS", lines))
+        let lines: Lines = formatted.lines().map(highlight_css_line).collect();
+        Ok(View::new("CSS", lines.into_vec()))
     }
 }
 
-/// Simple brace-based beautifier that preserves string literals and comments.
+/// Text being laid out line by line.
+#[derive(Default)]
+struct Layout {
+    out: String,
+    depth: usize,
+    /// Whether the current line has content already.
+    in_line: bool,
+    lines: usize,
+}
+
+impl Layout {
+    /// Appends to the current line, which starts with the indentation.
+    fn push(&mut self, ch: char) {
+        if !self.in_line {
+            for _ in 0..self.depth {
+                self.out.push_str("  ");
+            }
+            self.in_line = true;
+        }
+        self.out.push(ch);
+    }
+
+    /// Ends the current line; an empty one is dropped.
+    fn end_line(&mut self) {
+        if self.in_line {
+            self.out.push('\n');
+            self.in_line = false;
+            self.lines += 1;
+        }
+    }
+}
+
+/// Simple brace-based beautifier that preserves string literals and comments. Stops at the
+/// number of lines a view shows.
 fn beautify_braces(source: &str) -> String {
-    let mut out = String::with_capacity(source.len() + source.len() / 8);
+    let mut layout = Layout::default();
     let mut chars = source.chars().peekable();
-    let mut depth = 0usize;
     let mut string_quote: Option<char> = None;
     let mut in_line_comment = false;
     let mut in_block_comment = false;
     let mut paren_depth = 0usize;
-    let mut at_line_start = true;
 
-    let push_indent = |out: &mut String, depth: usize| {
-        for _ in 0..depth {
-            out.push_str("  ");
-        }
-    };
-
-    while let Some(ch) = chars.next() {
+    while layout.lines <= MAX_RENDER_LINES
+        && let Some(ch) = chars.next()
+    {
         if in_line_comment {
-            out.push(ch);
             if ch == '\n' {
                 in_line_comment = false;
-                at_line_start = true;
+                layout.end_line();
+            } else {
+                layout.out.push(ch);
             }
             continue;
         }
         if in_block_comment {
-            out.push(ch);
-            if ch == '*' && chars.peek() == Some(&'/') {
-                if let Some(slash) = chars.next() {
-                    out.push(slash);
-                }
+            layout.out.push(ch);
+            if ch == '*' && chars.next_if_eq(&'/').is_some() {
+                layout.out.push('/');
                 in_block_comment = false;
             }
             continue;
         }
         if let Some(q) = string_quote {
-            out.push(ch);
+            layout.out.push(ch);
             if ch == '\\' {
-                if let Some(escaped) = chars.next() {
-                    out.push(escaped);
-                }
+                layout.out.extend(chars.next());
             } else if ch == q {
                 string_quote = None;
             }
@@ -120,97 +145,49 @@ fn beautify_braces(source: &str) -> String {
 
         match ch {
             '\r' => {}
-            '\n' => {
-                if !at_line_start {
-                    out.push('\n');
-                    at_line_start = true;
-                }
-            }
-            ' ' | '\t' if at_line_start => {}
-            '/' if chars.peek() == Some(&'/') => {
-                if at_line_start {
-                    push_indent(&mut out, depth);
-                    at_line_start = false;
-                }
-                out.push('/');
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
-                in_line_comment = true;
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                if at_line_start {
-                    push_indent(&mut out, depth);
-                    at_line_start = false;
-                }
-                out.push('/');
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
-                in_block_comment = true;
+            '\n' => layout.end_line(),
+            ' ' | '\t' if !layout.in_line => {}
+            '/' if matches!(chars.peek(), Some('/' | '*')) => {
+                layout.push(ch);
+                let kind = chars.next();
+                layout.out.extend(kind);
+                in_line_comment = kind == Some('/');
+                in_block_comment = !in_line_comment;
             }
             '"' | '\'' | '`' => {
-                if at_line_start {
-                    push_indent(&mut out, depth);
-                    at_line_start = false;
-                }
                 string_quote = Some(ch);
-                out.push(ch);
+                layout.push(ch);
             }
             '(' => {
-                if at_line_start {
-                    push_indent(&mut out, depth);
-                    at_line_start = false;
-                }
                 paren_depth += 1;
-                out.push(ch);
+                layout.push(ch);
             }
             ')' => {
                 paren_depth = paren_depth.saturating_sub(1);
-                out.push(ch);
+                layout.push(ch);
             }
             '{' => {
-                if at_line_start {
-                    push_indent(&mut out, depth);
-                }
-                out.push('{');
-                out.push('\n');
-                depth = (depth + 1).min(32);
-                at_line_start = true;
+                layout.push(ch);
+                layout.end_line();
+                layout.depth = (layout.depth + 1).min(32);
             }
             '}' => {
-                depth = depth.saturating_sub(1);
-                if !at_line_start {
-                    out.push('\n');
-                }
-                push_indent(&mut out, depth);
-                out.push('}');
+                layout.end_line();
+                layout.depth = layout.depth.saturating_sub(1);
+                layout.push(ch);
                 if !matches!(chars.peek(), Some(';' | ',' | ')' | '}')) {
-                    out.push('\n');
-                    at_line_start = true;
-                } else {
-                    at_line_start = false;
+                    layout.end_line();
                 }
             }
             ';' if paren_depth == 0 => {
-                if at_line_start {
-                    push_indent(&mut out, depth);
-                }
-                out.push(';');
-                out.push('\n');
-                at_line_start = true;
+                layout.push(ch);
+                layout.end_line();
             }
-            other => {
-                if at_line_start {
-                    push_indent(&mut out, depth);
-                    at_line_start = false;
-                }
-                out.push(other);
-            }
+            other => layout.push(other),
         }
     }
 
-    out
+    layout.out
 }
 
 const JS_KEYWORDS: &[&str] = &[

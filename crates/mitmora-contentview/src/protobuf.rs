@@ -6,13 +6,15 @@ use std::io::Read;
 
 use flate2::read::{DeflateDecoder, GzDecoder};
 
+use crate::lines::Lines;
+use crate::raw::hex_inline;
 use crate::{ContentView, Error, Line, Metadata, Span, TokenKind, View};
 
 /// Maximum nesting depth when decoding length-delimited submessages (NFR-SEC-003).
 const MAX_DEPTH: usize = 16;
 
-/// Maximum decompressed size for a single gRPC frame (16 MiB).
-const MAX_GRPC_FRAME_DECOMPRESSED: u64 = 16 << 20;
+/// Most bytes the compressed frames of one gRPC body are decompressed to, all together (16 MiB).
+const MAX_GRPC_DECOMPRESSED: u64 = 16 << 20;
 
 /// Renders raw Protocol Buffers wire data without a `.proto` schema.
 #[derive(Debug, Default, Clone, Copy)]
@@ -42,9 +44,9 @@ impl ContentView for ProtobufView {
     }
 
     fn render(&self, data: &[u8], _meta: &Metadata<'_>) -> Result<View, Error> {
-        let mut lines = Vec::new();
-        decode_message(data, 0, &mut lines)?;
-        Ok(View::new("Protobuf", lines))
+        let mut lines = Lines::default();
+        render_message(data, 0, &mut lines)?;
+        Ok(View::new("Protobuf", lines.into_vec()))
     }
 }
 
@@ -92,10 +94,11 @@ impl ContentView for GrpcView {
         };
 
         let encoding = meta.grpc_encoding.unwrap_or("identity");
-        let mut lines = Vec::new();
+        let mut lines = Lines::default();
+        let mut budget = MAX_GRPC_DECOMPRESSED;
         let mut frame_index = 0usize;
 
-        while !rest.is_empty() {
+        while !rest.is_empty() && !lines.is_full() {
             if rest.len() < 5 {
                 return Err(Error::Decode("truncated gRPC frame header".into()));
             }
@@ -122,7 +125,20 @@ impl ContentView for GrpcView {
 
             let decompressed;
             let frame_bytes = if is_compressed {
-                decompressed = decompress_grpc(payload, encoding)?;
+                decompressed = decompress_grpc(payload, encoding, budget + 1)?;
+                let size = decompressed.len() as u64;
+                if size > budget {
+                    let limit = MAX_GRPC_DECOMPRESSED >> 20;
+                    lines.push(Line::new(vec![Span::new(
+                        TokenKind::Comment,
+                        format!(
+                            "… message {frame_index} and later ones are not shown: the messages \
+                             decompress to more than {limit} MiB"
+                        ),
+                    )]));
+                    break;
+                }
+                budget -= size;
                 decompressed.as_slice()
             } else {
                 payload
@@ -157,7 +173,7 @@ impl ContentView for GrpcView {
                 if frame_bytes.is_empty() {
                     lines.push(Line::new(vec![Span::new(TokenKind::Comment, "<empty>")]));
                 } else {
-                    decode_message(frame_bytes, 0, &mut lines)?;
+                    render_message(frame_bytes, 0, &mut lines)?;
                 }
             }
         }
@@ -170,168 +186,170 @@ impl ContentView for GrpcView {
         } else {
             "gRPC"
         };
-        Ok(View::new(label, lines))
+        Ok(View::new(label, lines.into_vec()))
     }
 }
 
-fn decompress_grpc(data: &[u8], encoding: &str) -> Result<Vec<u8>, Error> {
+/// Decompresses at most `limit` bytes of a frame.
+fn decompress_grpc(data: &[u8], encoding: &str, limit: u64) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
-    match encoding.to_ascii_lowercase().as_str() {
-        "gzip" => {
-            GzDecoder::new(data)
-                .take(MAX_GRPC_FRAME_DECOMPRESSED + 1)
-                .read_to_end(&mut out)
-                .map_err(|err| Error::Decode(format!("gRPC gzip decode failed: {err}")))?;
-        }
-        "deflate" => {
-            DeflateDecoder::new(data)
-                .take(MAX_GRPC_FRAME_DECOMPRESSED + 1)
-                .read_to_end(&mut out)
-                .map_err(|err| Error::Decode(format!("gRPC deflate decode failed: {err}")))?;
-        }
-        "identity" | "" => out.extend_from_slice(data),
+    let read = match encoding.to_ascii_lowercase().as_str() {
+        "gzip" => GzDecoder::new(data).take(limit).read_to_end(&mut out),
+        "deflate" => DeflateDecoder::new(data).take(limit).read_to_end(&mut out),
+        "identity" | "" => data.take(limit).read_to_end(&mut out),
         other => {
             return Err(Error::Decode(format!(
                 "unsupported gRPC compression: {other}"
             )));
         }
-    }
-    if out.len() as u64 > MAX_GRPC_FRAME_DECOMPRESSED {
-        return Err(Error::Decode(
-            "decompressed gRPC frame exceeds limit".into(),
-        ));
-    }
+    };
+    read.map_err(|err| Error::Decode(format!("gRPC {encoding} decode failed: {err}")))?;
     Ok(out)
 }
 
-fn decode_message(mut data: &[u8], depth: usize, lines: &mut Vec<Line>) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Decode(
-            "protobuf nesting exceeds maximum depth".into(),
-        ));
-    }
-    let indent = "  ".repeat(depth);
-    while !data.is_empty() {
-        let tag = read_varint(&mut data)?;
-        let field_number = tag >> 3;
-        let wire_type = (tag & 0x07) as u8;
-        if field_number == 0 {
+/// A field in wire format.
+struct Field<'a> {
+    number: u64,
+    value: Value<'a>,
+}
+
+enum Value<'a> {
+    Varint(u64),
+    Fixed64([u8; 8]),
+    /// A string, bytes or a message.
+    Delimited(&'a [u8]),
+    Fixed32([u8; 4]),
+}
+
+/// Reads the fields of a message, up to the first error.
+struct Fields<'a>(&'a [u8]);
+
+impl<'a> Fields<'a> {
+    fn read(&mut self) -> Result<Field<'a>, Error> {
+        let data = &mut self.0;
+        let tag = read_varint(data)?;
+        let number = tag >> 3;
+        if number == 0 {
             return Err(Error::Decode("protobuf field number 0 is invalid".into()));
         }
-        match wire_type {
-            0 => {
-                let value = read_varint(&mut data)?;
-                let sint = zigzag_decode(value);
-                let mut spans = Vec::new();
-                if !indent.is_empty() {
-                    spans.push(Span::new(TokenKind::Plain, &indent));
-                }
-                spans.push(Span::new(TokenKind::Key, field_number.to_string()));
-                spans.push(Span::new(TokenKind::Punctuation, ": "));
-                spans.push(Span::new(TokenKind::Number, value.to_string()));
-                if sint != value as i64 {
-                    spans.push(Span::new(TokenKind::Comment, format!("  # sint: {sint}")));
-                }
-                lines.push(Line::new(spans));
-            }
-            1 => {
-                let bytes = take_bytes(&mut data, 8)?;
-                let raw = u64::from_le_bytes([
-                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                ]);
-                let float = f64::from_le_bytes([
-                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                ]);
-                let mut spans = Vec::new();
-                if !indent.is_empty() {
-                    spans.push(Span::new(TokenKind::Plain, &indent));
-                }
-                spans.push(Span::new(TokenKind::Key, field_number.to_string()));
-                spans.push(Span::new(TokenKind::Punctuation, ": "));
-                spans.push(Span::new(TokenKind::Number, format!("0x{raw:016x}")));
-                if float.is_finite() {
-                    spans.push(Span::new(
-                        TokenKind::Comment,
-                        format!("  # fixed64={raw}, double={float}"),
-                    ));
-                }
-                lines.push(Line::new(spans));
-            }
+        let value = match tag & 0x07 {
+            0 => Value::Varint(read_varint(data)?),
+            1 => Value::Fixed64(take_array(data)?),
             2 => {
-                let len = usize::try_from(read_varint(&mut data)?)
+                let len = usize::try_from(read_varint(data)?)
                     .map_err(|_| Error::Decode("protobuf length overflow".into()))?;
-                let slice = take_bytes(&mut data, len)?;
-                if let Ok(text) = std::str::from_utf8(slice)
-                    && !text
-                        .chars()
-                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-                {
-                    let mut spans = Vec::new();
-                    if !indent.is_empty() {
-                        spans.push(Span::new(TokenKind::Plain, &indent));
-                    }
-                    spans.push(Span::new(TokenKind::Key, field_number.to_string()));
-                    spans.push(Span::new(TokenKind::Punctuation, ": "));
-                    let escaped =
-                        serde_json::to_string(text).unwrap_or_else(|_| format!("\"{text}\""));
-                    spans.push(Span::new(TokenKind::String, escaped));
-                    lines.push(Line::new(spans));
-                    continue;
-                }
-                if !slice.is_empty() && depth < MAX_DEPTH {
-                    let mut nested = Vec::new();
-                    if decode_message(slice, depth + 1, &mut nested).is_ok() && !nested.is_empty() {
-                        let mut spans = Vec::new();
-                        if !indent.is_empty() {
-                            spans.push(Span::new(TokenKind::Plain, &indent));
-                        }
-                        spans.push(Span::new(TokenKind::Key, field_number.to_string()));
-                        spans.push(Span::new(TokenKind::Punctuation, ": {"));
-                        lines.push(Line::new(spans));
-                        lines.extend(nested);
-                        let mut close = Vec::new();
-                        if !indent.is_empty() {
-                            close.push(Span::new(TokenKind::Plain, &indent));
-                        }
-                        close.push(Span::new(TokenKind::Punctuation, "}"));
-                        lines.push(Line::new(close));
-                        continue;
-                    }
-                }
-                let mut spans = Vec::new();
-                if !indent.is_empty() {
-                    spans.push(Span::new(TokenKind::Plain, &indent));
-                }
-                spans.push(Span::new(TokenKind::Key, field_number.to_string()));
-                spans.push(Span::new(TokenKind::Punctuation, ": "));
-                spans.push(Span::new(TokenKind::Hex, format_hex_inline(slice)));
-                lines.push(Line::new(spans));
+                Value::Delimited(take_bytes(data, len)?)
             }
-            5 => {
-                let bytes = take_bytes(&mut data, 4)?;
-                let raw = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                let float = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                let mut spans = Vec::new();
-                if !indent.is_empty() {
-                    spans.push(Span::new(TokenKind::Plain, &indent));
-                }
-                spans.push(Span::new(TokenKind::Key, field_number.to_string()));
-                spans.push(Span::new(TokenKind::Punctuation, ": "));
-                spans.push(Span::new(TokenKind::Number, format!("0x{raw:08x}")));
-                if float.is_finite() {
-                    spans.push(Span::new(
-                        TokenKind::Comment,
-                        format!("  # fixed32={raw}, float={float}"),
-                    ));
-                }
-                lines.push(Line::new(spans));
-            }
+            5 => Value::Fixed32(take_array(data)?),
             other => {
                 return Err(Error::Decode(format!(
                     "unsupported protobuf wire type {other}"
                 )));
             }
+        };
+        Ok(Field { number, value })
+    }
+}
+
+impl<'a> Iterator for Fields<'a> {
+    type Item = Result<Field<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.0.is_empty() {
+            return None;
         }
+        let field = self.read();
+        if field.is_err() {
+            self.0 = &[];
+        }
+        Some(field)
+    }
+}
+
+/// What a length-delimited field most likely holds; the wire format does not tell.
+enum Content<'a> {
+    Text(&'a str),
+    Message,
+    Bytes,
+}
+
+impl<'a> Content<'a> {
+    fn of(data: &'a [u8]) -> Self {
+        let text = std::str::from_utf8(data).ok().filter(|text| {
+            !text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        });
+        // Messages give themselves away by control characters, except one that starts with a
+        // string as field 1: its tag is a line feed. Text can start with one as well, but then
+        // hardly ever reads as fields to its very end.
+        let maybe_message = text.is_none_or(|text| text.starts_with('\n'));
+        if maybe_message && !data.is_empty() && Fields(data).all(|field| field.is_ok()) {
+            return Self::Message;
+        }
+        text.map_or(Self::Bytes, Self::Text)
+    }
+}
+
+/// Lays out the fields of a message, one per line, until the view is full.
+fn render_message(data: &[u8], depth: usize, lines: &mut Lines) -> Result<(), Error> {
+    for field in Fields(data) {
+        if lines.is_full() {
+            break;
+        }
+        let Field { number, value } = field?;
+        let mut spans = Vec::with_capacity(5);
+        if depth > 0 {
+            spans.push(Span::new(TokenKind::Plain, "  ".repeat(depth)));
+        }
+        spans.push(Span::new(TokenKind::Key, number.to_string()));
+        spans.push(Span::new(TokenKind::Punctuation, ": "));
+        match value {
+            Value::Varint(value) => {
+                spans.push(Span::new(TokenKind::Number, value.to_string()));
+                let sint = zigzag_decode(value);
+                if sint != value as i64 {
+                    spans.push(Span::new(TokenKind::Comment, format!("  # sint: {sint}")));
+                }
+            }
+            Value::Fixed64(bytes) => {
+                let (raw, float) = (u64::from_le_bytes(bytes), f64::from_le_bytes(bytes));
+                spans.push(Span::new(TokenKind::Number, format!("0x{raw:016x}")));
+                if float.is_finite() {
+                    let note = format!("  # fixed64={raw}, double={float}");
+                    spans.push(Span::new(TokenKind::Comment, note));
+                }
+            }
+            Value::Fixed32(bytes) => {
+                let (raw, float) = (u32::from_le_bytes(bytes), f32::from_le_bytes(bytes));
+                spans.push(Span::new(TokenKind::Number, format!("0x{raw:08x}")));
+                if float.is_finite() {
+                    let note = format!("  # fixed32={raw}, float={float}");
+                    spans.push(Span::new(TokenKind::Comment, note));
+                }
+            }
+            Value::Delimited(data) => match Content::of(data) {
+                Content::Text(text) => {
+                    let quoted =
+                        serde_json::to_string(text).unwrap_or_else(|_| format!("\"{text}\""));
+                    spans.push(Span::new(TokenKind::String, quoted));
+                }
+                Content::Message if depth < MAX_DEPTH => {
+                    spans.push(Span::new(TokenKind::Punctuation, "{"));
+                    lines.push(Line::new(spans));
+                    render_message(data, depth + 1, lines)?;
+                    spans = Vec::with_capacity(2);
+                    if depth > 0 {
+                        spans.push(Span::new(TokenKind::Plain, "  ".repeat(depth)));
+                    }
+                    spans.push(Span::new(TokenKind::Punctuation, "}"));
+                }
+                Content::Message | Content::Bytes => {
+                    spans.push(Span::new(TokenKind::Hex, hex_inline(data)));
+                }
+            },
+        }
+        lines.push(Line::new(spans));
     }
     Ok(())
 }
@@ -362,18 +380,14 @@ fn take_bytes<'a>(data: &mut &'a [u8], len: usize) -> Result<&'a [u8], Error> {
     Ok(head)
 }
 
-fn zigzag_decode(value: u64) -> i64 {
-    ((value >> 1) as i64) ^ (-((value & 1) as i64))
+fn take_array<const N: usize>(data: &mut &[u8]) -> Result<[u8; N], Error> {
+    let mut bytes = [0; N];
+    bytes.copy_from_slice(take_bytes(data, N)?);
+    Ok(bytes)
 }
 
-fn format_hex_inline(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2 + 2);
-    out.push_str("0x");
-    for &b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+fn zigzag_decode(value: u64) -> i64 {
+    ((value >> 1) as i64) ^ (-((value & 1) as i64))
 }
 
 /// Standard base64 decoder (ignores ASCII whitespace) for `grpc-web-text`.
