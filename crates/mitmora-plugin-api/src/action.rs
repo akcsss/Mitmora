@@ -1,4 +1,4 @@
-//! Actions and action groups (FR-PLUG-005): commands that the interface places in menus,
+//! Actions and action groups: commands that the interface places in menus,
 //! toolbars and context menus, can bind to shortcuts and finds in the action search.
 //!
 //! An action is declared once and can appear in any number of groups.

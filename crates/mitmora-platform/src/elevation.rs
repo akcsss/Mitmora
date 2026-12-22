@@ -1,4 +1,4 @@
-//! Process elevation inspection (FR-SYS-005). It only reads and never causes a UAC prompt.
+//! Process elevation inspection. It only reads and never causes a UAC prompt.
 
 /// Queries process elevation state.
 pub trait Elevation: Send + Sync {

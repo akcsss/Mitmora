@@ -1,5 +1,5 @@
 //! Capture modes view-model: WireGuard (bind address, port, client QR/config) and Windows
-//! local process capture (FR-MODE-007/008/009).
+//! local process capture.
 //!
 //! Starting and stopping modes runs on the ambient Tokio runtime; results come back through a
 //! oneshot channel collected by [`AppViewModel::poll_capture_tasks`], so the UI thread never
@@ -61,7 +61,7 @@ impl CaptureKind {
     }
 }
 
-/// WireGuard listen address choice (FR-MODE-008).
+/// WireGuard listen address choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireGuardBind {
     /// One LAN IPv4 address (the default; works while a full-tunnel VPN is active).

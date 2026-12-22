@@ -1,5 +1,4 @@
-//! Resource plugin extension schemas (`mitmora.locale`, `mitmora.theme`, `mitmora.keymap`,
-//! FR-PLUG-011).
+//! Resource plugin extension schemas (`mitmora.locale`, `mitmora.theme`, `mitmora.keymap`).
 
 use std::collections::BTreeMap;
 

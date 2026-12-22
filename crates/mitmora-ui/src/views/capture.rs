@@ -1,5 +1,5 @@
 //! Capture page: HTTP proxy LAN access, WireGuard (bind address, port, start/stop, client QR)
-//! and Windows local process capture (process picker, start/stop) — FR-MODE-007/008/009.
+//! and Windows local process capture (process picker, start/stop).
 //!
 //! Drawing only records a [`CaptureAction`]; [`apply_action`] runs it once drawing is done.
 //! The client configuration (with its private key) is never rendered as text: it is offered

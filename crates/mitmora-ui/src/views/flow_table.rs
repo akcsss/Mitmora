@@ -1,5 +1,5 @@
 //! Virtual-scrolled flow table with method/status pill badges and a polished empty-state
-//! onboarding card when no flows have been captured yet (FR-VIEW-001, FR-VIEW-002).
+//! onboarding card when no flows have been captured yet.
 
 use egui::{CornerRadius, RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};

@@ -10,7 +10,7 @@ use crate::lines::Lines;
 use crate::raw::hex_inline;
 use crate::{ContentView, Error, Line, Metadata, Span, TokenKind, View};
 
-/// Maximum nesting depth when decoding length-delimited submessages (NFR-SEC-003).
+/// Maximum nesting depth when decoding length-delimited submessages.
 const MAX_DEPTH: usize = 16;
 
 /// Most bytes the compressed frames of one gRPC body are decompressed to, all together (16 MiB).
@@ -50,7 +50,7 @@ impl ContentView for ProtobufView {
     }
 }
 
-/// Renders gRPC and gRPC-Web framed payloads (FR-PROTO-010).
+/// Renders gRPC and gRPC-Web framed payloads.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GrpcView;
 

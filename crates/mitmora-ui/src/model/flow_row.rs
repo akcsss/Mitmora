@@ -1,9 +1,8 @@
-//! Pre-computed table row projection for fast virtual scrolling, filtering and sorting
-//! (FR-VIEW-001, FR-VIEW-002, NFR-PERF-004).
+//! Pre-computed table row projection for fast virtual scrolling, filtering and sorting.
 
 use mitmora_model::{Flow, FlowId};
 
-/// Quick filter pill categories (FR-VIEW-006).
+/// Quick filter pill categories.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize, serde::Serialize,
 )]

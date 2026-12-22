@@ -1,4 +1,4 @@
-//! Typed publish/subscribe message bus for plugins, UI and runtime events (ADR-0010).
+//! Typed publish/subscribe message bus for plugins, UI and runtime events.
 
 use std::sync::Arc;
 
@@ -38,7 +38,7 @@ pub enum BusEvent {
     },
     /// The host was replaced and consumers must refresh their contributions.
     PluginsReloaded,
-    /// A client TLS handshake failed (e.g. certificate pinning or untrusted CA, FR-TLS-006).
+    /// A client TLS handshake failed (e.g. certificate pinning or untrusted CA).
     TlsHandshakeFailed {
         /// Target destination host.
         host: String,

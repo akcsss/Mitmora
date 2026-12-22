@@ -1,5 +1,4 @@
-//! `.mitmora-plugin` zip packaging, permission preview, installation and uninstallation
-//! (ADR-0010 §5, FR-PLUG-010).
+//! `.mitmora-plugin` zip packaging, permission preview, installation and uninstallation.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -127,7 +126,7 @@ pub fn pack_plugin(source_dir: &Path, archive_path: &Path) -> Result<Descriptor,
 }
 
 /// Inspects a `.mitmora-plugin` archive without installing it, returning the permission summary
-/// and compatibility status for user confirmation (FR-PLUG-010).
+/// and compatibility status for user confirmation.
 pub fn inspect_archive(archive_path: &Path) -> Result<InstallPreview, PackageError> {
     let file = File::open(archive_path)?;
     let mut archive = ZipArchive::new(file)?;

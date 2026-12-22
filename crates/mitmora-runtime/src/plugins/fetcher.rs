@@ -1,5 +1,5 @@
 //! Lightweight HTTP/HTTPS client for permission-checked `mitmora.fetch` and explicit manual
-//! plugin repository index checks (ADR-0010 §4, FR-PLUG-008, FR-PLUG-014).
+//! plugin repository index checks.
 //!
 //! Uses only `tokio`, `tokio-rustls`, `rustls`, `http` and the HTTP/1 codec of the proxy
 //! (already in the runtime stack) so no extra HTTP client dependency is pulled into release

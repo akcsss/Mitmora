@@ -1,4 +1,4 @@
-//! Certificate onboarding page at `http://c.mitmora.com/` (FR-TLS-010).
+//! Certificate onboarding page at `http://c.mitmora.com/`.
 //!
 //! Serves a bilingual download page on `/` and the CA certificate at `/cert/pem` and
 //! `/cert/cer`. The default host is a real public name, so clients that resolve names

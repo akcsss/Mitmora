@@ -1,14 +1,14 @@
-//! Embedded MCP server for Mitmora (layer L5, ADR-0009, ADR-0010).
+//! Embedded MCP server for Mitmora (layer L5).
 //!
 //! Streamable HTTP server built on the official `rmcp` SDK (the only crate permitted to depend
 //! on `rmcp`). Talks to the backend solely through `mitmora-runtime` services and registers
 //! itself as the bundled `mitmora.mcp` plugin.
 //!
-//! Default security posture (NFR-SEC-001, FR-MCP-005):
+//! Default security posture:
 //! - Binds to `127.0.0.1` only.
 //! - Requires a Bearer access token by default.
 //! - Validates `Host` and `Origin` against loopback addresses.
-//! - Rejects high-risk options in `set_option` (FR-MCP-004).
+//! - Rejects high-risk options in `set_option`.
 //!
 //! See `docs/ARCHITECTURE.md` for the layering rules this crate follows.
 #![forbid(unsafe_code)]
@@ -47,7 +47,7 @@ pub enum Error {
     },
 }
 
-/// The bundled `mitmora.mcp` plugin descriptor (ADR-0010, FR-PLUG-004).
+/// The bundled `mitmora.mcp` plugin descriptor.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct McpPlugin;
 

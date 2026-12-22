@@ -1,5 +1,4 @@
-//! Modify Headers: sets or removes request and response headers (`modify_headers`,
-//! FR-RULE-003).
+//! Modify Headers: sets or removes request and response headers (`modify_headers`).
 //!
 //! Behaviour ported from mitmproxy `addons/modifyheaders.py` (v12.2.3, MIT).
 

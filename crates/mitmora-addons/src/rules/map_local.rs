@@ -1,4 +1,4 @@
-//! Map Local: answers requests from local files (`map_local`, FR-RULE-001).
+//! Map Local: answers requests from local files (`map_local`).
 //!
 //! Behaviour ported from mitmproxy `addons/maplocal.py` (v12.2.3, MIT), with these
 //! differences: a captured suffix starting with `/` is treated as relative (mitmproxy finds

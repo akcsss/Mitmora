@@ -1,6 +1,5 @@
 //! Appearance view-model: theme selection across built-in and plugin themes, keyboard shortcut
-//! schemes (`mitmora.keymap`) and loading plugin language packs (FR-UI-002, FR-UI-003,
-//! FR-PLUG-011).
+//! schemes (`mitmora.keymap`) and loading plugin language packs.
 
 use mitmora_runtime::{KeymapFile, PluginId, PluginService, Shortcut};
 
@@ -53,7 +52,7 @@ pub enum KeymapChoice {
 }
 
 impl AppViewModel {
-    /// Reloads plugin language packs, themes and keymaps from the runtime (FR-PLUG-011).
+    /// Reloads plugin language packs, themes and keymaps from the runtime.
     ///
     /// Keeps the active language, theme and keymap when they are still provided; otherwise falls
     /// back to the built-in defaults.

@@ -1,5 +1,5 @@
 /**
- * Mitmora Plugin API v1.2 — TypeScript type definitions (ADR-0010, FR-PLUG-015).
+ * Mitmora Plugin API v1.2 — TypeScript type definitions.
  *
  * Plugins run inside a sandboxed QuickJS runtime with no direct filesystem, process or raw socket
  * access. Every privileged capability must be declared under `permissions` in `plugin.json`.

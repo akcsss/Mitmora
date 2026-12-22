@@ -1,4 +1,4 @@
-//! Picking the processes to capture locally (FR-MODE-009).
+//! Picking the processes to capture locally.
 //!
 //! One application usually runs many processes, so the list is grouped by executable name.
 //! Checking an application captures all of its processes, including ones started later;

@@ -1,4 +1,4 @@
-//! Holding intercepted flows until someone resumes or kills them (FR-ACT-001).
+//! Holding intercepted flows until someone resumes or kills them.
 //!
 //! Behaviour ported from mitmproxy `flow.py` (`Flow.intercept`, `resume`, `wait_for_resume`)
 //! and `addons/proxyserver.py` (waiting after each hook), v12.2.3, MIT. mitmproxy edits the

@@ -1,4 +1,4 @@
-//! Relaying raw TCP connections and recording them as TCP flows (FR-PROTO-006).
+//! Relaying raw TCP connections and recording them as TCP flows.
 //!
 //! Behaviour ported from mitmproxy `proxy/layers/tcp.py` (v12.2.3, MIT): `tcp_start`, then
 //! `tcp_message` for every read (an addon may change the bytes before they are forwarded),

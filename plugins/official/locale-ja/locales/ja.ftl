@@ -461,7 +461,7 @@ plugin-repo-empty = カスタムリポジトリはありません
 plugin-repo-invalid = https://、http://、file:// で始まる完全なアドレスを入力してください
 plugin-repo-duplicate = このアドレスは既に一覧にあります
 
-# System integration (FR-SYS-001..005, FR-TLS-009)
+# System integration
 settings-system = システム
 settings-system-desc = システムプロキシ、HTTPS 証明書の信頼、ネットワーク上のデバイス
 toolbar-system-proxy = システムプロキシ
@@ -527,7 +527,7 @@ system-guide-title = セットアップガイド
 system-guide-desc = 初回起動時の手順をもう一度確認します
 system-guide-open = セットアップガイドを開く
 
-# First-run onboarding (FR-UI-005)
+# First-run onboarding
 onboarding-title = Mitmora へようこそ
 onboarding-subtitle = 3 つの手順で HTTP と HTTPS の通信を確認できるようになります
 onboarding-step-cert = HTTPS 証明書をインストールして信頼する
@@ -540,7 +540,7 @@ onboarding-proxy-addr = プロキシアドレス
 onboarding-skip = スキップ
 onboarding-finish = はじめる
 
-## Capture modes page (FR-MODE-007..009)
+## Capture modes page
 settings-capture = キャプチャモード
 settings-capture-desc = HTTP プロキシや WireGuard でほかのデバイスを接続するか、選んだローカルアプリをキャプチャします
 capture-start = 開始

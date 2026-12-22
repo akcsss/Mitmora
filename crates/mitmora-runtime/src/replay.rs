@@ -1,4 +1,4 @@
-//! Client replay (FR-ACT-002): sending recorded requests again.
+//! Client replay: sending recorded requests again.
 //!
 //! Behaviour ported from mitmproxy `addons/clientplayback.py` (v12.2.3, MIT): the same checks
 //! decide whether a flow can be replayed, and replays run one after another so that replaying

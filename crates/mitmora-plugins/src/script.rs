@@ -1,6 +1,6 @@
 //! Sandboxed QuickJS script runtime: one dedicated OS thread per script plugin, bounded memory,
 //! stack and per-call execution timeout, permission-gated `mitmora` API and automatic disable on
-//! repeated failures (ADR-0010 §4, FR-PLUG-006, FR-PLUG-008).
+//! repeated failures.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -100,7 +100,7 @@ pub(crate) fn is_read_only_eval() -> bool {
 pub const DEFAULT_MEMORY_LIMIT_BYTES: usize = 16 << 20;
 /// Default QuickJS stack limit per script plugin (512 KiB).
 pub const DEFAULT_STACK_LIMIT_BYTES: usize = 512 << 10;
-/// Default wall-clock timeout for hot-path script calls (100 ms, ADR-0010 §4).
+/// Default wall-clock timeout for hot-path script calls (100 ms).
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_millis(100);
 /// Default wall-clock timeout for non-hot-path tasks (actions, jobs, MCP, exporters, UI render).
 pub const DEFAULT_TASK_TIMEOUT: Duration = Duration::from_secs(10);

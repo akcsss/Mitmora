@@ -1,5 +1,5 @@
 //! Intercepts flows a filter selects, so the user can inspect and edit them before they go on
-//! (`intercept`, `intercept_active`, FR-ACT-001).
+//! (`intercept`, `intercept_active`).
 //!
 //! Behaviour ported from mitmproxy `addons/intercept.py` (v12.2.3, MIT) for requests and
 //! responses. The engine holds intercepted flows until its `FlowControl` resumes or kills

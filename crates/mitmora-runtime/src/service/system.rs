@@ -17,7 +17,7 @@ use tokio::sync::broadcast;
 use crate::plugins::catalog::{DownloadedArchive, PluginCatalog};
 use crate::service::ServiceError;
 
-/// Record of a client TLS handshake failure shown by the UI for one-click ignore (FR-TLS-006).
+/// Record of a client TLS handshake failure shown by the UI for one-click ignore.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TlsFailureRecord {
     /// Source IP of the client. Older records did not include a source.
@@ -75,7 +75,7 @@ impl PluginSummary {
     }
 }
 
-/// Live status of the operating system proxy integration (FR-SYS-001/002, FR-MODE-004).
+/// Live status of the operating system proxy integration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemProxyStatus {
@@ -150,7 +150,7 @@ pub trait SystemService: Send + Sync {
     /// Directory holding Mitmora's data (CA, `wireguard.conf`, plugins); `None` when ephemeral.
     fn data_dir(&self) -> Option<PathBuf>;
 
-    /// Whether first-run onboarding should be presented to the user (FR-UI-005).
+    /// Whether first-run onboarding should be presented to the user.
     fn needs_onboarding(&self) -> bool;
 
     /// Marks first-run onboarding as completed so it will not reappear automatically.
@@ -178,7 +178,7 @@ pub trait EventService: Send + Sync {
     fn publish(&self, event: BusEvent);
 }
 
-/// Full plugin inspection, resource query and dynamic lifecycle management (ADR-0010, FR-PLUG-*).
+/// Full plugin inspection, resource query and dynamic lifecycle management.
 pub trait PluginService: Send + Sync {
     /// Lists every plugin known to the host.
     fn plugins(&self) -> Vec<PluginSummary>;
@@ -189,7 +189,7 @@ pub trait PluginService: Send + Sync {
     /// Returns all active extensions for a validated [`ExtensionPointName`].
     fn extensions_by_name(&self, point: &ExtensionPointName) -> Vec<(PluginId, RawExtension)>;
 
-    /// Actions declared by loaded plugins (FR-PLUG-005), in load order.
+    /// Actions declared by loaded plugins, in load order.
     fn plugin_actions(&self) -> Vec<(PluginId, mitmora_plugin_api::Action)>;
 
     /// Loaded external Fluent locale packs (`mitmora.locale`).
@@ -245,7 +245,7 @@ pub trait PluginService: Send + Sync {
     /// Reloads all external plugins from disk dynamically, restarting their scripts.
     fn reload_plugins(&self);
 
-    /// Configured custom plugin repository index URLs (FR-PLUG-014).
+    /// Configured custom plugin repository index URLs.
     fn plugin_repositories(&self) -> Vec<String>;
 
     /// Updates the list of custom plugin repository index URLs.

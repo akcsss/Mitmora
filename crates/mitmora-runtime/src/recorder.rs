@@ -1,5 +1,4 @@
-//! The addon that records flow snapshots into the store and forwards events to the bus
-//! (ADR-0006, FR-TLS-006).
+//! The addon that records flow snapshots into the store and forwards events to the bus.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,7 +13,7 @@ use crate::{FlowRecording, service::TlsFailureRecord};
 /// Maximum number of recent TLS client handshake failures kept in memory.
 const MAX_TLS_FAILURES: usize = 64;
 
-/// Shared bounded list of recent client TLS handshake failures (FR-TLS-006).
+/// Shared bounded list of recent client TLS handshake failures.
 #[derive(Debug, Default)]
 pub(crate) struct TlsFailureLog {
     records: Mutex<Vec<TlsFailureRecord>>,

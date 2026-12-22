@@ -1,4 +1,4 @@
-//! Declarative UI component schema for plugins (ADR-0010 §3 & §6).
+//! Declarative UI component schema for plugins.
 //!
 //! Plugins never draw `egui` directly; they emit a tree of [`UiNode`] values that `mitmora-ui`
 //! renders using the active design tokens.

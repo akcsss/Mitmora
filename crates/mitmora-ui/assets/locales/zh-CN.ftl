@@ -453,7 +453,7 @@ plugin-repo-empty = 尚未添加自定义仓库
 plugin-repo-invalid = 请输入以 https://、http:// 或 file:// 开头的完整地址
 plugin-repo-duplicate = 这个地址已经在列表中
 
-# 系统集成（FR-SYS-001..005、FR-TLS-009）
+# 系统集成
 settings-system = 系统集成
 settings-system-desc = 系统代理、HTTPS 证书信任与局域网设备
 toolbar-system-proxy = 系统代理
@@ -519,7 +519,7 @@ system-guide-title = 新手引导
 system-guide-desc = 重新查看首次使用的设置步骤
 system-guide-open = 打开新手引导
 
-# 首次使用引导（FR-UI-005）
+# 首次使用引导
 onboarding-title = 欢迎使用 Mitmora
 onboarding-subtitle = 三步完成设置，开始查看 HTTP 与 HTTPS 流量
 onboarding-step-cert = 安装并信任 HTTPS 证书
@@ -532,7 +532,7 @@ onboarding-proxy-addr = 代理地址
 onboarding-skip = 跳过
 onboarding-finish = 开始使用
 
-## Capture modes page (FR-MODE-007..009)
+## Capture modes page
 settings-capture = 抓包方式
 settings-capture-desc = 其他设备通过 HTTP 代理或 WireGuard 接入，也可抓取本机指定进程
 capture-start = 启动

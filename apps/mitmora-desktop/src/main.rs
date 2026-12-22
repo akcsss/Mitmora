@@ -2,7 +2,7 @@
 //!
 //! Builds the runtime with bundled UI/MCP plugins and OS platform services (system proxy with
 //! crash recovery, certificate trust store, LAN discovery, single-instance lock, system tray and
-//! the per-user data directory), then opens the native `eframe` window (ADR-0009, FR-SYS-*).
+//! the per-user data directory), then opens the native `eframe` window.
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 

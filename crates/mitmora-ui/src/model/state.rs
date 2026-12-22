@@ -28,7 +28,7 @@ use crate::model::toast::Toasts;
 use crate::model::view_rows::RenderedBody;
 use crate::theme::ThemePreference;
 
-/// Snapshot of the embedded MCP server shown in the UI (FR-MCP-001/005).
+/// Snapshot of the embedded MCP server shown in the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpStatus {
     /// Whether the MCP server is currently running.
@@ -169,7 +169,7 @@ pub struct AppViewModel {
     pub theme_pref: ThemePreference,
     /// Selected plugin theme key ([`PluginTheme::key`]), overriding `theme_pref`.
     pub plugin_theme: Option<String>,
-    /// Themes contributed by resource plugins (FR-PLUG-011).
+    /// Themes contributed by resource plugins.
     pub plugin_themes: Vec<PluginTheme>,
     /// Selected plugin keymap key ([`PluginKeymap::key`]), overriding built-in shortcuts.
     pub plugin_keymap: Option<String>,
@@ -201,9 +201,9 @@ pub struct AppViewModel {
     pub query_text: String,
     /// Active mitmproxy filter expression input.
     pub filter_text: String,
-    /// Parse error (with column offset) for `filter_text`, if invalid (FR-VIEW-005).
+    /// Parse error (with column offset) for `filter_text`, if invalid.
     pub filter_error: Option<FilterParseError>,
-    /// Quick filter pill (FR-VIEW-006).
+    /// Quick filter pill.
     pub quick_filter: QuickFilter,
     /// Current source selection and user-defined display names.
     pub sources: super::recording::Sources,
@@ -212,7 +212,7 @@ pub struct AppViewModel {
     pub(crate) active_sockets_only: bool,
     pub(crate) messages: super::websocket::Inspector,
     pub(crate) json_trees: [super::json_tree::Outline; 2],
-    /// Full-text search input (FR-VIEW-007).
+    /// Full-text search input.
     pub search_text: String,
     pub(super) filter_matches: super::matches::Matches,
     pub(super) text_matches: super::matches::Matches,
@@ -221,9 +221,9 @@ pub struct AppViewModel {
     /// Named filters available across restarts.
     pub saved_filters: Vec<super::search::SavedFilter>,
     pub(crate) filter_name: String,
-    /// Column visibility flags (FR-VIEW-001).
+    /// Column visibility flags.
     pub visible_columns: HashSet<FlowColumnId>,
-    /// Active sort column and direction (FR-VIEW-001).
+    /// Active sort column and direction.
     pub sort_column: FlowColumnId,
     /// Sort direction.
     pub sort_direction: SortDirection,
@@ -275,14 +275,14 @@ pub struct AppViewModel {
     /// Last interception filter error, if any.
     pub intercept_error: Option<String>,
 
-    /// Pinned baseline flow id for diff comparison (FR-VIEW-009).
+    /// Pinned baseline flow id for diff comparison.
     pub diff_left: Option<FlowId>,
     /// Computed diff between `diff_left` and `selected_flow`.
     pub diff_result: Option<FlowDiff>,
 
     /// Whether the Settings panel is visible.
     pub show_settings: bool,
-    /// Search box inside the Settings panel (FR-UI-001).
+    /// Search box inside the Settings panel.
     pub settings_search: String,
     /// Unsaved text per setting, retained when switching between editors.
     pub(crate) option_edits: HashMap<String, String>,
@@ -295,7 +295,7 @@ pub struct AppViewModel {
     pub modes: Vec<ModeStatus>,
     /// Cached plugin summaries.
     pub plugins: Vec<PluginSummary>,
-    /// Recent client TLS handshake failures (FR-TLS-006).
+    /// Recent client TLS handshake failures.
     pub tls_failures: Vec<TlsFailureRecord>,
 
     /// Current MCP server status.
@@ -325,9 +325,9 @@ pub struct AppViewModel {
     pub close_to_tray: bool,
     /// Whether this window can currently be hidden and restored through the tray.
     pub tray_available: bool,
-    /// Whether the first-run setup guide overlay is visible (FR-UI-005).
+    /// Whether the first-run setup guide overlay is visible.
     pub show_onboarding: bool,
-    /// Settings → Capture: WireGuard and local process capture (FR-MODE-007..009).
+    /// Settings → Capture: WireGuard and local process capture.
     pub capture: CaptureState,
 }
 
@@ -619,7 +619,7 @@ impl AppViewModel {
         self.refresh_selected_detail();
     }
 
-    /// Loads synthetic rows directly for performance benchmarking (e.g. 100k flows, FR-VIEW-002).
+    /// Loads synthetic rows directly for performance benchmarking (e.g. 100k flows).
     pub fn load_rows_for_benchmark(&mut self, rows: Vec<FlowRow>) {
         self.rows = rows.into();
         self.rows_replaced();
@@ -1230,7 +1230,7 @@ impl AppViewModel {
         self.poll_events();
     }
 
-    /// One-click ignores a host whose client TLS handshake failed (FR-TLS-006).
+    /// One-click ignores a host whose client TLS handshake failed.
     pub fn ignore_tls_failure(&mut self, host: &str, port: u16) {
         match self.runtime.add_ignore_host(host, port) {
             Ok(pattern) => {

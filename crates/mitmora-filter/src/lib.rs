@@ -1,4 +1,4 @@
-//! mitmproxy flow filter expressions for Mitmora (layer L1, FR-VIEW-005).
+//! mitmproxy flow filter expressions for Mitmora (layer L1).
 //!
 //! Parses expressions such as `~d mitmora.com & !~c 200` and matches flows. Syntax errors carry
 //! their position. Used by the flow list, rules, plugin `match` declarations and MCP.

@@ -1,8 +1,8 @@
 //! Service layer traits and shared DTOs for Mitmora (L4).
 //!
 //! The native UI (`mitmora-ui`), the MCP server (`mitmora-mcp`) and the CLI all talk to the
-//! backend through these in-process service traits (ADR-0009), so operations from any entry
-//! point are immediately visible everywhere (FR-MCP-006).
+//! backend through these in-process service traits, so operations from any entry
+//! point are immediately visible everywhere.
 
 mod flows;
 mod modes;

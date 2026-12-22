@@ -1,4 +1,4 @@
-//! What a script plugin may do (FR-PLUG-008). Users see this list before installing.
+//! What a script plugin may do. Users see this list before installing.
 //!
 //! Everything is denied by default. A script has no file system, process or socket access in
 //! any case; these permissions only unlock parts of the plugin API.

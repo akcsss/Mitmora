@@ -459,7 +459,7 @@ plugin-repo-empty = No custom repositories
 plugin-repo-invalid = Enter a full address starting with https://, http:// or file://
 plugin-repo-duplicate = This address is already in the list
 
-# System integration (FR-SYS-001..005, FR-TLS-009)
+# System integration
 settings-system = System
 settings-system-desc = System proxy, HTTPS certificate trust and devices on your network
 toolbar-system-proxy = System proxy
@@ -525,7 +525,7 @@ system-guide-title = Setup guide
 system-guide-desc = Walk through the first-run steps again
 system-guide-open = Open setup guide
 
-# First-run onboarding (FR-UI-005)
+# First-run onboarding
 onboarding-title = Welcome to Mitmora
 onboarding-subtitle = Three quick steps to start inspecting HTTP and HTTPS traffic
 onboarding-step-cert = Install and trust the HTTPS certificate
@@ -538,7 +538,7 @@ onboarding-proxy-addr = Proxy address
 onboarding-skip = Skip
 onboarding-finish = Get started
 
-## Capture modes page (FR-MODE-007..009)
+## Capture modes page
 settings-capture = Capture modes
 settings-capture-desc = Connect other devices via HTTP proxy or WireGuard, or capture selected local apps
 capture-start = Start

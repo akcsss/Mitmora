@@ -34,7 +34,7 @@ pub struct ClientHelloData {
     pub ignore_connection: bool,
 }
 
-/// Data of the [`Addon::tls_failed_client`] hook (FR-TLS-006).
+/// Data of the [`Addon::tls_failed_client`] hook.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct TlsFailedData {
@@ -90,7 +90,7 @@ pub trait Addon: Send + Sync + 'static {
     async fn tls_clienthello(&self, _data: &mut ClientHelloData) {}
 
     /// The client's TLS handshake with Mitmora failed (often certificate pinning or an
-    /// untrusted CA, FR-TLS-006).
+    /// untrusted CA).
     async fn tls_failed_client(&self, _data: &TlsFailedData) {}
 
     /// The request head was read; the body has not been read yet. The first hook of every HTTP

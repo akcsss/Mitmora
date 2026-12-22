@@ -1,4 +1,4 @@
-//! Capture export and import from the Flows page (FR-FILE-002, FR-FILE-003).
+//! Capture export and import from the Flows page.
 //!
 //! The view-model never opens a dialog itself: it queues a [`FileDialogRequest`] that the
 //! app shell hands to the desktop host, and receives the chosen path back through a

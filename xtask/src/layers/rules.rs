@@ -1,7 +1,7 @@
 //! The architecture rules from `docs/ARCHITECTURE.md` §4, as data plus a pure checker.
 //!
 //! Keep this file in sync with the architecture document: changing a layer, adding a crate or
-//! granting an exception requires updating the document (and an ADR for exceptions) first.
+//! granting an exception requires updating the document first.
 
 use std::fmt;
 
@@ -58,7 +58,7 @@ const FORBIDDEN_EXTERNAL: &[(&str, &[&str])] = &[("mitmora-model", &["tokio"])];
 /// Packages allowed to contain unsafe code (they must not use `#![forbid(unsafe_code)]`).
 const UNSAFE_ALLOWED: &[&str] = &["mitmora-platform", "mitmora-capture"];
 
-/// Approved violations of the layer rules: `(from, to, ADR reference)`. Empty on purpose.
+/// Approved violations of the layer rules: `(from, to, reason)`. Empty on purpose.
 const EXCEPTIONS: &[(&str, &str, &str)] = &[];
 
 /// Kind of a declared dependency, as reported by `cargo metadata`.

@@ -455,7 +455,7 @@ plugin-repo-empty = 尚未新增自定義倉庫
 plugin-repo-invalid = 請輸入以 https://、http:// 或 file:// 開頭的完整地址
 plugin-repo-duplicate = 這個地址已經在列表中
 
-# 系統整合（FR-SYS-001..005、FR-TLS-009）
+# 系統整合
 settings-system = 系統整合
 settings-system-desc = 系統代理、HTTPS 證書信任與區域網裝置
 toolbar-system-proxy = 系統代理
@@ -521,7 +521,7 @@ system-guide-title = 新手引導
 system-guide-desc = 重新檢視首次使用的設定步驟
 system-guide-open = 開啟新手引導
 
-# 首次使用引導（FR-UI-005）
+# 首次使用引導
 onboarding-title = 歡迎使用 Mitmora
 onboarding-subtitle = 三步完成設定，開始檢視 HTTP 與 HTTPS 流量
 onboarding-step-cert = 安裝並信任 HTTPS 證書
@@ -534,7 +534,7 @@ onboarding-proxy-addr = 代理地址
 onboarding-skip = 跳過
 onboarding-finish = 開始使用
 
-## Capture modes page (FR-MODE-007..009)
+## Capture modes page
 settings-capture = 抓包方式
 settings-capture-desc = 其他裝置透過 HTTP 代理或 WireGuard 接入，也可抓取本機指定程序
 capture-start = 啟動

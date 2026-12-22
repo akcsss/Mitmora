@@ -1,4 +1,4 @@
-//! Data directory resolution (FR-SYS-008, `docs/PACKAGING.md` §1).
+//! Data directory resolution (`docs/PACKAGING.md` §1).
 //!
 //! Every build keeps its data in the per-user profile (`%APPDATA%\Mitmora` on Windows,
 //! `~/.mitmora` elsewhere), like other desktop apps, so moving or replacing the executable never

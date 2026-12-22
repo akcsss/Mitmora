@@ -9,7 +9,7 @@ use mitmora_model::{HttpFlow, TcpFlow};
 use mitmora_plugin_api::HookName;
 use mitmora_proxy::{Addon, ClientHelloData};
 
-/// A plugin compiled into Mitmora, registered by the application (ADR-0010 §2).
+/// A plugin compiled into Mitmora, registered by the application.
 ///
 /// It is described by a `plugin.json` like every other plugin; its code provides the
 /// implementations the descriptor's extensions refer to by id.

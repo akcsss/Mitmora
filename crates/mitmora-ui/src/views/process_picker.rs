@@ -1,5 +1,5 @@
 //! The local capture process picker: checked targets as removable chips, a search field and
-//! the running applications, each expandable to its processes (FR-MODE-009).
+//! the running applications, each expandable to its processes.
 
 use egui::{Frame, Margin, RichText, ScrollArea, TextEdit, Ui, vec2};
 use egui_phosphor::regular as icons;

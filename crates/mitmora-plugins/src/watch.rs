@@ -1,5 +1,5 @@
 //! Noticing changes to plugin files: which scripts a rebuilt host has to restart, and the
-//! polling watcher for `--plugin <dir>` development hot reload (FR-PLUG-015).
+//! polling watcher for `--plugin <dir>` development hot reload.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;

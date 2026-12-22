@@ -1,4 +1,4 @@
-//! Streamable HTTP MCP server backed by `rmcp` and `hyper` (FR-MCP-001, NFR-SEC-001).
+//! Streamable HTTP MCP server backed by `rmcp` and `hyper`.
 
 use std::convert::Infallible;
 use std::fmt;
@@ -31,11 +31,11 @@ const MAX_REQUEST_BYTES: usize = 24 * 1024 * 1024;
 /// Configuration for the embedded MCP server.
 #[derive(Clone)]
 pub struct McpConfig {
-    /// Listen address; defaults to `127.0.0.1:8000` (FR-MCP-001).
+    /// Listen address; defaults to `127.0.0.1:8000`.
     pub listen_addr: SocketAddr,
-    /// When `true`, only query tools are exposed and mutations are rejected (FR-MCP-003).
+    /// When `true`, only query tools are exposed and mutations are rejected.
     pub read_only: bool,
-    /// When `true` (default), requests must carry `Authorization: Bearer <token>` (FR-MCP-005).
+    /// When `true` (default), requests must carry `Authorization: Bearer <token>`.
     pub require_token: bool,
     /// Access token; auto-generated if `None` and `require_token` is `true`.
     pub token: Option<String>,
@@ -107,7 +107,7 @@ impl RunningMcpServer {
         self.read_only
     }
 
-    /// Ready-to-paste JSON configuration for MCP clients (FR-MCP-001).
+    /// Ready-to-paste JSON configuration for MCP clients.
     pub fn client_config_json(&self) -> String {
         client_config_json(&self.endpoint_url(), self.token())
     }

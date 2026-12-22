@@ -19,7 +19,7 @@ pub struct StoreLimits {
 }
 
 impl Default for StoreLimits {
-    /// 50 000 flows or 1 GiB of bodies (NFR-PERF-006).
+    /// 50 000 flows or 1 GiB of bodies.
     fn default() -> Self {
         Self {
             max_flows: 50_000,
@@ -64,7 +64,7 @@ struct Inner {
     /// Creation order: sequence number → id.
     order: BTreeMap<u64, FlowId>,
     flows: HashMap<FlowId, Entry>,
-    /// Pre-edit snapshots so user edits can be reverted (FR-ACT-003).
+    /// Pre-edit snapshots so user edits can be reverted.
     originals: HashMap<FlowId, Arc<Flow>>,
     next_seq: u64,
     body_bytes: usize,
@@ -397,7 +397,7 @@ impl FlowStore {
         Some(restored)
     }
 
-    /// Duplicates a stored flow under a fresh [`FlowId`] (FR-ACT-003).
+    /// Duplicates a stored flow under a fresh [`FlowId`].
     pub fn duplicate(&self, id: FlowId) -> Option<Arc<Flow>> {
         self.duplicate_with_events(id).map(|(flow, _)| flow)
     }

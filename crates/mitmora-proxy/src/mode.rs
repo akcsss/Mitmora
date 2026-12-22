@@ -1,5 +1,5 @@
 //! Proxy mode specifications such as `regular`, `reverse:https://mitmora.com` or
-//! `socks5@127.0.0.1:1080` (FR-MODE-011).
+//! `socks5@127.0.0.1:1080`.
 //!
 //! Behaviour ported from mitmproxy `proxy/mode_specs.py` and `net/server_spec.py` (v12.2.3,
 //! MIT). The syntax is `mode[:data][@[listen_host:]listen_port]`. Unlike mitmproxy, modes

@@ -1,4 +1,4 @@
-//! Export HTTP flows as runnable commands or raw wire messages (FR-VIEW-010).
+//! Export HTTP flows as runnable commands or raw wire messages.
 //!
 //! cURL and raw HTTP formatting follow mitmproxy `addons/export.py` (v12.2.3, MIT).
 

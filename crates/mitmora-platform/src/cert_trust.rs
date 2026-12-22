@@ -1,4 +1,4 @@
-//! Operating system CA certificate trust store inspection and installation (FR-TLS-009).
+//! Operating system CA certificate trust store inspection and installation.
 
 use crate::PlatformError;
 

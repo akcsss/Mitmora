@@ -131,7 +131,7 @@ fn show_empty(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) {
     });
 }
 
-/// Interception action banner when the selected flow is paused (FR-ACT-001).
+/// Interception action banner when the selected flow is paused.
 fn show_intercept_banner(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
     banner(ui, tokens.warning_bg, tokens, |ui| {
         ui.label(

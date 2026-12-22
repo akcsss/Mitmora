@@ -1,4 +1,4 @@
-//! Loading and validating files referenced by resource and script plugins (FR-PLUG-011/012).
+//! Loading and validating files referenced by resource and script plugins.
 //!
 //! Every file path is validated as a [`ResourcePath`] first and then checked after canonicalization
 //! so symlinks inside a plugin directory can never escape the plugin root.

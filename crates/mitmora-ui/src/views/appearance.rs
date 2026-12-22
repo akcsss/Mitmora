@@ -1,5 +1,5 @@
 //! Settings → Appearance: theme and interface language pickers, including themes and
-//! language packs contributed by resource plugins (FR-UI-002, FR-UI-003, FR-PLUG-011).
+//! language packs contributed by resource plugins.
 
 use egui::Ui;
 

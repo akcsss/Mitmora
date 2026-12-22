@@ -1,4 +1,4 @@
-//! Native graphical user interface for Mitmora (layer L5, ADR-0009, ADR-0010).
+//! Native graphical user interface for Mitmora (layer L5).
 //!
 //! The only crate permitted to depend on `egui`/`eframe`/`egui_extras`. Talks to the backend
 //! solely through `mitmora-runtime` service traits and organizes menus, toolbars, columns,

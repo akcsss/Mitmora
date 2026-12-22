@@ -1,10 +1,10 @@
-//! Option metadata, validation and runtime updates (`OptionService`, FR-UI-001, FR-MCP-004).
+//! Option metadata, validation and runtime updates (`OptionService`).
 
 use serde::{Deserialize, Serialize};
 
 use crate::service::ServiceError;
 
-/// Options that MCP clients are forbidden from modifying (FR-MCP-004).
+/// Options that MCP clients are forbidden from modifying.
 pub const MCP_RESTRICTED_OPTIONS: &[&str] = &[
     "mode",
     "listen_host",
@@ -33,7 +33,7 @@ pub enum OptionKind {
     StringList,
 }
 
-/// Settings page category for an option (FR-UI-001).
+/// Settings page category for an option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OptionGroup {
@@ -93,7 +93,7 @@ pub struct OptionMeta {
     pub default: OptionValue,
     /// Short English description (used by MCP and as fallback).
     pub description: String,
-    /// Whether MCP `set_option` is forbidden from modifying this option (FR-MCP-004).
+    /// Whether MCP `set_option` is forbidden from modifying this option.
     pub mcp_restricted: bool,
 }
 
@@ -108,7 +108,7 @@ pub trait OptionService: Send + Sync {
     /// Updates an option from textual values (same semantics as `--set name=value`).
     ///
     /// When `enforce_mcp_restrictions` is `true`, high-risk options listed in
-    /// [`MCP_RESTRICTED_OPTIONS`] are rejected (FR-MCP-004).
+    /// [`MCP_RESTRICTED_OPTIONS`] are rejected.
     fn set_option(
         &self,
         name: &str,
@@ -117,7 +117,7 @@ pub trait OptionService: Send + Sync {
     ) -> Result<OptionMeta, ServiceError>;
 
     /// Appends a regex pattern matching `host:port` to `ignore_hosts` and applies it
-    /// immediately (FR-TLS-006 one-click ignore).
+    /// immediately (one-click ignore).
     fn add_ignore_host(&self, host: &str, port: u16) -> Result<String, ServiceError>;
 }
 

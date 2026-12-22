@@ -1,4 +1,4 @@
-//! The plugin descriptor, `plugin.json` (FR-PLUG-001).
+//! The plugin descriptor, `plugin.json`.
 //!
 //! [`Descriptor::parse`] reads and validates a descriptor in one step. A [`Descriptor`] can
 //! only be obtained that way, so code holding one can rely on its invariants (unique ids,

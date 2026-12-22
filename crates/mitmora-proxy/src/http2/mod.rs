@@ -1,4 +1,4 @@
-//! HTTP/2 between client and proxy, one flow per request stream (FR-PROTO-003).
+//! HTTP/2 between client and proxy, one flow per request stream.
 //!
 //! Behaviour ported from mitmproxy `proxy/layers/http/_http2.py` (`Http2Server`,
 //! `Http2Client`) and `proxy/layers/http/__init__.py` (`HttpLayer`), v12.2.3, MIT.

@@ -1,5 +1,4 @@
-//! Plugin management view-model behind the Plugins page (FR-PLUG-010, FR-PLUG-013,
-//! FR-PLUG-014).
+//! Plugin management view-model behind the Plugins page.
 //!
 //! Slow plugin operations (inspecting or installing a package, reloading, reading the
 //! repositories, downloading a listed plugin) run as one background task at a time on Tokio's
@@ -188,7 +187,7 @@ pub struct PluginPage {
     pub catalog: Option<PluginCatalog>,
     /// Optional active category filter on the Repository tab (`None` shows all categories).
     pub catalog_category: Option<String>,
-    /// Permission preview awaiting confirmation (FR-PLUG-010).
+    /// Permission preview awaiting confirmation.
     pub pending_install: Option<PendingInstall>,
     /// Plugins whose detail section is expanded.
     pub expanded: HashSet<PluginId>,
@@ -202,7 +201,7 @@ pub struct PluginPage {
     pub fetch_host_errors: HashMap<PluginId, &'static str>,
     /// Plugin waiting for a second click to confirm uninstalling.
     pub confirm_uninstall: Option<PluginId>,
-    /// Custom repository index URLs (FR-PLUG-014).
+    /// Custom repository index URLs.
     pub repositories: Vec<String>,
     /// Built-in official index, always checked and never stored with the custom list.
     pub official_repository: Option<String>,

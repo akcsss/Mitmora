@@ -4,7 +4,7 @@ use crate::lines::Lines;
 use crate::raw::hex_inline;
 use crate::{ContentView, Error, Line, Metadata, Span, TokenKind, View};
 
-/// Maximum nesting depth for MessagePack arrays and maps (NFR-SEC-003).
+/// Maximum nesting depth for MessagePack arrays and maps.
 const MAX_DEPTH: usize = 32;
 
 /// Renders MessagePack payloads into indented, highlighted lines.

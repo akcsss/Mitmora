@@ -1,5 +1,4 @@
-//! MCP tool definitions, plugin extension bridging and `ServerHandler` dispatch
-//! (FR-MCP-002, FR-MCP-003, FR-MCP-004, FR-PLUG-009).
+//! MCP tool definitions, plugin extension bridging and `ServerHandler` dispatch.
 
 mod history;
 
@@ -279,7 +278,7 @@ impl MitmoraMcpHandler {
             ]);
         }
 
-        // Expose plugin-contributed `mitmora.mcpTool` declarations (FR-PLUG-009).
+        // Expose plugin-contributed `mitmora.mcpTool` declarations.
         if let Ok(exts) = self.runtime.extensions("mitmora.mcpTool") {
             for (plugin_id, ext) in exts {
                 let is_ro = self.plugin_tool_is_read_only(&plugin_id, &ext);
@@ -658,7 +657,7 @@ impl MitmoraMcpHandler {
                         })
                     })
                     .collect::<Result<_, _>>()?;
-                // Always enforce FR-MCP-004 restrictions on MCP calls.
+                // Always enforce the option restrictions on MCP calls.
                 let updated = self.runtime.set_option(opt_name, values, true)?;
                 to_json_value(updated)
             }

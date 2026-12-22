@@ -1,5 +1,4 @@
-//! Fluent internationalization: the built-in languages and external language packs
-//! (FR-UI-002, FR-PLUG-011).
+//! Fluent internationalization: the built-in languages and external language packs.
 //!
 //! The catalogue holds one Fluent bundle per language. The two built-in languages
 //! (`zh-CN`, `en`) are always present; resource plugins can add further languages (such as
@@ -163,14 +162,14 @@ impl I18n {
         }
     }
 
-    /// Allows a language-pack plugin to override messages for `locale` (FR-PLUG-011).
+    /// Allows a language-pack plugin to override messages for `locale`.
     pub fn add_override(&mut self, locale: Locale, ftl: &str) {
         if let Some(pack) = self.packs.iter_mut().find(|p| p.builtin == Some(locale)) {
             add_resource(&mut pack.bundle, ftl, true);
         }
     }
 
-    /// Adds a plugin language pack (FR-PLUG-011).
+    /// Adds a plugin language pack.
     ///
     /// A pack for an already loaded language overrides that language's messages; a pack for
     /// a new language makes it selectable. Messages it does not cover fall back to English.

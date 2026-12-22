@@ -1,11 +1,10 @@
-//! Design tokens, the built-in light and dark themes and `egui` style application
-//! (ADR-0009, FR-UI-003, FR-UI-006, FR-PLUG-011).
+//! Design tokens, the built-in light and dark themes and `egui` style application.
 
 use egui::{Color32, CornerRadius, FontId, Margin, Stroke, Style, TextStyle, Visuals};
 use mitmora_runtime::ContentTokenKind;
 use serde::Deserialize;
 
-/// User theme preference (FR-UI-003).
+/// User theme preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemePreference {
     /// Follow the operating system's dark/light setting.

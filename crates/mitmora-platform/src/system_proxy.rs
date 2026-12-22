@@ -1,5 +1,4 @@
-//! OS system proxy configuration with crash-safe recovery record and upstream detection
-//! (FR-SYS-001, FR-SYS-002, FR-MODE-004).
+//! OS system proxy configuration with crash-safe recovery record and upstream detection.
 
 use std::fs;
 use std::net::SocketAddr;
@@ -97,7 +96,7 @@ impl SystemProxy for Box<dyn SystemProxy> {
 }
 
 /// Extracts an upstream proxy URL (`http://host:port`) if `prior` was enabled and pointed to a
-/// different proxy than `self_addr` (FR-MODE-004 automatic upstream chaining). Traffic can only
+/// different proxy than `self_addr` (automatic upstream chaining). Traffic can only
 /// be passed on to HTTP proxies, not to SOCKS ones.
 pub fn detect_existing_upstream(prior: &SystemProxySnapshot, self_addr: &str) -> Option<String> {
     let server = prior.server.as_deref().filter(|_| prior.enabled)?;
@@ -181,7 +180,7 @@ impl RestoreOutcome {
 }
 
 /// Wraps any [`SystemProxy`] backend with an atomic on-disk recovery file so abnormal exits
-/// always restore the user's original system proxy settings on next startup (FR-SYS-002).
+/// always restore the user's original system proxy settings on next startup.
 ///
 /// The record is written before the OS is changed and kept until the prior settings are back,
 /// so a failure half-way through applying never loses the way back.

@@ -1,4 +1,4 @@
-//! HAR 1.2 (HTTP Archive) export and import (FR-FILE-002).
+//! HAR 1.2 (HTTP Archive) export and import.
 //!
 //! Behaviour ported from mitmproxy `addons/savehar.py` and `io/har.py` (v12.2.3, MIT), with
 //! these deliberate differences:

@@ -1,4 +1,4 @@
-//! Syntax errors, with the position the interface points at (FR-VIEW-005).
+//! Syntax errors, with the position the interface points at.
 
 /// Why an expression could not be parsed, and where.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

@@ -1,5 +1,5 @@
 //! Moving message bodies from one peer to the other, whatever the protocol: buffered whole, or
-//! streamed once they are larger than `stream_large_bodies` (FR-PROTO-008).
+//! streamed once they are larger than `stream_large_bodies`.
 //!
 //! Behaviour ported from mitmproxy `proxy/layers/http/__init__.py` (`check_body_size`, v12.2.3,
 //! MIT): the decision is made from the announced length before reading, or as soon as the bytes

@@ -1,8 +1,8 @@
 //! File formats and code exporters for Mitmora (layer L1).
 //!
 //! Pure data transformations without file IO: "Copy as …" request/response exporters (cURL,
-//! raw HTTP, JS `fetch`, Python `requests`, FR-VIEW-010) and HAR 1.2 import/export
-//! (FR-FILE-002), and mitmproxy tnetstring flow files (FR-FILE-001).
+//! raw HTTP, JS `fetch`, Python `requests`), HAR 1.2 import/export and mitmproxy tnetstring
+//! flow files.
 //!
 //! See `docs/ARCHITECTURE.md` for the layering rules this crate follows.
 #![forbid(unsafe_code)]

@@ -1,5 +1,5 @@
 //! Windows/desktop integration view-model: OS system proxy, CA certificate trust, LAN
-//! addresses and the first-run onboarding guide (FR-SYS-001..005, FR-TLS-009, FR-UI-005).
+//! addresses and the first-run onboarding guide.
 //!
 //! Everything here goes through the `mitmora-runtime` [`SystemService`] trait, so tests run
 //! against in-memory fakes and never touch the developer's real proxy or certificate store.

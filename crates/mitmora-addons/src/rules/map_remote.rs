@@ -1,4 +1,4 @@
-//! Map Remote: sends requests to another URL (`map_remote`, FR-RULE-002).
+//! Map Remote: sends requests to another URL (`map_remote`).
 //!
 //! Behaviour ported from mitmproxy `addons/mapremote.py` (v12.2.3, MIT). The replacement is a
 //! Python `re.sub` template (`\1`, `\g<name>`); group references are checked when the rule is

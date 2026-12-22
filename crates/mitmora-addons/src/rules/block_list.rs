@@ -1,5 +1,5 @@
 //! Block List: answers matching requests with a fixed status, or kills them
-//! (`block_list`, FR-RULE-005).
+//! (`block_list`).
 //!
 //! Behaviour ported from mitmproxy `addons/blocklist.py` (v12.2.3, MIT).
 

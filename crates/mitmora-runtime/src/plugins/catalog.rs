@@ -1,4 +1,4 @@
-//! Browsing the plugin repositories and downloading a listed archive (FR-PLUG-010, FR-PLUG-014).
+//! Browsing the plugin repositories and downloading a listed archive.
 //!
 //! The catalog merges the official repository (first) with the user's repositories. Entries in
 //! the official `com.mitmora` namespace are only taken from the official index, since installing

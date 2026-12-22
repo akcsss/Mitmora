@@ -1,6 +1,6 @@
 //! `eframe::App` shell, system CJK + Phosphor icon font setup, keyboard shortcuts,
 //! event-driven repaint wiring and the [`DesktopHost`] bridge to the system tray and
-//! single-instance activation (ADR-0009, FR-UI-004, FR-UI-006, FR-SYS-003).
+//! single-instance activation.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -199,7 +199,7 @@ impl MitmoraApp {
     }
 
     /// Spawns a lightweight Tokio listener that wakes `egui` whenever a [`BusEvent`] arrives,
-    /// keeping idle CPU usage near zero (NFR-PERF-005).
+    /// keeping idle CPU usage near zero.
     pub fn spawn_repaint_bridge(runtime: &Arc<Runtime>, ctx: egui::Context) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;

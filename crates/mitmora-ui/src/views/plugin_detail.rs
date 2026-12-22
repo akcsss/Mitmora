@@ -1,5 +1,5 @@
 //! Plugin contributions on the Flows page: detail tabs drawn from declarative UI trees, action
-//! buttons in the detail toolbar and entries in the flow context menu (FR-PLUG-005).
+//! buttons in the detail toolbar and entries in the flow context menu.
 
 use egui::{RichText, Ui};
 use egui_phosphor::regular as icons;

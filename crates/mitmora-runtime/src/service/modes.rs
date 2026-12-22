@@ -1,4 +1,4 @@
-//! Proxy mode lifecycle service (`ModeService`, FR-MODE-002).
+//! Proxy mode lifecycle service (`ModeService`).
 
 use std::net::SocketAddr;
 
@@ -22,7 +22,7 @@ pub enum ModeState {
     },
 }
 
-/// Status of one proxy mode instance (FR-MODE-002).
+/// Status of one proxy mode instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModeStatus {
     /// Mode specification string (e.g. `"regular"`, `"socks5@1080"`).

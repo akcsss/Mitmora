@@ -1,4 +1,4 @@
-//! First-run setup guide (FR-UI-005): a centered modal card with three numbered steps —
+//! First-run setup guide: a centered modal card with three numbered steps —
 //! trust the HTTPS CA, enable the system proxy, capture from phones/LAN devices — plus
 //! Skip / Get started actions. Escape dismisses it like Skip.
 

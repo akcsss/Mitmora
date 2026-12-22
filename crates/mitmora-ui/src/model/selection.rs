@@ -1,4 +1,4 @@
-//! Multi-selection of flow table rows with desktop click semantics (FR-VIEW-001):
+//! Multi-selection of flow table rows with desktop click semantics:
 //! a plain click selects one row, Ctrl toggles a row, Shift extends a range from the anchor
 //! and Ctrl+Shift adds that range to the current selection.
 

@@ -1,4 +1,4 @@
-//! Per-plugin private key-value storage and bounded log buffers (FR-PLUG-008, FR-PLUG-013).
+//! Per-plugin private key-value storage and bounded log buffers.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;

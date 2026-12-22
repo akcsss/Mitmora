@@ -29,7 +29,7 @@ allow = [
     "Unicode-3.0",
     "MPL-2.0",
     "CDLA-Permissive-2.0",
-    # Transitive dependencies of eframe 0.33 (clipboard-win/error-code, epaint_default_fonts; ADR-0009).
+    # Transitive dependencies of eframe 0.33 (clipboard-win/error-code, epaint_default_fonts).
     "BSL-1.0",
     "OFL-1.1",
     "Ubuntu-font-1.0",
@@ -59,5 +59,5 @@ deny = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# The pinned capture dependency (ADR-0003).
+# The pinned capture dependency.
 allow-git = ["https://github.com/mitmproxy/mitmproxy_rs"]

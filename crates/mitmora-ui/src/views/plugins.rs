@@ -1,7 +1,6 @@
 //! The Plugins page: an "Installed" tab (see [`crate::views::plugin_list`]) and a "Repository"
 //! tab (see [`crate::views::plugin_repository`]), with "Install from file" and "Reload" in the
-//! tab bar and the permission review shown above either tab (FR-PLUG-010, FR-PLUG-013,
-//! FR-PLUG-014).
+//! tab bar and the permission review shown above either tab.
 
 use std::time::Duration;
 
@@ -200,7 +199,7 @@ fn busy_line(ui: &mut Ui, task: &PluginTask, i18n: &I18n, tokens: &DesignTokens)
     });
 }
 
-/// Permission and scope review shown before installing a package (FR-PLUG-010).
+/// Permission and scope review shown before installing a package.
 fn preview_panel(
     ui: &mut Ui,
     pending: &PendingInstall,

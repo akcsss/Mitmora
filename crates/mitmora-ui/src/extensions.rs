@@ -1,5 +1,5 @@
 //! UI extension registry: actions, action groups, shortcuts, table columns, detail tabs,
-//! tool windows, status bar widgets and settings pages (ADR-0010, FR-PLUG-005).
+//! tool windows, status bar widgets and settings pages.
 
 use mitmora_runtime::{ExportFormat, PluginService};
 
@@ -55,7 +55,7 @@ pub struct ActionEntry {
     pub group: &'static str,
 }
 
-/// Flow list table columns (FR-VIEW-001; user can toggle visibility and sort).
+/// Flow list table columns (user can toggle visibility and sort).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FlowColumnId {
     /// Sequence index, led by the marker or the "held" icon.
@@ -164,7 +164,7 @@ impl FlowColumnId {
     }
 }
 
-/// Detail inspector tabs (FR-VIEW-003, FR-VIEW-008, FR-VIEW-009).
+/// Detail inspector tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DetailTabId {
     /// Summary, marker, comment and quick actions.
@@ -235,7 +235,7 @@ pub struct PluginUiExtension {
     pub title: String,
 }
 
-/// Aggregates built-in and plugin-contributed UI extensions (FR-PLUG-005).
+/// Aggregates built-in and plugin-contributed UI extensions.
 #[derive(Debug, Clone)]
 pub struct UiExtensionRegistry {
     /// Registered actions across all core action groups.

@@ -217,7 +217,7 @@ fn view_model_filters_edits_diffs_exports_and_handles_tls_failures() {
     assert_eq!(vm.rows.len(), 2);
     assert_eq!(vm.visible.len(), 2);
 
-    // Quick filters (FR-VIEW-006).
+    // Quick filters.
     vm.set_quick_filter(QuickFilter::Xhr);
     assert_eq!(vm.visible.len(), 1);
     assert_eq!(vm.rows[vm.visible[0]].id, id1);
@@ -227,7 +227,7 @@ fn view_model_filters_edits_diffs_exports_and_handles_tls_failures() {
     assert_eq!(vm.rows[vm.visible[0]].id, id2);
     vm.set_quick_filter(QuickFilter::All);
 
-    // Filter expression + error column reporting (FR-VIEW-005).
+    // Filter expression + error column reporting.
     vm.set_filter_text("~c 200".into());
     assert!(vm.filter_error.is_none());
     assert_eq!(vm.visible.len(), 1);
@@ -259,7 +259,7 @@ fn view_model_filters_edits_diffs_exports_and_handles_tls_failures() {
     vm.draft.comment = "checked".into();
     vm.save_mark_and_comment();
 
-    // Shared service layer sees the update immediately (FR-MCP-006).
+    // Shared service layer sees the update immediately.
     let stored = runtime.get(id1).unwrap();
     let Flow::Http(http) = stored.as_ref() else {
         unreachable!()
@@ -267,15 +267,15 @@ fn view_model_filters_edits_diffs_exports_and_handles_tls_failures() {
     assert_eq!(http.marked, ":star:");
     assert_eq!(http.comment, "checked");
 
-    // Cookies (FR-VIEW-003); query parsing is covered in `mitmora-model`.
+    // Cookies; query parsing is covered in `mitmora-model`.
     assert_eq!(http.request.cookies().len(), 2);
 
-    // Diff between id1 and id2 (FR-VIEW-009).
+    // Diff between id1 and id2.
     vm.dispatch_action(UiActionId::PinForDiff);
     vm.select_flow(Some(id2));
     assert!(vm.diff_result.is_some());
 
-    // Copy as cURL (FR-VIEW-010).
+    // Copy as cURL.
     vm.dispatch_action(UiActionId::CopyAs(ExportFormat::Curl));
     assert!(
         vm.last_exported
@@ -296,12 +296,12 @@ fn view_model_filters_edits_diffs_exports_and_handles_tls_failures() {
     );
     vm.select_flow(Some(id2));
 
-    // One-click ignore on TLS failure (FR-TLS-006).
+    // One-click ignore on TLS failure.
     vm.ignore_tls_failure("pinned.mitmora.com", 443);
     let ignore_opt = runtime.get_option("ignore_hosts").unwrap();
     assert!(ignore_opt.value.display_text().contains("pinned"));
 
-    // Locale and theme switching (FR-UI-002/003).
+    // Locale and theme switching.
     assert_eq!(vm.i18n.locale(), Locale::ZhCn);
     vm.dispatch_action(UiActionId::ToggleLocale);
     assert_eq!(vm.i18n.locale(), Locale::En);
@@ -393,7 +393,7 @@ fn performance_filters_and_sorts_100k_flows() {
     assert!(!vm.visible.is_empty());
     assert!(
         elapsed.as_millis() < 500,
-        "100k flow filter+search+sort took {elapsed:?}, exceeding 500ms NFR-PERF-004 budget"
+        "100k flow filter+search+sort took {elapsed:?}, exceeding the 500ms budget"
     );
 }
 

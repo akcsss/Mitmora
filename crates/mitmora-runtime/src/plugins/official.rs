@@ -2,7 +2,7 @@
 //!
 //! A plugin may only claim the project's namespace when the exact archive (same id, version and
 //! SHA-256) is listed in the official repository index. This stops a third-party package from
-//! posing as an official plugin until signed packages exist (FR-PLUG-016).
+//! posing as an official plugin until signed packages exist.
 
 use std::fs;
 use std::path::Path;

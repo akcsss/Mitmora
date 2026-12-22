@@ -1,5 +1,4 @@
-//! Bundled and external plugin management, live hot-reloading and rule-pack file resolution
-//! (ADR-0010, FR-PLUG-001~015).
+//! Bundled and external plugin management, live hot-reloading and rule-pack file resolution.
 
 pub(crate) mod catalog;
 pub(crate) mod fetcher;
@@ -95,7 +94,7 @@ impl FlowHookHandler for RulesHook {
     }
 }
 
-/// The rule engine (`mitmora.rules`, FR-RULE-001~006) as a bundled plugin.
+/// The rule engine (`mitmora.rules`) as a bundled plugin.
 struct RulesPlugin {
     hook: Arc<RulesHook>,
 }
@@ -110,7 +109,7 @@ impl BuiltinPlugin for RulesPlugin {
     }
 }
 
-/// Interception (`mitmora.intercept`, FR-ACT-001) as a bundled plugin.
+/// Interception (`mitmora.intercept`) as a bundled plugin.
 struct InterceptPlugin {
     handler: Arc<AddonHandler<Arc<Intercept>>>,
 }
@@ -125,7 +124,7 @@ impl BuiltinPlugin for InterceptPlugin {
     }
 }
 
-/// Certificate onboarding page (`mitmora.onboarding`, FR-TLS-010) as a bundled plugin.
+/// Certificate onboarding page (`mitmora.onboarding`) as a bundled plugin.
 struct OnboardingPlugin {
     handler: Arc<AddonHandler<Onboarding>>,
 }
@@ -866,7 +865,7 @@ fn report(host: &PluginHost) {
 }
 
 /// The engine form of a plugin's rule, resolving plugin files relative to `loaded.plugin_root`
-/// with symlink containment checks (FR-PLUG-012).
+/// with symlink containment checks.
 fn plugin_rule(loaded: &LoadedRule) -> Result<Rule, String> {
     let resolve_file = |file: &mitmora_plugin_api::ResourcePath| -> Result<PathBuf, String> {
         let Some(root) = &loaded.plugin_root else {

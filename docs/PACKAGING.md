@@ -25,7 +25,7 @@ WireGuard 密钥。编译期 feature `portable` 用于标明产物类型，也�
 
 ## 2. 单文件的实现要点
 
-- **原生界面**：界面由 `mitmora-ui`（egui）直接编译进 exe，没有前端资源、没有 WebView2 依赖（ADR-0009）。
+- **原生界面**：界面由 `mitmora-ui`（egui）直接编译进 exe，没有前端资源、没有 WebView2 依赖。
   中文字体运行时读取系统字体，不打包进 exe。
 - **静态 CRT**：`.cargo/config.toml` 中
   ```toml

@@ -1,5 +1,5 @@
 //! Rewrite rules: map local, map remote, header and body modification, block list,
-//! anticache, anticomp and sticky cookies (FR-RULE-001~006).
+//! anticache, anticomp and sticky cookies.
 //!
 //! Each rule kind is configured with the mitmproxy option of the same name and syntax
 //! ([`RuleOptions`]) and they all run in one addon, [`Rules`], in mitmproxy's addon order:

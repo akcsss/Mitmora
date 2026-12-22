@@ -1,5 +1,5 @@
 //! Sticky cookies: remembers cookies servers set and adds them to matching requests
-//! (`stickycookie`, FR-RULE-006).
+//! (`stickycookie`).
 //!
 //! Behaviour ported from mitmproxy `addons/stickycookie.py` (v12.2.3, MIT), with these
 //! differences, all following RFC 6265 where mitmproxy does something else:

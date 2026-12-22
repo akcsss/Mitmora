@@ -1,4 +1,4 @@
-//! Renderer for plugin declarative UI trees (ADR-0010 §3, §6).
+//! Renderer for plugin declarative UI trees.
 //!
 //! Plugins never draw with `egui`; they describe their interface as a [`UiNode`] tree and
 //! the host renders it here with the active theme tokens. Trees are untrusted input: nesting

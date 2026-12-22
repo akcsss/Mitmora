@@ -1,4 +1,4 @@
-//! Single-instance lock and window-activation signaling (FR-SYS-004).
+//! Single-instance lock and window-activation signaling.
 //!
 //! On Windows, acquires a named Win32 mutex and creates a companion named event so a second
 //! launch can wake and focus the existing window before exiting cleanly. On Unix, uses an

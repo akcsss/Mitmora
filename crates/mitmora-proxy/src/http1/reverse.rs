@@ -1,4 +1,4 @@
-//! Reverse proxy mode: every connection goes to one configured server (FR-MODE-005).
+//! Reverse proxy mode: every connection goes to one configured server.
 //!
 //! Behaviour ported from mitmproxy `proxy/layers/modes.py` (`ReverseProxy`) and
 //! `addons/next_layer.py` (`_setup_reverse_proxy`, v12.2.3, MIT). The scheme of the target

@@ -1,6 +1,6 @@
 //! Host sidebar of the Flows page: one row per host with flow and error counts, a search
 //! box, recent/name sorting and pinning. Clicking filters the table to that host; Ctrl+click
-//! adds or removes hosts. Only visible rows are laid out (FR-VIEW-002).
+//! adds or removes hosts. Only visible rows are laid out.
 
 use egui::{
     Align, Color32, CornerRadius, Layout, Margin, Rect, RichText, ScrollArea, Sense, TextEdit, Ui,

@@ -92,7 +92,7 @@ pub struct HeaderDiff {
     pub right: Vec<String>,
 }
 
-/// Structural diff between two HTTP flows (FR-VIEW-009, FR-MCP-002).
+/// Structural diff between two HTTP flows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowDiff {
     /// Left flow id.
@@ -115,7 +115,7 @@ pub struct FlowDiff {
     pub response_body_diff: Vec<String>,
 }
 
-/// Queries, edits, intercepts, replays and exports flows (FR-VIEW-*, FR-ACT-*, FR-MCP-002).
+/// Queries, edits, intercepts, replays and exports flows.
 #[async_trait]
 pub trait FlowService: Send + Sync {
     /// Lists flows matching an optional mitmproxy filter expression, paginated.
@@ -141,7 +141,7 @@ pub trait FlowService: Send + Sync {
     /// Whether a flow has local user edits that can be reverted.
     fn is_modified(&self, id: FlowId) -> bool;
 
-    /// Full-text search across URL, headers and cached body bytes (FR-VIEW-007).
+    /// Full-text search across URL, headers and cached body bytes.
     fn search(&self, query: &str, limit: usize) -> Vec<FlowId>;
 
     /// Content-decodes (`gzip`/`deflate`/`br`/`zstd`) a message body. A body that cannot be
@@ -160,19 +160,19 @@ pub trait FlowService: Send + Sync {
         grpc_encoding: Option<&str>,
     ) -> Result<(String, ContentViewOutput), ServiceError>;
 
-    /// Exports a flow as cURL, raw HTTP, JS `fetch`, or Python `requests` (FR-VIEW-010).
+    /// Exports a flow as cURL, raw HTTP, JS `fetch`, or Python `requests`.
     fn export_flow(&self, id: FlowId, format: ExportFormat) -> Result<String, ServiceError>;
 
     /// Freezes the requested snapshots for inspection and subsequent export.
     /// `None` includes the whole store, even if a viewer has paused its list.
     fn prepare_export(&self, ids: Option<&[FlowId]>) -> crate::FlowBatch;
 
-    /// Writes the HTTP flows among `ids`, in that order, as a HAR 1.2 file at `path`
-    /// (FR-FILE-002/003). Bodies are written decoded; other flows and unknown ids are left out.
-    /// Returns the number of entries written. Blocking: call it off the UI thread.
+    /// Writes the HTTP flows among `ids`, in that order, as a HAR 1.2 file at `path`.
+    /// Bodies are written decoded; other flows and unknown ids are left out. Returns the
+    /// number of entries written. Blocking: call it off the UI thread.
     fn export_har(&self, ids: &[FlowId], path: &Path) -> Result<usize, ServiceError>;
 
-    /// Adds the flows of the HAR file at `path` to the store (FR-FILE-002). Blocking.
+    /// Adds the flows of the HAR file at `path` to the store. Blocking.
     fn import_har(&self, path: &Path) -> Result<FlowFileImportSummary, ServiceError>;
 
     /// Writes a capture to an open stream, returning the number of flows written. Blocking.
@@ -190,28 +190,28 @@ pub trait FlowService: Send + Sync {
         input: &mut dyn Read,
     ) -> Result<FlowFileImportSummary, ServiceError>;
 
-    /// Computes a structural diff between two HTTP flows (FR-VIEW-009).
+    /// Computes a structural diff between two HTTP flows.
     fn diff_flows(&self, left: FlowId, right: FlowId) -> Result<FlowDiff, ServiceError>;
 
-    /// Sets a flow's marker (FR-ACT-004).
+    /// Sets a flow's marker.
     fn set_mark(&self, id: FlowId, mark: String) -> Result<Arc<Flow>, ServiceError>;
 
-    /// Sets a flow's comment (FR-ACT-004).
+    /// Sets a flow's comment.
     fn set_comment(&self, id: FlowId, comment: String) -> Result<Arc<Flow>, ServiceError>;
 
     /// Applies edits to a stored HTTP flow (records pre-edit snapshot for revert).
     fn update_flow(&self, id: FlowId, patch: FlowPatch) -> Result<Arc<Flow>, ServiceError>;
 
-    /// Duplicates a flow under a new id (FR-ACT-003).
+    /// Duplicates a flow under a new id.
     fn duplicate(&self, id: FlowId) -> Result<Arc<Flow>, ServiceError>;
 
-    /// Reverts user edits made to a flow (FR-ACT-003).
+    /// Reverts user edits made to a flow.
     fn revert(&self, id: FlowId) -> Result<Arc<Flow>, ServiceError>;
 
-    /// Deletes one flow from the store (FR-ACT-003).
+    /// Deletes one flow from the store.
     fn delete(&self, id: FlowId) -> bool;
 
-    /// Clears all stored flows (FR-ACT-003).
+    /// Clears all stored flows.
     fn clear(&self);
 
     /// Sets or clears the intercept filter expression (`None` disables filter).
@@ -229,16 +229,16 @@ pub trait FlowService: Send + Sync {
     /// Identifiers of flows currently paused at an interception breakpoint.
     fn intercepted_flows(&self) -> Vec<FlowId>;
 
-    /// Resumes a paused flow, optionally applying `patch` first (FR-ACT-001).
+    /// Resumes a paused flow, optionally applying `patch` first.
     fn resume_flow(&self, id: FlowId, patch: Option<FlowPatch>) -> Result<bool, ServiceError>;
 
-    /// Kills a paused flow (FR-ACT-001).
+    /// Kills a paused flow.
     fn kill_flow(&self, id: FlowId) -> bool;
 
-    /// Resumes every paused flow unchanged (FR-ACT-001).
+    /// Resumes every paused flow unchanged.
     fn resume_all(&self) -> usize;
 
-    /// Replays a stored HTTP flow (optionally applying `patch` before sending, FR-ACT-002).
+    /// Replays a stored HTTP flow (optionally applying `patch` before sending).
     async fn replay(&self, id: FlowId, patch: Option<FlowPatch>)
     -> Result<Arc<Flow>, ServiceError>;
 }

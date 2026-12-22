@@ -1,4 +1,4 @@
-//! Modify Body: replaces parts of request and response bodies (`modify_body`, FR-RULE-004).
+//! Modify Body: replaces parts of request and response bodies (`modify_body`).
 //!
 //! Behaviour ported from mitmproxy `addons/modifybody.py` (v12.2.3, MIT): the pattern is a
 //! bytes regex where `.` matches any byte (DOTALL), the replacement is inserted literally, and

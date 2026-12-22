@@ -1,7 +1,7 @@
 //! The `mitmora` command-line binary (layer L6).
 //!
 //! Headless proxy similar to mitmdump, plus `mitmora plugin` subcommands for packing,
-//! inspecting, installing, uninstalling and executing external plugins (FR-PLUG-010/015).
+//! inspecting, installing, uninstalling and executing external plugins.
 #![forbid(unsafe_code)]
 
 mod args;

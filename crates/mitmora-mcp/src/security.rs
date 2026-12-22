@@ -1,4 +1,4 @@
-//! Security guards for the local MCP HTTP endpoint (FR-MCP-005, NFR-SEC-001).
+//! Security guards for the local MCP HTTP endpoint.
 //!
 //! Enforces:
 //! - Loopback-only `Host` header (DNS rebinding protection).
@@ -17,7 +17,7 @@ pub fn generate_token() -> String {
     )
 }
 
-/// Builds a ready-to-paste MCP client JSON configuration snippet (FR-MCP-001).
+/// Builds a ready-to-paste MCP client JSON configuration snippet.
 pub fn client_config_json(url: &str, token: Option<&str>) -> String {
     let entry = match token {
         Some(token) => serde_json::json!({

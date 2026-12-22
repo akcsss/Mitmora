@@ -1,4 +1,4 @@
-//! The certificate authority's files, in mitmproxy's layout (FR-TLS-001/002).
+//! The certificate authority's files, in mitmproxy's layout.
 //!
 //! Behaviour ported from mitmproxy `certs.py` (`CertStore.from_store`, `create_store`, v12.2.3,
 //! MIT): `mitmproxy-ca.pem` holds the private key and certificate, `mitmproxy-ca-cert.pem` and

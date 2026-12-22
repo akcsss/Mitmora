@@ -302,7 +302,7 @@ impl Proxy {
     }
 
     /// Compiles and applies updated `ignore_hosts`, `allow_hosts` and `tcp_hosts` patterns
-    /// immediately for subsequent connections (e.g. one-click ignore on TLS failure, FR-TLS-006).
+    /// immediately for subsequent connections (e.g. one-click ignore on TLS failure).
     pub fn update_host_filters(&self, options: &Options) -> Result<(), Error> {
         let compiled = HostFilter::new(options)?;
         let context = self.context();

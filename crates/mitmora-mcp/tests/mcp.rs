@@ -134,7 +134,7 @@ async fn rmcp_client_lists_and_calls_tools_and_security_guards_reject_bad_reques
         .unwrap();
     assert_ne!(count_res.is_error, Some(true));
 
-    // Mutate flow via MCP and verify the shared runtime reflects it immediately (FR-MCP-006).
+    // Mutate flow via MCP and verify the shared runtime reflects it immediately.
     let mut mark_params = CallToolRequestParams::new("mark_flow");
     mark_params.arguments = json_args(json!({
         "flow_id": flow_id.to_string(),
@@ -174,7 +174,7 @@ async fn rmcp_client_lists_and_calls_tools_and_security_guards_reject_bad_reques
     }
     assert_eq!(runtime.count(None).unwrap(), 3);
 
-    // High-risk option must be rejected (FR-MCP-004).
+    // High-risk option must be rejected.
     let mut opt_params = CallToolRequestParams::new("set_option");
     opt_params.arguments = json_args(json!({
         "name": "listen_port",

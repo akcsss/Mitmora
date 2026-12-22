@@ -3,7 +3,7 @@
 //! Builds options, CA, store, bundled plugins, addons and proxy from configuration and exposes
 //! the service traits ([`FlowService`], [`ModeService`], [`OptionService`], [`SystemService`],
 //! [`EventService`], [`PluginService`]) used in-process by the native UI, the MCP server and
-//! the CLI (ADR-0009, ADR-0010).
+//! the CLI.
 //!
 //! See `docs/ARCHITECTURE.md` for the layering rules this crate follows.
 #![forbid(unsafe_code)]
@@ -178,7 +178,7 @@ pub struct RuntimeConfig {
     pub rules: RuleOptions,
     /// The filter of flows to intercept (mitmproxy `intercept`); `None` intercepts nothing.
     pub intercept: Option<String>,
-    /// Domain served by the CA certificate onboarding page (default `c.mitmora.com`, FR-TLS-010).
+    /// Domain served by the CA certificate onboarding page (default `c.mitmora.com`).
     pub onboarding_host: String,
     /// Bundled plugins the application adds to Mitmora's own.
     pub plugins: Vec<Arc<dyn BuiltinPlugin>>,
@@ -481,7 +481,7 @@ impl Runtime {
         let _ = flow_replayer.set(replayer.clone());
         let system_proxy = config.system_proxy.map(|(backend, restore)| {
             let mgr = ManagedSystemProxy::new(backend, restore);
-            // Crash recovery (FR-SYS-002): restore any proxy left behind by an abnormal exit.
+            // Crash recovery: restore any proxy left behind by an abnormal exit.
             match mgr.recover_if_dirty() {
                 Ok(mitmora_platform::RestoreOutcome::Restored) => {
                     tracing::info!("recovered system proxy left behind by previous run");
@@ -625,7 +625,7 @@ impl Runtime {
             .map_err(|e| ServiceError::new("plugin_script_error", e.to_string()))
     }
 
-    /// Runs a plugin action (FR-PLUG-005) with `context` (`{"flowIds": [...]}`). The handler may
+    /// Runs a plugin action with `context` (`{"flowIds": [...]}`). The handler may
     /// return `{"notify": text, "copy": text, "saveFile": {"name": file name, "text": content}}`
     /// for the interface to carry out.
     pub async fn invoke_plugin_action(
@@ -789,8 +789,7 @@ impl Runtime {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Spawns a dev-mode hot reload watcher over all configured `--plugin <dir>` directories
-    /// (FR-PLUG-015).
+    /// Spawns a dev-mode hot reload watcher over all configured `--plugin <dir>` directories.
     pub fn spawn_dev_plugin_watcher(
         self: &Arc<Self>,
         interval: Duration,
@@ -815,7 +814,7 @@ impl Runtime {
         &self.interception
     }
 
-    /// Replays a stored HTTP flow (FR-ACT-002): checks it and marks it as replaying now; the
+    /// Replays a stored HTTP flow: checks it and marks it as replaying now; the
     /// returned future sends the request and yields the flow as it ended. Replays take turns,
     /// in the order their futures start; the store follows each one through the hooks.
     pub fn replay(

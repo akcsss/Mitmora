@@ -1,4 +1,4 @@
-//! What plugins add to the Flows page (FR-PLUG-005, FR-PLUG-007): actions in the flow context
+//! What plugins add to the Flows page: actions in the flow context
 //! menu and detail toolbar, detail tabs drawn from declarative UI trees, and body content views.
 //!
 //! Plugin calls take up to the script time budget, so they run in the background; the results

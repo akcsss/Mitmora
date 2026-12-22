@@ -36,7 +36,7 @@ mitmora-runtime = { path = "crates/mitmora-runtime" }
 mitmora-mcp = { path = "crates/mitmora-mcp" }
 mitmora-ui = { path = "crates/mitmora-ui" }
 
-# mitmproxy_rs v0.12.16, pinned by commit (ADR-0003). Only mitmora-capture may depend on it.
+# mitmproxy_rs v0.12.16, pinned by commit. Only mitmora-capture may depend on it.
 mitmproxy = { git = "https://github.com/mitmproxy/mitmproxy_rs", rev = "029c0b30bcd4d27875eeaa6c08f54dc1c919fc01" }
 
 # Third-party crates.
@@ -118,7 +118,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 [workspace.lints.rust]
 # `forbid` would make it impossible for mitmora-platform / mitmora-capture to opt in locally,
 # so the workspace denies unsafe code and every other crate adds `#![forbid(unsafe_code)]`.
-# `cargo xtask check-layers` verifies that attribute is present (see ADR-0001).
+# `cargo xtask check-layers` verifies that attribute is present.
 unsafe_code = "deny"
 unreachable_pub = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }

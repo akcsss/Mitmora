@@ -1,5 +1,4 @@
-//! HAR file export and import for [`FlowService`](crate::service::FlowService)
-//! (FR-FILE-002/003).
+//! HAR file export and import for [`FlowService`](crate::service::FlowService).
 
 use std::borrow::Cow;
 use std::fs::File;

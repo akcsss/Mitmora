@@ -2,7 +2,7 @@
 //! as rows arrive, plus the list's search, sort, pinning and multi-select filter.
 //!
 //! Counting is O(1) per row update, and the sorted list is rebuilt only when something it
-//! depends on changed, so the sidebar stays cheap with 100k flows (NFR-PERF-004).
+//! depends on changed, so the sidebar stays cheap with 100k flows.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};

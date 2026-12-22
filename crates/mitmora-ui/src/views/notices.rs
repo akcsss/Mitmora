@@ -1,5 +1,5 @@
 //! Notices that must be seen: toasts floating over the window for the results of actions, and
-//! the toolbar badge of client TLS handshake failures (FR-TLS-006).
+//! the toolbar badge of client TLS handshake failures.
 
 use std::time::Instant;
 

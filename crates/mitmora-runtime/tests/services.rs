@@ -156,7 +156,7 @@ async fn flow_service_covers_filter_search_edit_revert_diff_export_and_contentvi
 async fn option_mode_system_and_plugin_services_work_together() {
     let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
 
-    // High-risk options are rejected when MCP restriction is enforced (FR-MCP-004).
+    // High-risk options are rejected when MCP restriction is enforced.
     let err = runtime
         .set_option("listen_port", vec!["9999".into()], true)
         .unwrap_err();

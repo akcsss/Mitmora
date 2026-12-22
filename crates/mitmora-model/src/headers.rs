@@ -2,7 +2,7 @@
 //!
 //! Behaviour ported from mitmproxy `http.py` `Headers` (v12.2.3, MIT): lookups are
 //! case-insensitive, but names keep their original spelling and fields keep their order so that
-//! messages are forwarded exactly as received (FR-PROTO-002).
+//! messages are forwarded exactly as received.
 
 use bytes::Bytes;
 

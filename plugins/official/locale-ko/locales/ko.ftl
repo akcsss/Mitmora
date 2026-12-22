@@ -461,7 +461,7 @@ plugin-repo-empty = 사용자 지정 저장소가 없습니다
 plugin-repo-invalid = https://, http:// 또는 file://로 시작하는 전체 주소를 입력하세요
 plugin-repo-duplicate = 이미 목록에 있는 주소입니다
 
-# System integration (FR-SYS-001..005, FR-TLS-009)
+# System integration
 settings-system = 시스템
 settings-system-desc = 시스템 프록시, HTTPS 인증서 신뢰, 네트워크의 기기
 toolbar-system-proxy = 시스템 프록시
@@ -527,7 +527,7 @@ system-guide-title = 설정 안내
 system-guide-desc = 처음 실행할 때의 단계를 다시 살펴봅니다
 system-guide-open = 설정 안내 열기
 
-# First-run onboarding (FR-UI-005)
+# First-run onboarding
 onboarding-title = Mitmora에 오신 것을 환영합니다
 onboarding-subtitle = 세 단계만 거치면 HTTP와 HTTPS 트래픽을 살펴볼 수 있습니다
 onboarding-step-cert = HTTPS 인증서 설치 및 신뢰
@@ -540,7 +540,7 @@ onboarding-proxy-addr = 프록시 주소
 onboarding-skip = 건너뛰기
 onboarding-finish = 시작하기
 
-## Capture modes page (FR-MODE-007..009)
+## Capture modes page
 settings-capture = 캡처 모드
 settings-capture-desc = HTTP 프록시나 WireGuard로 다른 기기를 연결하거나, 선택한 로컬 앱을 캡처합니다
 capture-start = 시작

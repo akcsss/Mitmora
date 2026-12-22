@@ -1,7 +1,7 @@
-//! Custom plugin repository index schema (FR-PLUG-014).
+//! Custom plugin repository index schema.
 //!
 //! Users may configure one or more repository URLs returning a JSON [`RepositoryIndex`].
-//! Checking for updates is always explicit (never automatic on startup, NFR-SEC-006).
+//! Checking for updates is always explicit (never automatic on startup).
 
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};

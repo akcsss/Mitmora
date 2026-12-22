@@ -1,4 +1,4 @@
-//! Rules plugins provide (`mitmora.rule`, FR-PLUG-012): a rule pack is a resource plugin made
+//! Rules plugins provide (`mitmora.rule`): a rule pack is a resource plugin made
 //! of such rules and the files they answer with.
 //!
 //! ```json

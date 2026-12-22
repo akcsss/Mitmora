@@ -1,4 +1,4 @@
-//! Extension points and the extensions plugins put into them (ADR-0010 §3).
+//! Extension points and the extensions plugins put into them.
 //!
 //! The core defines the `mitmora.*` points ([`CORE_EXTENSION_POINTS`]); plugins may declare
 //! their own, named after their id. An extension is a JSON object whose shape the point
@@ -84,11 +84,11 @@ pub struct ExtensionPointDecl {
 /// One extension as written in the descriptor.
 pub type RawExtension = serde_json::Map<String, serde_json::Value>;
 
-/// A flow hook (`mitmora.flowHook`, FR-PLUG-003): code called at the chosen stages of the
+/// A flow hook (`mitmora.flowHook`): code called at the chosen stages of the
 /// flows that `match` selects.
 ///
 /// The host evaluates `match` before calling the plugin, so a hook that matches few flows
-/// costs nothing for the others (ADR-0010 "后果").
+/// costs nothing for the others.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FlowHook {

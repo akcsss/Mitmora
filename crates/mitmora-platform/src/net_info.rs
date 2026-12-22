@@ -1,5 +1,4 @@
-//! Local network interface discovery (LAN IPv4 address for mobile/device proxy onboarding,
-//! FR-SYS-005).
+//! Local network interface discovery (LAN IPv4 address for mobile/device proxy onboarding).
 
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 

@@ -1,6 +1,6 @@
 //! The Repository tab of the Plugins page: plugins offered by the official and custom
 //! repositories with category filtering, metadata previews, install/update buttons, and the
-//! list of repository sources (FR-PLUG-010, FR-PLUG-014).
+//! list of repository sources.
 
 use std::collections::BTreeMap;
 

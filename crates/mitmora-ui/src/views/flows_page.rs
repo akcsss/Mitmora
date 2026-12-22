@@ -1,4 +1,4 @@
-//! Layout of the Flows page (FR-VIEW-001..003).
+//! Layout of the Flows page.
 
 use egui::{Frame, Margin};
 

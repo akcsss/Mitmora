@@ -1,7 +1,7 @@
-//! System CJK font discovery for the native UI (ADR-0009).
+//! System CJK font discovery for the native UI.
 //!
 //! Returns paths to existing system font files so `mitmora-ui` can render Chinese text
-//! without bundling large CJK fonts inside the executable (NFR-PKG-003).
+//! without bundling large CJK fonts inside the executable.
 
 use std::path::PathBuf;
 

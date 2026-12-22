@@ -208,7 +208,7 @@ impl AppViewModel {
     }
 
     /// Updates the search box. Text starting with `~`, `!` or `(` is a mitmproxy filter
-    /// expression (FR-VIEW-005); anything else searches URLs, headers and bodies (FR-VIEW-007).
+    /// expression; anything else searches URLs, headers and bodies.
     pub fn set_query(&mut self, text: String) {
         self.revealed_flow = None;
         let expression = is_filter_expression(&text);

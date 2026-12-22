@@ -567,7 +567,7 @@ async fn ten_installed_script_plugins_keep_unmatched_forwarding_overhead_low() {
         assert!(resp.contains("200 OK"));
     }
     let avg = start.elapsed() / 30;
-    // NFR-PERF-001: forwarding overhead remains minimal when `match` filters skip QuickJS.
+    // Forwarding overhead remains minimal when `match` filters skip QuickJS.
     assert!(
         avg < Duration::from_millis(50),
         "average proxied request latency with 10 plugins was {avg:?}"

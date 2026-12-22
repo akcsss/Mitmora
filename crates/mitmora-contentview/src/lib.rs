@@ -2,14 +2,13 @@
 //!
 //! Turns raw (already content-decoded) bodies into structured, highlightable lines: JSON,
 //! XML/HTML, URL-encoded forms, multipart forms, image metadata, JavaScript/CSS, schema-less
-//! Protobuf, gRPC/gRPC-Web, MessagePack, hexadecimal dumps and raw UTF-8 text (FR-VIEW-004,
-//! FR-PROTO-010).
+//! Protobuf, gRPC/gRPC-Web, MessagePack, hexadecimal dumps and raw UTF-8 text.
 //!
 //! Evaluation of reusing `mitmproxy-contentviews` from `mitmproxy_rs`: that crate lives inside
-//! the `mitmproxy_rs` git workspace (confined to `mitmora-capture` by ADR-0003), depends on
-//! `anyhow` and the archived `serde_yaml`, and covers only hex/msgpack/protobuf/gRPC. Mitmora
-//! therefore implements all built-in views directly in this pure L1 crate while porting
-//! mitmproxy's detection priorities and wire decoding behaviour.
+//! the `mitmproxy_rs` git workspace (confined to `mitmora-capture`), depends on `anyhow` and
+//! the archived `serde_yaml`, and covers only hex/msgpack/protobuf/gRPC. Mitmora therefore
+//! implements all built-in views directly in this pure L1 crate while porting mitmproxy's
+//! detection priorities and wire decoding behaviour.
 //!
 //! See `docs/ARCHITECTURE.md` for the layering rules this crate follows.
 #![forbid(unsafe_code)]

@@ -117,7 +117,7 @@ impl CertificateAuthority {
     }
 
     /// Exports the CA private key and certificate in PKCS#12 format (`mitmproxy-ca.p12`,
-    /// empty password by default matching mitmproxy, FR-TLS-001).
+    /// empty password by default matching mitmproxy).
     pub fn to_pkcs12(&self, password: &str) -> Result<Vec<u8>, Error> {
         let cert = p12_keystore::Certificate::from_der(self.certificate.as_ref())
             .map_err(|e| Error::Pkcs12(e.to_string()))?;
@@ -148,7 +148,7 @@ impl CertificateAuthority {
         }
     }
 
-    /// Exports the CA certificate alone in PKCS#12 format (`mitmproxy-ca-cert.p12`, FR-TLS-001).
+    /// Exports the CA certificate alone in PKCS#12 format (`mitmproxy-ca-cert.p12`).
     pub fn certificate_pkcs12(&self, password: &str) -> Result<Vec<u8>, Error> {
         let cert = p12_keystore::Certificate::from_der(self.certificate.as_ref())
             .map_err(|e| Error::Pkcs12(e.to_string()))?;

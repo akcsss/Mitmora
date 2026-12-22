@@ -1,6 +1,6 @@
 //! Installed plugin list: one row per plugin with kind badge, enable switch and priority
 //! buttons, plus an expandable section with permissions, dynamic fetch hosts, problems and
-//! live logs (FR-PLUG-013).
+//! live logs.
 
 use egui::{
     Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
@@ -541,7 +541,7 @@ fn uninstall_button(ui: &mut Ui, ctx: &DetailContext<'_>) -> egui::Response {
     )
 }
 
-/// Localized, icon-prefixed lines describing `permissions` (FR-PLUG-008).
+/// Localized, icon-prefixed lines describing `permissions`.
 pub(crate) fn permission_lines(
     permissions: &Permissions,
     i18n: &I18n,

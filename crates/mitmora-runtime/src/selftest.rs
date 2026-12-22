@@ -1,4 +1,4 @@
-//! Built-in self-test (`mitmora selftest`, FR-CLI-005, `docs/PACKAGING.md` §5).
+//! Built-in self-test (`mitmora selftest`, `docs/PACKAGING.md` §5).
 //!
 //! Starts an ephemeral loopback proxy and local HTTP server, sends a real request through the
 //! proxy, verifies the flow was recorded in memory, checks CA export integrity and inspects

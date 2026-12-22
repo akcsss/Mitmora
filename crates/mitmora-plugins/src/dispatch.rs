@@ -1,9 +1,8 @@
-//! Calls the flow hooks of loaded plugins from the engine, as one addon (FR-PLUG-003).
+//! Calls the flow hooks of loaded plugins from the engine, as one addon.
 //!
 //! Hooks are sorted by stage when the host is built, so a stage only walks the hooks that
 //! asked for it, and each hook's `match` filter runs before the plugin is called. Filters
-//! evaluate in-process in microseconds; this is what keeps many installed plugins cheap
-//! (ADR-0010 "后果").
+//! evaluate in-process in microseconds; this is what keeps many installed plugins cheap.
 //!
 //! The stage table is stored behind an `RwLock<Arc<...>>` so dynamic plugin install/uninstall,
 //! enable/disable, reorder and hot reload take effect live without restarting the proxy.

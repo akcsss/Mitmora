@@ -1,4 +1,4 @@
-//! Intercepting flows and deciding what happens to them (FR-ACT-001); the store is kept in
+//! Intercepting flows and deciding what happens to them; the store is kept in
 //! step so that views see a flow leave the intercepted state as soon as it is resumed.
 
 use std::sync::Arc;

@@ -2,7 +2,7 @@
 //!
 //! The `plugin.json` descriptor, extension points and extensions, actions and action groups,
 //! permissions, compatibility ranges, declarative UI component schema, theme tokens and keymaps,
-//! plus descriptor parsing and validation. Pure data, no IO (ADR-0010).
+//! plus descriptor parsing and validation. Pure data, no IO.
 //!
 //! Built-in and external plugins use the same extension points.
 //!

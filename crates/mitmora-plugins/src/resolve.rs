@@ -1,4 +1,4 @@
-//! Which plugins can load, and in what order (FR-PLUG-002).
+//! Which plugins can load, and in what order.
 //!
 //! A plugin loads after the plugins it depends on. It does not load when a required dependency
 //! is missing, has an unsuitable version, is disabled or failed itself, or when the required
