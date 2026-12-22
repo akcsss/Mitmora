@@ -4,6 +4,65 @@ All notable changes to Mitmora are documented in this file.
 
 ## [Unreleased]
 
+### Changed behaviour
+
+- Stopping a listener (or changing its port or LAN access) ends its connections the regular way: every open flow gets its final hook and is recorded with the error "Proxy stopped." instead of staying in progress. The CLI writes such flows to the `-w` file.
+- A request whose client went away is cancelled upstream, too. A client that half-closes its connection counts as gone.
+- Flows deleted or cleared while in progress do not come back, and marks and comments added meanwhile are kept.
+- Message bodies stay in memory; the unused option of the library to spill them to disk is gone.
+- In the message editor, bodies longer than 256 KiB are saved, edited in another program and loaded again, as laying out long text blocked the window on every keystroke.
+- Installing, enabling or changing a plugin restarts only that plugin. What the others keep in memory and their logs survive; the SDK documents how long a script lives.
+
+### Proxy
+
+- Retry on a new connection when the server closed a kept-alive connection or refused the stream with HTTP/2 `GOAWAY`, instead of answering 502.
+- Keep the recorded part of a streamed response that was cut off, and count and hold only the bytes that belong to a body or TCP message. Like WebSockets, TCP connections keep at most their first 10 000 messages unless streamed content is stored in full.
+- Relay both directions of a WebSocket at once, so that large transfers in both cannot block each other, and accept messages in many fragments up to the size limit.
+- Send valid responses when a hook or plugin replaces the body or framing headers of a response at its headers; the body of the server is not passed on.
+- Accept `Content-Length` on `HEAD` and `304` responses from HTTP/2 servers, give up on upstream proxies that do not answer `CONNECT`, and do not let one unreachable HTTP/2 server hold up later streams.
+- Decrypt sites whose certificates contain names outside ASCII.
+- Datagram modes follow option changes without a restart.
+- Sticky cookies match paths as RFC 6265 requires: `/app` no longer matches `/apple`.
+
+### Interface
+
+- Filtering and searching large captures run in the background, and only new or changed flows are looked at again. Flows keep their number when older ones are dropped at the capacity limit, and dropping them no longer rebuilds the list.
+- Body views show every rendered line and stay fluent with minified files; compressed gRPC messages are unpacked in the background within a limit of 16 MiB.
+- A view chosen while a large body is being rendered is the one that shows. SVG files count as images.
+- Dropped files of several formats are all imported, and files nothing can open are reported.
+- Preferences that cannot be read, after going back to an older version for example, no longer reset all the others. A copy of the settings file is kept.
+- Switching the system proxy and reading its state no longer block the window.
+
+### Filters and body views
+
+- `~replay`, `~replayq` and `~replays` match replayed flows. In the CLI, `~b` searches decoded bodies and long non-ASCII bodies print as text.
+- Nested Protobuf messages are no longer taken for text, and long bodies are cut between characters.
+
+### Plugins
+
+- Requests of `mitmora.fetch` fail if the response was cut off. Bodies too large to decode are reported as such to plugins, and invalid URL, TCP and TLS patches appear in the plugin log.
+- Update checks ignore third-party entries that use official plugin IDs. Downloaded packages are deleted after use. Watching plugin folders in development skips `node_modules`.
+- Files from plugins that are too large or invalid to save are reported.
+
+### Official plugins
+
+- **Redacted HAR Export 1.0.2** masks WebSocket messages, OAuth codes in `queryString`, binary request bodies and comments, which the published 1.0.1 did not, as well as multipart, line-by-line and large JSON bodies and passwords in URLs. **Files shared earlier may contain such values.** Text bodies above 2 MB are left out, as they cannot be checked.
+- **Code & Collection Export 1.0.1** quotes curly quotes for PowerShell and request methods for HTTPie. Generated commands could run code from a captured request.
+- **AI Triage Prompts 1.0.1** and **Secret & Security Scanner 1.0.1** mask credentials in JSON, form and multipart fields and in reported URLs. The scanner returns what it found when the time runs out.
+- **Protobuf & Binary Decoder 1.0.1** recognizes nested messages that look like text and leaves bodies above 256 KiB or with very many fields alone instead of getting disabled over them. **Endpoint Profiler 1.0.1** opens working filters.
+- **OpenAPI & Type Generator 1.0.1** leaves out path segments and field names that are data, **Traffic Alerts 1.0.1** sends addresses without parameters, **Import from Other Tools 1.0.1** keeps `#` and `//` lines of bodies, **Auth Flow Tracer 1.0.1** copes with invalid expiry times, **Streams & LLM Viewer 1.0.2** lists tool calls once and **CORS Unblocker 1.0.1** accepts `http://localhost` without a port. The language packs cover the new texts.
+
+### System integration
+
+- A damaged recovery file no longer blocks switching the system proxy on or off. The bypass list covers all of 172.16.0.0/12, and SOCKS system proxies are not taken for HTTP upstreams.
+- Files with settings, keys, exports and recovery data reach the disk before they replace the old ones. WireGuard keys are protected before they are written.
+- On Linux, fontconfig finds a font for Chinese text.
+- The MSI restores the system proxy when it is uninstalled. The per-user uninstaller asks to quit Mitmora first and stays available if files could not be deleted.
+
+### Project
+
+- `docs/ARCHITECTURE.md` describes the crates, invariants and layering rules. Releases require all CI checks, which now include the fuzz targets.
+
 ## [1.3.1] - 2026-12-21
 
 ### Interface

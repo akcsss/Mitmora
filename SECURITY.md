@@ -2,7 +2,8 @@
 
 ## 支持的版本 / Supported versions
 
-只修复最新发布的版本（当前为 1.1.x）。Only the latest release (currently 1.1.x) receives fixes.
+只修复[最新发布的版本](https://github.com/nomukii/Mitmora/releases/latest)。
+Only the [latest release](https://github.com/nomukii/Mitmora/releases/latest) receives fixes.
 
 ## 报告漏洞 / Reporting a vulnerability
 
