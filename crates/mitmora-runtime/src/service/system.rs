@@ -3,7 +3,7 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-use mitmora_platform::CertTrustStatus;
+use mitmora_platform::{CertTrustStatus, FontFile};
 use mitmora_plugin_api::{
     ExtensionPointName, HostPattern, PermissionDelta, Permissions, PluginId, PluginKind,
     PluginUpdate, RawExtension,
@@ -100,6 +100,10 @@ pub trait SystemService: Send + Sync {
     /// Fails, keeping the preferences in effect, when they cannot be written to disk.
     fn set_ui_preferences(&self, preferences: serde_json::Value) -> Result<(), ServiceError>;
 
+    /// Keeps a copy of the settings file before preferences that could not be read are lost
+    /// with the next save. Returns where it is, if there is a settings file.
+    fn keep_settings_copy(&self) -> Option<PathBuf>;
+
     /// Why the settings file is behind the settings in effect (a failed save), if it is.
     fn settings_save_error(&self) -> Option<String>;
 
@@ -152,8 +156,8 @@ pub trait SystemService: Send + Sync {
     /// Marks first-run onboarding as completed so it will not reappear automatically.
     fn complete_onboarding(&self);
 
-    /// Discovered CJK system font paths (from `mitmora-platform`).
-    fn cjk_font_paths(&self) -> Vec<PathBuf>;
+    /// Discovered CJK system fonts (from `mitmora-platform`), best first.
+    fn cjk_fonts(&self) -> Vec<FontFile>;
 
     /// Recent client TLS handshake failures (newest last, capped).
     fn tls_failures(&self) -> Vec<TlsFailureRecord>;

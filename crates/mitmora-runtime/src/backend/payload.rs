@@ -114,7 +114,7 @@ pub(super) fn command(http: &HttpFlow, format: ExportFormat) -> Result<String, S
 
 /// Publishes a complete file in one rename, leaving existing data alone on write errors.
 pub fn save_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_file(path, |out| out.write_all(bytes)).map(|_| ())
+    mitmora_platform::replace_file(path, |out| out.write_all(bytes))
 }
 
 /// Both streaming and in-memory writers share atomic replacement and byte accounting.
@@ -122,19 +122,6 @@ pub(crate) fn write_file<T>(
     path: &Path,
     write: impl FnOnce(&mut dyn Write) -> std::io::Result<T>,
 ) -> std::io::Result<(T, u64)> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    let result = {
-        let mut writer = std::io::BufWriter::new(&mut file);
-        let result = write(&mut writer)?;
-        writer.flush()?;
-        result
-    };
-    file.as_file().sync_all()?;
-    let bytes = file.as_file().metadata()?.len();
-    file.persist(path)?;
-    Ok((result, bytes))
+    let result = mitmora_platform::replace_file(path, write)?;
+    Ok((result, path.metadata()?.len()))
 }

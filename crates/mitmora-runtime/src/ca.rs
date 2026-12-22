@@ -139,7 +139,7 @@ fn write_new(path: &Path, contents: &str, secret: bool) -> Result<(), Error> {
 
 fn write_new_bytes(path: &Path, contents: &[u8], secret: bool) -> Result<(), Error> {
     let result = if secret {
-        write_private(path, contents)
+        mitmora_platform::create_secret_file(path, contents)
     } else {
         OpenOptions::new()
             .write(true)
@@ -148,20 +148,6 @@ fn write_new_bytes(path: &Path, contents: &[u8], secret: bool) -> Result<(), Err
             .and_then(|mut file| file.write_all(contents))
     };
     result.map_err(|source| file_error(path, source))
-}
-
-fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let directory = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing CA data directory"))?;
-    // The temporary file is owner-only on Unix. On Windows, explicitly remove inherited ACLs
-    // before writing even one byte, including when --data-dir points outside the user profile.
-    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
-    #[cfg(windows)]
-    mitmora_platform::restrict_new_secret(temp.path())?;
-    temp.write_all(contents)?;
-    temp.persist_noclobber(path)?;
-    Ok(())
 }
 
 fn file_error(path: &Path, source: io::Error) -> Error {

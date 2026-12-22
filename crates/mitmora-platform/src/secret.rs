@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 ///
 /// Call before writing the secret. The caller must create the file without any explicit ACL
 /// entries, as regular files created with default security attributes do.
-pub fn restrict_new_secret(path: &Path) -> io::Result<()> {
+pub(crate) fn restrict_new_secret(path: &Path) -> io::Result<()> {
     let mut whoami = system_tool("whoami.exe")?;
     let result = successful(
         whoami.args(["/user", "/fo", "csv", "/nh"]).output()?,

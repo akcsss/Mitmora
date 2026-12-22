@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -26,13 +27,9 @@ core-foundation = "0.10.1"
 security-framework = "3.7"
 security-framework-sys = "2.17"
 system-configuration-sys = "0.6"
-tempfile.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 sha2.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustls-pki-types.workspace = true
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-tempfile.workspace = true

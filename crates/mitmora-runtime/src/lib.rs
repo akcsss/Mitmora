@@ -66,10 +66,11 @@ pub use mitmora_formats::mitm::read_flow as read_mitm_flow;
 pub use mitmora_platform::show_native_window;
 pub use mitmora_platform::{
     CertTrust, CertTrustStatus, DEFAULT_PROXY_BYPASS, DataPaths, Elevation, FontDiscovery,
-    ManagedSystemProxy, NetInfo, PlatformError, SingleInstanceGuard, SingleInstanceOutcome,
-    SystemFonts, SystemNetInfo, SystemProxy, SystemProxySnapshot, UnsupportedCertTrust,
-    UnsupportedElevation, UnsupportedSystemProxy, default_cert_trust, default_elevation,
-    default_root, default_system_proxy, detect_existing_upstream, mitmproxy_dir, show_fatal_error,
+    FontFile, ManagedSystemProxy, NetInfo, PlatformError, SingleInstanceGuard,
+    SingleInstanceOutcome, SystemFonts, SystemNetInfo, SystemProxy, SystemProxySnapshot,
+    UnsupportedCertTrust, UnsupportedElevation, UnsupportedSystemProxy, default_cert_trust,
+    default_elevation, default_root, default_system_proxy, detect_existing_upstream, mitmproxy_dir,
+    show_fatal_error,
 };
 pub use mitmora_plugins::{
     BuiltinPlugin, FlowHookHandler, InstallTrust, MAX_EXPORT_BYTES, MAX_EXPORTED_FLOWS,
@@ -104,6 +105,7 @@ pub use crate::service::{
     RepositoryPlugin, ScriptLimits, ServiceError, Shortcut, SystemProxyStatus, SystemService,
     TabItem, Text, TextTone, ThemeDecl, TlsFailureRecord, UiNode,
 };
+pub use crate::settings::read_fields;
 pub use mitmora_contentview::multipart_header_ranges;
 
 use crate::backend::ModeTracker;
@@ -854,7 +856,7 @@ impl Runtime {
     }
 
     /// Shuts down all mode servers started through [`ModeService`] or
-    /// [`Runtime::start_managed_modes`].
+    /// [`Runtime::start_managed_modes`], and gives the system proxy back.
     pub async fn stop_all_modes(&self) {
         let _change = self.mode_changes.lock().await;
         let servers = self

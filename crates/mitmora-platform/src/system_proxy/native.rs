@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use super::{Deserialize, PlatformError, RestoreOutcome, Serialize, SystemProxySnapshot};
+use super::{Deserialize, PlatformError, RestoreOutcome, Serialize, SystemProxySnapshot, is_local};
 
 pub(super) type Fields = BTreeMap<String, String>;
 
@@ -29,9 +29,18 @@ fn endpoint(host: &str, port: &str) -> Option<String> {
     })
 }
 
+/// The proxy a macOS network service has for `scheme`, in use or not.
+fn service_proxy(fields: &Fields, scheme: &str) -> Option<String> {
+    endpoint(
+        fields.get(&format!("{scheme}Proxy"))?,
+        fields.get(&format!("{scheme}Port"))?,
+    )
+}
+
 impl NativeProxy {
-    pub(super) fn snapshot(self) -> SystemProxySnapshot {
-        let (enabled, server) = match &self {
+    /// Whether a proxy is in use, and which one is set, for HTTP if that has one.
+    fn proxy(&self) -> (bool, Option<String>) {
+        match self {
             Self::Gnome(fields) => {
                 let manual = fields.get("mode").is_some_and(|v| v == "'manual'");
                 let server = ["http", "https"].iter().find_map(|scheme| {
@@ -56,15 +65,16 @@ impl NativeProxy {
                         if fields.get(&format!("{scheme}Enable"))?.as_str() != "1" {
                             return None;
                         }
-                        endpoint(
-                            fields.get(&format!("{scheme}Proxy"))?,
-                            fields.get(&format!("{scheme}Port"))?,
-                        )
+                        service_proxy(fields, scheme)
                     })
                 });
                 (server.is_some(), server)
             }
-        };
+        }
+    }
+
+    pub(super) fn snapshot(self) -> SystemProxySnapshot {
+        let (enabled, server) = self.proxy();
         SystemProxySnapshot {
             enabled,
             server,
@@ -111,6 +121,32 @@ impl NativeProxy {
             }
         }
         Ok(next.snapshot())
+    }
+
+    /// These settings with a proxy on this computer switched off, or unchanged without one.
+    pub(super) fn without_local_proxy(&self) -> Self {
+        let local = |proxy: Option<String>| proxy.is_some_and(|proxy| is_local(&proxy));
+        let mut next = self.clone();
+        match &mut next {
+            // Every network service has its own proxies.
+            Self::Macos(services) => {
+                for fields in services.values_mut() {
+                    for scheme in ["HTTP", "HTTPS"] {
+                        if local(service_proxy(fields, scheme)) {
+                            fields.insert(format!("{scheme}Enable"), "0".into());
+                        }
+                    }
+                }
+            }
+            Self::Gnome(fields) if local(self.proxy().1) => {
+                fields.insert("mode".into(), "'none'".into());
+            }
+            Self::Kde(fields) if local(self.proxy().1) => {
+                fields.insert("ProxyType".into(), "0".into());
+            }
+            Self::Gnome(_) | Self::Kde(_) => {}
+        }
+        next
     }
 
     pub(super) fn restore(

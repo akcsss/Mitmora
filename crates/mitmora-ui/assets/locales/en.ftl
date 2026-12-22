@@ -212,6 +212,7 @@ settings-apply = Apply
 settings-one-per-line = One per line. Clear and apply to remove all.
 settings-session = This session only
 settings-applied-unsaved = Applied but not saved. Changes will be lost on restart.
+settings-partly-read = Some saved settings could not be read and are back to their defaults. The file as it was: { $file }
 settings-invalid-port = Enter a port from 1 to 65535
 settings-search = Search settings…
 settings-cat-all = All settings

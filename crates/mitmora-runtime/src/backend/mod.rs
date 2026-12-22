@@ -9,10 +9,10 @@ pub(crate) mod payload;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
+use std::sync::{MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use mitmora_platform::{CertTrustStatus, DEFAULT_PROXY_BYPASS};
+use mitmora_platform::{CertTrustStatus, DEFAULT_PROXY_BYPASS, FontFile};
 use mitmora_plugin_api::{ExtensionPointName, PluginId, PluginUpdate, RawExtension};
 use mitmora_plugins::{
     BusEvent, InstallPreview, LoadedKeymap, LoadedLocale, LoadedTheme, PluginLogEntry,
@@ -451,10 +451,7 @@ impl Runtime {
             .map_err(|err| ServiceError::new("mode_start_failed", err.to_string()))?;
         let next = server.local_addr();
         let apply = || -> Result<(), ServiceError> {
-            let mut target = self
-                .system_proxy_target_addr
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut target = self.lock_system_proxy();
             let owned = target.is_some() && *target == previous;
             let manager = self.system_proxy.as_ref().filter(|_| {
                 owned
@@ -486,20 +483,26 @@ impl Runtime {
         Ok(server)
     }
 
+    /// The listener the OS settings point to. Held while they are read and changed, so that
+    /// changes from the UI, from listeners that move or stop and from the exit of the app take
+    /// their turns.
+    fn lock_system_proxy(&self) -> MutexGuard<'_, Option<SocketAddr>> {
+        self.system_proxy_target_addr
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Restores the user's system proxy once the exact listener it points to is no longer
     /// running, so the OS is never left pointing at a closed port.
     pub(crate) fn release_system_proxy_without_listener(&self) {
         let Some(mgr) = &self.system_proxy else {
             return;
         };
+        let mut target = self.lock_system_proxy();
         if !mgr.is_owned_by_mitmora() {
             return;
         }
-        let bound_addr = *self
-            .system_proxy_target_addr
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let still_serving = match bound_addr {
+        let still_serving = match *target {
             Some(target) => ModeService::modes(self).iter().any(|m| {
                 m.state == ModeState::Running
                     && m.listen_addr == Some(target)
@@ -517,10 +520,7 @@ impl Runtime {
         }
         match mgr.disable() {
             Ok(_) => {
-                *self
-                    .system_proxy_target_addr
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = None;
+                *target = None;
                 tracing::info!("listener stopped; restored the previous system proxy");
             }
             Err(err) => tracing::warn!(%err, "cannot restore the system proxy"),
@@ -1022,6 +1022,10 @@ impl SystemService for Runtime {
             .map_err(|message| ServiceError::new("settings_save_failed", message))
     }
 
+    fn keep_settings_copy(&self) -> Option<PathBuf> {
+        self.settings.keep_copy()
+    }
+
     fn settings_save_error(&self) -> Option<String> {
         self.settings.save_error()
     }
@@ -1100,6 +1104,7 @@ impl SystemService for Runtime {
                 "system proxy control is not configured on this runtime",
             ));
         };
+        let mut target = self.lock_system_proxy();
         // Only a listener that is actually running may receive the OS traffic.
         let Some((_, listen_addr)) = self.primary_proxy_mode() else {
             return Err(ServiceError::new(
@@ -1111,10 +1116,7 @@ impl SystemService for Runtime {
         let detected = mgr
             .enable(&addr, DEFAULT_PROXY_BYPASS)
             .map_err(|e| map_platform_error("system_proxy_enable_failed", e))?;
-        *self
-            .system_proxy_target_addr
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(listen_addr);
+        *target = Some(listen_addr);
         *self
             .detected_upstream
             .lock()
@@ -1126,14 +1128,12 @@ impl SystemService for Runtime {
         let Some(mgr) = &self.system_proxy else {
             return Ok(false);
         };
+        let mut target = self.lock_system_proxy();
         let restored = mgr
             .disable()
             .map_err(|e| map_platform_error("system_proxy_disable_failed", e))?
             .restored();
-        *self
-            .system_proxy_target_addr
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        *target = None;
         *self
             .detected_upstream
             .lock()
@@ -1174,7 +1174,7 @@ impl SystemService for Runtime {
         }
     }
 
-    fn cjk_font_paths(&self) -> Vec<PathBuf> {
+    fn cjk_fonts(&self) -> Vec<FontFile> {
         self.fonts.cjk_fonts()
     }
 

@@ -19,11 +19,11 @@ getrandom.workspace = true
 mitmproxy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+tempfile.workspace = true
 zip.workspace = true
 
 [build-dependencies]

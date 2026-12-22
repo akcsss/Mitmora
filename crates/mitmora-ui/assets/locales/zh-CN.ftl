@@ -206,6 +206,7 @@ settings-apply = 应用
 settings-one-per-line = 每行一条，清空后应用可移除全部
 settings-session = 仅本次运行有效
 settings-applied-unsaved = 设置已生效，但未能保存，重启后将丢失
+settings-partly-read = 部分已保存的设置无法读取，已恢复默认值。原文件副本：{ $file }
 settings-invalid-port = 端口必须为 1 到 65535 的整数
 settings-search = 搜索设置项…
 settings-cat-all = 全部设置

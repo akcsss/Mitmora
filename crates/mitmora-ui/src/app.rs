@@ -11,7 +11,7 @@ use egui::{
     FontData, FontDefinitions, FontFamily, Frame, Key, KeyboardShortcut, Margin, Modifiers,
     ViewportCommand,
 };
-use mitmora_runtime::{EventService, Runtime, SystemService};
+use mitmora_runtime::{EventService, FontFile, Runtime, SystemService};
 
 use crate::icon::app_icon;
 use crate::model::{ActivePage, AppViewModel, McpController};
@@ -172,34 +172,28 @@ impl MitmoraApp {
     ///
     /// Putting the system CJK UI font (e.g. Microsoft YaHei) first in `Proportional` gives
     /// unified Chinese + Latin metrics and crisp baseline alignment.
-    pub fn install_fonts(ctx: &egui::Context, cjk_paths: &[PathBuf]) {
+    pub fn install_fonts(ctx: &egui::Context, cjk_fonts: &[FontFile]) {
         let mut fonts = FontDefinitions::default();
         egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
 
-        let mut loaded_cjk = false;
-        for path in cjk_paths {
-            if let Ok(bytes) = std::fs::read(path) {
-                let name = "system_cjk".to_owned();
-                fonts
-                    .font_data
-                    .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
-                fonts
-                    .families
-                    .entry(FontFamily::Proportional)
-                    .or_default()
-                    .insert(0, name.clone());
-                fonts
-                    .families
-                    .entry(FontFamily::Monospace)
-                    .or_default()
-                    .push(name);
-                tracing::info!(path = %path.display(), "loaded system CJK font");
-                loaded_cjk = true;
-                break;
-            }
-        }
-        if !loaded_cjk {
-            tracing::info!("no system CJK font found; falling back to built-in Latin fonts");
+        let cjk = cjk_fonts
+            .iter()
+            .find_map(|font| Some((font, std::fs::read(&font.path).ok()?)));
+        if let Some((font, bytes)) = cjk {
+            tracing::info!(path = %font.path.display(), "loaded system CJK font");
+            let name = "system_cjk".to_owned();
+            let data = FontData {
+                index: font.index,
+                ..FontData::from_owned(bytes)
+            };
+            fonts.font_data.insert(name.clone(), Arc::new(data));
+            let families = &mut fonts.families;
+            let proportional = families.entry(FontFamily::Proportional).or_default();
+            proportional.insert(0, name.clone());
+            let monospace = families.entry(FontFamily::Monospace).or_default();
+            monospace.push(name);
+        } else {
+            tracing::warn!("no system CJK font found; Chinese text cannot be shown");
         }
         ctx.set_fonts(fonts);
     }
@@ -248,8 +242,7 @@ impl MitmoraApp {
             ctx.copy_text(text);
         }
         self.vm.persist_preferences();
-        if self.vm.system.task_pending()
-            || self.vm.system.cert_pending()
+        if self.vm.system.waiting()
             || self.vm.capture.pending()
             || self.vm.files.busy()
             || self.vm.sessions.busy()
@@ -522,7 +515,7 @@ pub fn run_desktop_with_host(
             .with_min_inner_size([900.0, 580.0]),
         ..eframe::NativeOptions::default()
     };
-    let cjk_fonts = runtime.cjk_font_paths();
+    let cjk_fonts = runtime.cjk_fonts();
     let create = move |cc: &eframe::CreationContext<'_>| {
         tracing::debug!(target: "mitmora_render", renderer = if cc.gl.is_some() { "OpenGL" } else { "DX12" }, "renderer ready");
         MitmoraApp::install_fonts(&cc.egui_ctx, &cjk_fonts);

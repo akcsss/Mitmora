@@ -3,6 +3,10 @@
 //!
 //! Everything here goes through the `mitmora-runtime` [`SystemService`] trait, so tests run
 //! against in-memory fakes and never touch the developer's real proxy or certificate store.
+//!
+//! Asking the operating system can mean starting several programs (GNOME and KDE settings), so
+//! after start-up it happens on a worker thread and [`AppViewModel::poll_system_tasks`] takes
+//! in the answers.
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -12,10 +16,11 @@ use mitmora_runtime::{
     CertTrustStatus, ModeService, ModeStatus, Runtime, ServiceError, SystemProxyStatus,
     SystemService,
 };
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use crate::model::state::AppViewModel;
 use crate::model::toast::ToastLevel;
+use crate::model::worker;
 
 /// Inline feedback shown inside the system integration cards.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +31,31 @@ pub struct SystemNotice {
     pub neutral: bool,
     /// Localized message text.
     pub message: String,
+}
+
+/// What the operating system says at one moment.
+#[derive(Debug)]
+struct Reading {
+    proxy: SystemProxyStatus,
+    cert_trust: CertTrustStatus,
+    lan_addresses: Vec<Ipv4Addr>,
+}
+
+impl Reading {
+    fn take(runtime: &Runtime) -> Self {
+        Self {
+            proxy: runtime.system_proxy_status(),
+            cert_trust: runtime.cert_trust_status(),
+            lan_addresses: runtime.lan_ipv4_addresses(),
+        }
+    }
+}
+
+/// The system proxy being switched on or off.
+#[derive(Debug)]
+struct ProxySwitch {
+    on: bool,
+    done: oneshot::Receiver<(Result<(), ServiceError>, Reading)>,
 }
 
 /// Cached snapshot of the operating system integration state.
@@ -52,6 +82,8 @@ pub struct SystemState {
     pub upstream_dismissed: bool,
     /// Armed second-click confirmation before triggering OS CA removal authorization.
     pub confirm_cert_uninstall: bool,
+    reading: Option<oneshot::Receiver<Reading>>,
+    proxy_switch: Option<ProxySwitch>,
     chain_task: Option<oneshot::Receiver<Result<ModeStatus, ServiceError>>>,
     cert_task: Option<oneshot::Receiver<Result<&'static str, ServiceError>>>,
 }
@@ -64,18 +96,25 @@ impl SystemState {
 
     /// Reads a fresh snapshot from `runtime`.
     pub fn snapshot(runtime: &Runtime) -> Self {
+        let Reading {
+            proxy,
+            cert_trust,
+            lan_addresses,
+        } = Reading::take(runtime);
         Self {
-            proxy: runtime.system_proxy_status(),
-            cert_trust: runtime.cert_trust_status(),
+            proxy,
+            cert_trust,
             cert_system_wide: runtime.cert_trust_is_system_wide(),
             ca_dir: runtime.ca_dir(),
-            lan_addresses: runtime.lan_ipv4_addresses(),
+            lan_addresses,
             data_dir: runtime.data_dir(),
             elevated: runtime.is_elevated(),
             onboarding_url: runtime.onboarding_url(),
             notice: None,
             upstream_dismissed: false,
             confirm_cert_uninstall: false,
+            reading: None,
+            proxy_switch: None,
             chain_task: None,
             cert_task: None,
         }
@@ -85,6 +124,25 @@ impl SystemState {
     /// another proxy client such as a VPN).
     pub fn proxy_active(&self) -> bool {
         self.proxy.enabled && self.proxy.owned_by_mitmora
+    }
+
+    /// Whether the system proxy is being switched on or off.
+    pub fn proxy_pending(&self) -> bool {
+        self.proxy_switch.is_some()
+    }
+
+    /// Whether answers of the operating system are on their way.
+    pub fn waiting(&self) -> bool {
+        self.reading.is_some() || self.proxy_pending() || self.task_pending() || self.cert_pending()
+    }
+
+    fn apply(&mut self, reading: Reading) {
+        if reading.proxy.detected_upstream != self.proxy.detected_upstream {
+            self.upstream_dismissed = false;
+        }
+        self.proxy = reading.proxy;
+        self.cert_trust = reading.cert_trust;
+        self.lan_addresses = reading.lan_addresses;
     }
 
     /// Whether an upstream chaining request is still running in the background.
@@ -99,30 +157,21 @@ impl SystemState {
 }
 
 impl AppViewModel {
-    /// Re-reads proxy, certificate, LAN and environment state, keeping notices and pending
-    /// background work.
+    /// Asks for the proxy, certificate and LAN state again.
     pub fn refresh_system_state(&mut self) {
-        let fresh = SystemState::snapshot(self.runtime());
-        let previous_upstream = self.system.proxy.detected_upstream.clone();
-        let system = &mut self.system;
-        if fresh.proxy.detected_upstream != previous_upstream {
-            system.upstream_dismissed = false;
+        // Switching the proxy ends with a reading of its own.
+        if self.system.proxy_pending() {
+            return;
         }
-        system.proxy = fresh.proxy;
-        system.cert_trust = fresh.cert_trust;
-        system.cert_system_wide = fresh.cert_system_wide;
-        system.ca_dir = fresh.ca_dir;
-        system.lan_addresses = fresh.lan_addresses;
-        system.data_dir = fresh.data_dir;
-        system.elevated = fresh.elevated;
-        system.onboarding_url = fresh.onboarding_url;
+        let runtime = Arc::clone(self.runtime());
+        // Replaces a reading on its way, which may not show the latest change.
+        self.system.reading = Some(worker::run(move || Reading::take(&runtime)));
+        self.poll_system_tasks();
     }
 
-    /// Flips whether the OS system proxy points at Mitmora and returns the resulting state.
-    pub fn toggle_system_proxy(&mut self) -> bool {
-        let target = !self.system.proxy_active();
-        self.set_system_proxy_enabled(target);
-        self.system.proxy_active()
+    /// Flips whether the OS system proxy points at Mitmora.
+    pub fn toggle_system_proxy(&mut self) {
+        self.set_system_proxy_enabled(!self.system.proxy_active());
     }
 
     /// Enables or disables the OS system proxy, reporting failures as an inline notice and
@@ -132,15 +181,43 @@ impl AppViewModel {
             self.report_system(true, self.i18n.t("system-proxy-unsupported-note"));
             return;
         }
-        let result = if enabled {
-            self.runtime().enable_system_proxy().map(|_| ())
-        } else {
-            self.runtime().disable_system_proxy().map(|_| ())
+        if self.system.proxy_pending() {
+            return;
+        }
+        let runtime = Arc::clone(self.runtime());
+        let done = worker::run(move || {
+            let result = if enabled {
+                runtime.enable_system_proxy().map(|_| ())
+            } else {
+                runtime.disable_system_proxy().map(|_| ())
+            };
+            (result, Reading::take(&runtime))
+        });
+        self.system.reading = None;
+        self.system.proxy_switch = Some(ProxySwitch { on: enabled, done });
+        self.poll_system_tasks();
+    }
+
+    fn poll_proxy_switch(&mut self) -> bool {
+        let Some(ProxySwitch { on, done }) = &mut self.system.proxy_switch else {
+            return false;
         };
-        self.refresh_system_state();
+        let on = *on;
+        let result = match done.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            Ok((result, reading)) => {
+                self.system.apply(reading);
+                result
+            }
+            Err(TryRecvError::Closed) => Err(ServiceError::new(
+                "proxy_worker",
+                self.i18n.t("worker-stopped"),
+            )),
+        };
+        self.system.proxy_switch = None;
         match result {
             Ok(()) => {
-                let key = if enabled {
+                let key = if on {
                     "system-proxy-on-toast"
                 } else {
                     "system-proxy-off-toast"
@@ -149,6 +226,22 @@ impl AppViewModel {
             }
             Err(err) => self.report_error("system-proxy-failed", &err),
         }
+        true
+    }
+
+    fn poll_reading(&mut self) -> bool {
+        let Some(reading) = &mut self.system.reading else {
+            return false;
+        };
+        let outcome = match reading.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            outcome => outcome,
+        };
+        self.system.reading = None;
+        if let Ok(reading) = outcome {
+            self.system.apply(reading);
+        }
+        true
     }
 
     /// Requests installation without blocking the UI on an OS authorization dialog.
@@ -240,32 +333,40 @@ impl AppViewModel {
 
     /// Collects finished background system work. Returns `true` if state changed.
     pub fn poll_system_tasks(&mut self) -> bool {
-        if let Some(rx) = &mut self.system.cert_task {
-            let result = match rx.try_recv() {
-                Ok(value) => Some(value),
-                Err(oneshot::error::TryRecvError::Empty) => None,
-                Err(oneshot::error::TryRecvError::Closed) => Some(Err(ServiceError::new(
-                    "cert_worker",
-                    "certificate task stopped",
-                ))),
-            };
-            if let Some(result) = result {
-                self.system.cert_task = None;
-                self.system.cert_trust = self.runtime().cert_trust_status();
-                match result {
-                    Ok(key) => self.report_system(false, self.i18n.t(key)),
-                    Err(err) => self.report_error("system-cert-failed", &err),
-                }
-                return true;
+        self.poll_reading()
+            | self.poll_proxy_switch()
+            | self.poll_cert_task()
+            | self.poll_chain_task()
+    }
+
+    fn poll_cert_task(&mut self) -> bool {
+        let Some(task) = &mut self.system.cert_task else {
+            return false;
+        };
+        let result = match task.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            Ok(result) => result,
+            Err(TryRecvError::Closed) => {
+                Err(ServiceError::new("cert_worker", "certificate task stopped"))
             }
+        };
+        self.system.cert_task = None;
+        self.refresh_system_state();
+        match result {
+            Ok(key) => self.report_system(false, self.i18n.t(key)),
+            Err(err) => self.report_error("system-cert-failed", &err),
         }
+        true
+    }
+
+    fn poll_chain_task(&mut self) -> bool {
         let Some(rx) = self.system.chain_task.as_mut() else {
             return false;
         };
         let outcome = match rx.try_recv() {
-            Err(oneshot::error::TryRecvError::Empty) => return false,
+            Err(TryRecvError::Empty) => return false,
             Ok(outcome) => outcome,
-            Err(oneshot::error::TryRecvError::Closed) => Err(ServiceError::new(
+            Err(TryRecvError::Closed) => Err(ServiceError::new(
                 "chain_cancelled",
                 "upstream chaining task ended without a result",
             )),

@@ -25,7 +25,4 @@ pub enum PlatformError {
     /// Single-instance synchronization failed.
     #[error("single-instance error: {0}")]
     SingleInstance(String),
-    /// Requesting elevation failed.
-    #[error("elevation error: {0}")]
-    Elevation(String),
 }

@@ -573,16 +573,18 @@ fn changing_port_updates_managed_system_proxy_and_restores_previous_proxy() {
     let prior = common::prior_upstream();
     let fx = common::system_fixture(prior.clone(), false);
     let mut vm = AppViewModel::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
-    assert!(vm.toggle_system_proxy());
+    vm.toggle_system_proxy();
+    assert!(vm.system.proxy_active());
     let addr = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap();
     fx.tokio.block_on(async {
         vm.set_proxy_port(addr.port());
-        while vm.capture.lan_pending() {
+        while vm.capture.lan_pending() || vm.system.waiting() {
             tokio::task::yield_now().await;
             vm.poll_capture_tasks();
+            vm.poll_system_tasks();
         }
     });
     assert_eq!(vm.running_proxy_addr(), Some(addr));
@@ -598,13 +600,15 @@ fn lan_switch_shows_the_client_endpoint_and_keeps_the_os_proxy_local() {
     let mut vm = AppViewModel::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
     let local = vm.primary_proxy_addr();
     let port = vm.running_proxy_addr().unwrap().port();
-    assert!(vm.toggle_system_proxy());
+    vm.toggle_system_proxy();
+    assert!(vm.system.proxy_active());
     for enabled in [true, false] {
         fx.tokio.block_on(async {
             vm.set_proxy_lan(enabled);
-            while vm.capture.lan_pending() {
+            while vm.capture.lan_pending() || vm.system.waiting() {
                 tokio::task::yield_now().await;
                 vm.poll_capture_tasks();
+                vm.poll_system_tasks();
             }
         });
         assert!(vm.system.proxy_active());
@@ -629,7 +633,8 @@ fn system_proxy_toggle_detects_upstream_and_restores_prior_settings() {
     assert!(!vm.system.proxy_active());
     assert!(vm.close_to_tray, "close to tray defaults to on");
 
-    assert!(vm.toggle_system_proxy());
+    vm.toggle_system_proxy();
+    assert!(vm.system.proxy_active());
     assert!(vm.system.proxy.owned_by_mitmora);
     assert_eq!(
         vm.system.proxy.server.as_deref(),
@@ -653,7 +658,8 @@ fn system_proxy_toggle_detects_upstream_and_restores_prior_settings() {
     vm.dismiss_upstream_banner();
     assert_eq!(vm.pending_upstream(), None);
 
-    assert!(!vm.toggle_system_proxy());
+    vm.toggle_system_proxy();
+    assert!(!vm.system.proxy_active());
     assert_eq!(*fx.proxy.0.lock().unwrap(), common::prior_upstream());
     assert_eq!(vm.system.proxy.detected_upstream, None);
 }
@@ -678,7 +684,8 @@ fn unsupported_platform_reports_system_actions_without_changing_state() {
         !vm.show_onboarding,
         "test runtimes never show the first-run guide"
     );
-    assert!(!vm.toggle_system_proxy());
+    vm.toggle_system_proxy();
+    assert!(!vm.system.proxy_active());
     assert!(vm.system.notice.as_ref().unwrap().error);
     vm.install_ca_cert();
     finish_cert_task(&mut vm);
@@ -962,6 +969,32 @@ fn preferences_survive_a_restart_and_are_written_only_when_changed() {
 }
 
 #[test]
+fn an_unreadable_preference_does_not_reset_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    // As left behind by a newer version.
+    let saved = r#"{"ui":{"savedFilters":[{"name":"slow","mode":"quantum"}],"theme":"dark",
+        "pinnedHosts":["api.test"],"sourceAliases":{"192.168.1.9":"Phone"}}}"#;
+    std::fs::write(&path, saved).unwrap();
+    let runtime = Runtime::build(RuntimeConfig {
+        settings_file: Some(path),
+        ..RuntimeConfig::default()
+    });
+    let mut vm = AppViewModel::new(Arc::new(runtime.unwrap()), Arc::new(NoopMcpController));
+    assert!(vm.saved_filters.is_empty());
+    assert_eq!(vm.theme_pref, ThemePreference::Dark);
+    assert_eq!(vm.hosts.pinned_hosts(), ["api.test"]);
+    assert_eq!(vm.current_preferences().source_aliases.len(), 1);
+    let copy = dir.path().join("settings.invalid.json");
+    let toast = vm.toasts.latest().unwrap();
+    assert!(toast.contains(&*copy.to_string_lossy()), "{toast}");
+    // The first change overwrites the file, but not the copy.
+    vm.close_to_tray = false;
+    assert!(vm.persist_preferences());
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), saved);
+}
+
+#[test]
 fn plugins_install_from_the_file_dialog_or_a_drop_after_reviewing_permissions() {
     use mitmora_runtime::PluginId;
     use mitmora_ui::FileDialogRequest;
@@ -1072,7 +1105,8 @@ fn system_proxy_needs_a_running_listener_and_is_restored_when_it_stops() {
         .unwrap()
         .spec;
     let mut vm = AppViewModel::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
-    assert!(vm.toggle_system_proxy());
+    vm.toggle_system_proxy();
+    assert!(vm.system.proxy_active());
     assert!(fx.proxy.0.lock().unwrap().server.as_deref() != Some("10.0.0.5:7890"));
 
     // Stopping the listener hands the OS proxy back instead of pointing at a closed port.
@@ -1083,8 +1117,45 @@ fn system_proxy_needs_a_running_listener_and_is_restored_when_it_stops() {
 
     // With no listener the system proxy cannot be enabled at all.
     vm.refresh_system_state();
-    assert!(!vm.toggle_system_proxy());
+    vm.toggle_system_proxy();
+    assert!(!vm.system.proxy_active());
     assert_eq!(*fx.proxy.0.lock().unwrap(), common::prior_upstream());
+}
+
+#[test]
+fn switching_the_system_proxy_waits_for_a_slow_desktop_off_the_ui_thread() {
+    let fx = common::system_fixture(SystemProxySnapshot::default(), false);
+    let _entered = fx.tokio.enter();
+    let mut vm = AppViewModel::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
+    let finish = |vm: &mut AppViewModel| {
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while vm.system.proxy_pending() {
+            assert!(Instant::now() < deadline, "the proxy was never switched");
+            vm.poll_system_tasks();
+            std::thread::yield_now();
+        }
+    };
+    {
+        // Until the desktop answers nothing blocks, and further clicks do not queue up.
+        let _slow = fx.proxy.0.lock().unwrap();
+        vm.refresh_system_state();
+        vm.toggle_system_proxy();
+        vm.toggle_system_proxy();
+        vm.refresh_system_state();
+        assert!(vm.system.proxy_pending());
+        assert!(!vm.system.proxy_active());
+    }
+    finish(&mut vm);
+    assert!(vm.system.proxy_active());
+    assert!(!vm.system.notice.as_ref().unwrap().error);
+
+    // Quitting while the proxy is being switched never leaves it on.
+    vm.toggle_system_proxy();
+    finish(&mut vm);
+    vm.toggle_system_proxy();
+    fx.tokio.block_on(fx.runtime.stop_all_modes());
+    finish(&mut vm);
+    assert!(!fx.proxy.0.lock().unwrap().enabled);
 }
 
 #[test]
@@ -1397,7 +1468,8 @@ fn external_proxy_change_prevents_port_switch_without_losing_the_old_listener() 
     let fx = common::system_fixture(SystemProxySnapshot::default(), false);
     let mut vm = AppViewModel::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
     let old = vm.running_proxy_addr().unwrap();
-    assert!(vm.toggle_system_proxy());
+    vm.toggle_system_proxy();
+    assert!(vm.system.proxy_active());
     *fx.proxy.0.lock().unwrap() = common::prior_upstream();
     let next = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()

@@ -1,10 +1,11 @@
 //! Connects the packet-source layer to the proxy and runtime flow recorder.
 
-use std::fmt;
+use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fmt, fs};
 
 use bytes::Bytes;
 use mitmora_capture::{CaptureServer, CapturedConnection, WireGuardKeys, system_dns_endpoint};
@@ -80,17 +81,10 @@ impl Runtime {
             Mode::WireGuard(key_file) => {
                 let bind = self.wireguard_bind(&spec).await?;
                 let path = key_path(self.ca_dir.as_deref(), key_file);
-                let existed = path.as_ref().is_some_and(|p| p.exists());
-                let keys = WireGuardKeys::load_or_create(path.as_deref()).map_err(start_error)?;
-                #[cfg(windows)]
-                if !existed
-                    && let Some(path) = path.as_deref()
-                    && let Err(err) = mitmora_platform::restrict_new_secret(path)
-                {
-                    tracing::warn!(path = %path.display(), %err, "cannot tighten WireGuard key file ACL");
-                }
-                #[cfg(not(windows))]
-                let _ = existed;
+                let keys = match &path {
+                    Some(path) => wireguard_keys(path)?,
+                    None => WireGuardKeys::generate().map_err(start_error)?,
+                };
                 let (capture, bound) = CaptureServer::wireguard(&keys, bind)
                     .await
                     .map_err(start_error)?;
@@ -188,6 +182,33 @@ fn key_path(root: Option<&Path>, parameter: &str) -> Option<PathBuf> {
     } else {
         Some(PathBuf::from(parameter))
     }
+}
+
+/// Reads the keys at `path`, creating them on first use.
+fn wireguard_keys(path: &Path) -> Result<WireGuardKeys, ServiceError> {
+    let read = || WireGuardKeys::from_json(&fs::read(path)?).map_err(io::Error::other);
+    let create = || {
+        let keys = WireGuardKeys::generate().map_err(io::Error::other)?;
+        if let Some(directory) = path.parent() {
+            fs::create_dir_all(directory)?;
+        }
+        mitmora_platform::create_secret_file(path, keys.to_json().as_bytes())?;
+        Ok(keys)
+    };
+    let mut keys = read();
+    if matches!(&keys, Err(error) if error.kind() == ErrorKind::NotFound) {
+        keys = create();
+    }
+    if matches!(&keys, Err(error) if error.kind() == ErrorKind::AlreadyExists) {
+        // Another instance was faster.
+        keys = read();
+    }
+    keys.map_err(|error| {
+        start_error(format!(
+            "WireGuard configuration {}: {error}",
+            path.display()
+        ))
+    })
 }
 
 fn start_error(error: impl fmt::Display) -> ServiceError {
@@ -447,6 +468,22 @@ mod tests {
         for route in [CaptureRoute::WireGuard, CaptureRoute::Local] {
             assert_eq!(route.datagram_target(target), None);
         }
+    }
+
+    #[test]
+    fn wireguard_keys_are_reused_and_bad_files_are_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data").join("wireguard.conf");
+        let endpoint = "192.0.2.1:51820".parse().unwrap();
+        let first = wireguard_keys(&path).unwrap();
+        let again = wireguard_keys(&path).unwrap();
+        assert_eq!(first.client_config(endpoint), again.client_config(endpoint));
+        fs::write(&path, b"invalid").unwrap();
+        let Err(error) = wireguard_keys(&path) else {
+            panic!("invalid keys must not be used")
+        };
+        assert!(error.message.contains("wireguard.conf"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), b"invalid");
     }
 
     #[tokio::test]

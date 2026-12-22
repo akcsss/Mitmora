@@ -4,7 +4,7 @@
 //! capture sources into plain async streams with Mitmora-owned types.
 //!
 //! Unsafe code is permitted here only inside small, documented modules with `// SAFETY:`
-//! comments (see `CLAUDE.md`).
+//! comments (see `docs/ARCHITECTURE.md` §6).
 //!
 //! See `docs/ARCHITECTURE.md` for the layering rules this crate follows.
 #![warn(missing_docs)]
@@ -25,12 +25,7 @@ pub enum CaptureError {
     /// Error from a packet source or its transport.
     #[error("{0}")]
     Source(String),
-    /// An invalid or unreadable WireGuard key file.
-    #[error("WireGuard configuration {path}: {reason}")]
-    Keys {
-        /// File that could not be used.
-        path: std::path::PathBuf,
-        /// Error without any encoded key material.
-        reason: String,
-    },
+    /// Invalid WireGuard keys, with the reason but without any key material.
+    #[error("invalid WireGuard keys: {0}")]
+    Keys(&'static str),
 }

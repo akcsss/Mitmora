@@ -1,20 +1,9 @@
-//! Process elevation inspection and explicit UAC relaunch helper (FR-SYS-005).
-//!
-//! `is_elevated()` is purely read-only and never triggers a UAC prompt. `relaunch_elevated()`
-//! must only be called on explicit user action (never in automated tests).
+//! Process elevation inspection (FR-SYS-005). It only reads and never causes a UAC prompt.
 
-use std::path::Path;
-
-use crate::PlatformError;
-
-/// Queries process elevation state and supports relaunching an executable with administrator
-/// privileges when explicitly requested by the user.
+/// Queries process elevation state.
 pub trait Elevation: Send + Sync {
     /// Returns `true` if the current process runs with elevated/administrator privileges.
     fn is_elevated(&self) -> bool;
-
-    /// Relaunches `exe` with `args` using OS elevation (`runas` on Windows).
-    fn relaunch_elevated(&self, exe: &Path, args: &[String]) -> Result<(), PlatformError>;
 }
 
 /// Fallback implementation for unsupported operating systems.
@@ -24,10 +13,6 @@ pub struct UnsupportedElevation;
 impl Elevation for UnsupportedElevation {
     fn is_elevated(&self) -> bool {
         false
-    }
-
-    fn relaunch_elevated(&self, _exe: &Path, _args: &[String]) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported)
     }
 }
 
@@ -43,16 +28,13 @@ pub fn default_elevation() -> Box<dyn Elevation> {
     }
 }
 
-/// Windows token elevation inspection and `ShellExecuteW("runas")` relauncher.
+/// Windows token elevation inspection.
 #[cfg(windows)]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WindowsElevation;
 
 #[cfg(windows)]
-#[expect(
-    unsafe_code,
-    reason = "Win32 OpenProcessToken/GetTokenInformation and ShellExecuteW FFI"
-)]
+#[expect(unsafe_code, reason = "Win32 OpenProcessToken/GetTokenInformation FFI")]
 impl Elevation for WindowsElevation {
     fn is_elevated(&self) -> bool {
         use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -86,44 +68,6 @@ impl Elevation for WindowsElevation {
             CloseHandle(token);
         }
         ok != 0 && elevation.TokenIsElevated != 0
-    }
-
-    fn relaunch_elevated(&self, exe: &Path, args: &[String]) -> Result<(), PlatformError> {
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-        let verb: Vec<u16> = "runas\0".encode_utf16().collect();
-        let file: Vec<u16> = format!("{}\0", exe.display()).encode_utf16().collect();
-        let params_str = args
-            .iter()
-            .map(|a| {
-                if a.contains(' ') {
-                    format!("\"{}\"", a.replace('"', "\\\""))
-                } else {
-                    a.clone()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let params: Vec<u16> = format!("{params_str}\0").encode_utf16().collect();
-
-        // SAFETY: All three strings are NUL-terminated UTF-16 slices live for the call duration.
-        let code = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                file.as_ptr(),
-                params.as_ptr(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        } as isize;
-        if code <= 32 {
-            return Err(PlatformError::Elevation(format!(
-                "ShellExecuteW(runas) failed with code {code}"
-            )));
-        }
-        Ok(())
     }
 }
 

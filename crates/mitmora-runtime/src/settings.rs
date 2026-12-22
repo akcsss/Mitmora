@@ -4,21 +4,23 @@
 //! [`crate::OptionService::set_option`] (not interception, which only lasts a session so that
 //! traffic is never held at startup, and not changes made by MCP agents), plugin enablement, order and custom repositories, and
 //! an opaque `ui` object owned by the desktop UI (theme, language, pinned hosts, ...). Missing
-//! fields fall back to the defaults, so older files keep loading. A file that cannot be parsed
-//! is copied aside to `settings.invalid.json` and never overwritten in place.
+//! fields fall back to the defaults, so older files keep loading, and so do fields that cannot
+//! be read, such as values of a newer version. As the next change drops these for good, the
+//! file is copied to `settings.invalid.json` first.
 //!
-//! Writes replace the file atomically (temporary file in the same directory, then rename), so
-//! a crash leaves either the old or the new settings.
+//! Writes replace the file atomically, so a crash leaves either the old or the new settings.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use mitmora_plugin_api::{HostPattern, PluginId};
 use mitmora_proxy::Options;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Plugin state chosen by the user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +44,35 @@ pub(crate) struct Settings {
     pub(crate) options: BTreeMap<String, Vec<String>>,
     pub(crate) plugins: PluginSettings,
     /// Desktop UI preferences; the runtime does not interpret them.
-    pub(crate) ui: serde_json::Value,
+    pub(crate) ui: Value,
+}
+
+/// Reads a settings object, `null` for none yet. A field whose value cannot be read has the
+/// default and does not take the others with it. Also returns whether everything was read.
+pub fn read_fields<T: Default + Serialize + DeserializeOwned>(saved: Value) -> (T, bool) {
+    if let Ok(all) = T::deserialize(&saved) {
+        return (all, true);
+    }
+    let empty = saved.is_null();
+    let mut read = T::default();
+    if let (Value::Object(saved), Ok(Value::Object(mut fields))) =
+        (saved, serde_json::to_value(&read))
+    {
+        for (name, value) in saved {
+            let default = fields.insert(name.clone(), value);
+            match T::deserialize(&Value::Object(fields.clone())) {
+                Ok(with_field) => read = with_field,
+                Err(error) => {
+                    tracing::warn!(%error, field = %name, "ignoring an unreadable setting");
+                    match default {
+                        Some(default) => fields.insert(name, default),
+                        None => fields.remove(&name),
+                    };
+                }
+            }
+        }
+    }
+    (read, empty)
 }
 
 /// The settings file and its in-memory copy.
@@ -127,6 +157,12 @@ impl SettingsFile {
         }
     }
 
+    /// Copies the file to `settings.invalid.json`, as saving would lose parts that cannot be
+    /// read. Returns where the copy is.
+    pub(crate) fn keep_copy(&self) -> Option<PathBuf> {
+        keep_copy(self.path.as_deref()?)
+    }
+
     /// Why the settings file is behind the settings in effect, if it is.
     pub(crate) fn save_error(&self) -> Option<String> {
         self.unsaved
@@ -166,14 +202,31 @@ fn read(path: &Path) -> Settings {
             return Settings::default();
         }
     };
-    serde_json::from_str(&text).unwrap_or_else(|error| {
-        let aside = path.with_file_name("settings.invalid.json");
-        tracing::warn!(%error, kept = %aside.display(), "settings file is invalid; using defaults");
-        if let Err(error) = fs::copy(path, &aside) {
-            tracing::warn!(%error, "cannot keep a copy of the invalid settings");
+    let (settings, complete) = match serde_json::from_str(&text) {
+        Ok(saved) => read_fields(saved),
+        Err(error) => {
+            tracing::warn!(%error, "settings file is invalid; using defaults");
+            (Settings::default(), false)
         }
-        Settings::default()
-    })
+    };
+    if !complete {
+        keep_copy(path);
+    }
+    settings
+}
+
+fn keep_copy(path: &Path) -> Option<PathBuf> {
+    let copy = path.with_file_name("settings.invalid.json");
+    match fs::copy(path, &copy) {
+        Ok(_) => {
+            tracing::warn!(copy = %copy.display(), "kept a copy of the settings");
+            Some(copy)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "cannot keep a copy of the settings");
+            None
+        }
+    }
 }
 
 fn write(path: &Path, settings: &Settings) -> io::Result<()> {
@@ -182,10 +235,7 @@ fn write(path: &Path, settings: &Settings) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("settings path has no directory"))?;
     fs::create_dir_all(directory)?;
     let json = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
-    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
-    temp.write_all(&json)?;
-    temp.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    mitmora_platform::replace_file(path, |file| file.write_all(&json))
 }
 
 #[cfg(test)]
@@ -231,6 +281,27 @@ mod tests {
         let aside = dir.path().join("settings.invalid.json");
         assert_eq!(fs::read_to_string(aside).unwrap(), "{ not json");
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn one_unreadable_field_does_not_take_the_others_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let text = r#"{
+            "options": { "listen_port": ["9090"] },
+            "recording": "a format of a newer version",
+            "plugins": { "repositories": ["file:///r.json"] },
+            "ui": { "theme": "dark" },
+            "unknown": 1
+        }"#;
+        fs::write(&path, text).unwrap();
+        let settings = SettingsFile::load(Some(path)).snapshot();
+        assert_eq!(settings.recording, None);
+        assert_eq!(settings.options["listen_port"], ["9090"]);
+        assert_eq!(settings.plugins.repositories, ["file:///r.json"]);
+        assert_eq!(settings.ui["theme"], "dark");
+        let copy = dir.path().join("settings.invalid.json");
+        assert_eq!(fs::read_to_string(copy).unwrap(), text);
     }
 
     #[test]

@@ -1,12 +1,12 @@
 //! Operating system integration for Mitmora (layer L2).
 //!
 //! System proxy settings (with crash-safe recovery record), certificate trust store, LAN address
-//! discovery, elevation, single-instance handling, the per-user data directory and system
-//! font discovery, all exposed as traits with OS and `Unsupported` implementations. Depends on no
-//! other Mitmora crate.
+//! discovery, elevation, single-instance handling, the per-user data directory and system font
+//! discovery, exposed as traits with OS and `Unsupported` implementations, and writing files
+//! atomically. Depends on no other Mitmora crate.
 //!
 //! Unsafe code is permitted here only inside small, documented modules with `// SAFETY:`
-//! comments (see `CLAUDE.md`).
+//! comments (see `docs/ARCHITECTURE.md` §6).
 //!
 //! See `docs/ARCHITECTURE.md` for the layering rules this crate follows.
 #![warn(missing_docs)]
@@ -16,6 +16,7 @@ pub mod data_dir;
 pub mod dialog;
 pub mod elevation;
 pub mod error;
+pub mod files;
 pub mod fonts;
 pub mod net_info;
 pub mod process_owner;
@@ -33,11 +34,10 @@ pub use data_dir::{DataPaths, default_root, mitmproxy_dir};
 pub use dialog::show_fatal_error;
 pub use elevation::{Elevation, UnsupportedElevation, default_elevation};
 pub use error::PlatformError;
-pub use fonts::{FontDiscovery, SystemFonts};
+pub use files::{create_secret_file, replace_file, replace_file_unsynced};
+pub use fonts::{FontDiscovery, FontFile, SystemFonts};
 pub use net_info::{NetInfo, SystemNetInfo};
 pub use process_owner::{ConnectionProcess, tcp_client_process};
-#[cfg(windows)]
-pub use secret::restrict_new_secret;
 pub use single_instance::{SingleInstanceGuard, SingleInstanceOutcome};
 pub use system_proxy::{
     DEFAULT_PROXY_BYPASS, ManagedSystemProxy, RestoreOutcome, SystemProxy, SystemProxySnapshot,

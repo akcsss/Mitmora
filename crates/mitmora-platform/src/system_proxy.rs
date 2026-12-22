@@ -2,11 +2,12 @@
 //! (FR-SYS-001, FR-SYS-002, FR-MODE-004).
 
 use std::fs;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::PlatformError;
+use crate::{PlatformError, replace_file};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -15,8 +16,12 @@ mod macos;
 mod native;
 pub use native::NativeProxy;
 
-/// Default bypass list applied when Mitmora enables the Windows system proxy.
-pub const DEFAULT_PROXY_BYPASS: &str = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
+/// Default bypass list applied when Mitmora enables the Windows system proxy: this computer
+/// and the private networks, spelled out as Windows only knows wildcards.
+pub const DEFAULT_PROXY_BYPASS: &str = "localhost;127.*;10.*;\
+    172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;\
+    172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;\
+    192.168.*;<local>";
 
 /// Snapshot of the operating system's HTTP/HTTPS proxy settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +36,28 @@ pub struct SystemProxySnapshot {
     /// Native settings needed to restore individual services and automatic proxy modes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeProxy>,
+}
+
+impl SystemProxySnapshot {
+    /// These settings with a proxy on this computer switched off, or unchanged without one.
+    fn without_local_proxy(&self) -> Self {
+        if let Some(native) = &self.native {
+            return native.without_local_proxy().snapshot();
+        }
+        let local = self.server.as_deref().is_some_and(is_local);
+        Self {
+            enabled: self.enabled && !local,
+            ..self.clone()
+        }
+    }
+}
+
+/// Whether a proxy address, as Mitmora writes it, is on this computer.
+fn is_local(proxy: &str) -> bool {
+    let address = proxy.strip_prefix("http://").unwrap_or(proxy);
+    address
+        .parse::<SocketAddr>()
+        .is_ok_and(|address| address.ip().is_loopback())
 }
 
 /// Low-level OS system proxy backend.
@@ -70,45 +97,34 @@ impl SystemProxy for Box<dyn SystemProxy> {
 }
 
 /// Extracts an upstream proxy URL (`http://host:port`) if `prior` was enabled and pointed to a
-/// different proxy than `self_addr` (FR-MODE-004 automatic upstream chaining).
+/// different proxy than `self_addr` (FR-MODE-004 automatic upstream chaining). Traffic can only
+/// be passed on to HTTP proxies, not to SOCKS ones.
 pub fn detect_existing_upstream(prior: &SystemProxySnapshot, self_addr: &str) -> Option<String> {
-    if !prior.enabled {
-        return None;
-    }
-    let raw = prior.server.as_deref()?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    // Windows `ProxyServer` may be `host:port` or `http=host:port;https=host:port`.
-    let candidate = if raw.contains('=') {
-        raw.split(';')
-            .find_map(|part| {
-                let (scheme, addr) = part.split_once('=')?;
-                scheme
+    let server = prior.server.as_deref().filter(|_| prior.enabled)?;
+    // Windows has either one proxy for everything or a list: `http=host:port;https=host:port`.
+    let proxy = if server.contains('=') {
+        let of = |wanted: &str| {
+            server.split(';').find_map(|entry| {
+                let (protocol, proxy) = entry.split_once('=')?;
+                protocol
                     .trim()
-                    .eq_ignore_ascii_case("http")
-                    .then(|| addr.trim())
+                    .eq_ignore_ascii_case(wanted)
+                    .then_some(proxy)
             })
-            .or_else(|| {
-                raw.split(';')
-                    .next()
-                    .and_then(|part| part.split_once('=').map(|(_, a)| a.trim()))
-            })?
+        };
+        of("http").or_else(|| of("https"))?
     } else {
-        raw
+        server
     };
-    let clean = candidate
-        .strip_prefix("http://")
-        .or_else(|| candidate.strip_prefix("https://"))
-        .unwrap_or(candidate);
-    if clean.eq_ignore_ascii_case(self_addr.trim()) {
-        return None;
-    }
-    if candidate.contains("://") {
-        Some(candidate.to_owned())
-    } else {
-        Some(format!("http://{clean}"))
-    }
+    let (scheme, address) = proxy
+        .trim()
+        .split_once("://")
+        .unwrap_or(("http", proxy.trim()));
+    let speaks_http = ["http", "https"]
+        .iter()
+        .any(|known| scheme.eq_ignore_ascii_case(known));
+    (speaks_http && !address.is_empty() && !address.eq_ignore_ascii_case(self_addr.trim()))
+        .then(|| format!("{scheme}://{address}"))
 }
 
 /// What Mitmora wrote to the OS and what it replaced, saved before the OS is touched.
@@ -124,15 +140,24 @@ struct RestoreRecord {
 
 impl RestoreRecord {
     /// Reads a record, accepting the older format that held only the prior snapshot.
-    fn parse(text: &str) -> Result<Self, PlatformError> {
-        serde_json::from_str::<Self>(text)
-            .or_else(|_| {
-                serde_json::from_str::<SystemProxySnapshot>(text).map(|prior| Self {
-                    prior,
-                    applied: None,
-                })
+    fn parse(json: &[u8]) -> Option<Self> {
+        serde_json::from_slice(json).ok().or_else(|| {
+            let prior = serde_json::from_slice(json).ok()?;
+            Some(Self {
+                prior,
+                applied: None,
             })
-            .map_err(|e| PlatformError::SystemProxy(format!("corrupt restore record: {e}")))
+        })
+    }
+
+    /// Stands in for a record that cannot be read, given the settings in place. Mitmora was
+    /// not done with them, so a proxy on this computer is taken for Mitmora's, and switching it
+    /// off is the best way back there is. Other settings are someone else's by now.
+    fn guess(current: &SystemProxySnapshot) -> Self {
+        Self {
+            prior: current.without_local_proxy(),
+            applied: None,
+        }
     }
 }
 
@@ -195,8 +220,11 @@ impl<P: SystemProxy> ManagedSystemProxy<P> {
         if !self.restore_file.is_file() {
             return Ok(None);
         }
-        let text = fs::read_to_string(&self.restore_file)?;
-        RestoreRecord::parse(&text).map(Some)
+        let record = match RestoreRecord::parse(&fs::read(&self.restore_file)?) {
+            Some(record) => record,
+            None => RestoreRecord::guess(&self.backend.current()?),
+        };
+        Ok(Some(record))
     }
 
     /// Saves the prior OS proxy snapshot to disk atomically (if not already saved), applies
@@ -237,7 +265,7 @@ impl<P: SystemProxy> ManagedSystemProxy<P> {
                 native: None,
             }
         };
-        write_record_atomic(
+        write_record(
             &self.restore_file,
             &RestoreRecord {
                 prior: prior.clone(),
@@ -254,7 +282,7 @@ impl<P: SystemProxy> ManagedSystemProxy<P> {
             };
             match existing {
                 Some(record) => {
-                    let _ = write_record_atomic(&self.restore_file, &record);
+                    let _ = write_record(&self.restore_file, &record);
                 }
                 None if rolled_back => {
                     let _ = fs::remove_file(&self.restore_file);
@@ -334,16 +362,13 @@ fn is_partial_or_complete_apply(
         && (current.bypass == applied.bypass || current.bypass == prior.bypass)
 }
 
-fn write_record_atomic(path: &Path, record: &RestoreRecord) -> Result<(), PlatformError> {
+fn write_record(path: &Path, record: &RestoreRecord) -> Result<(), PlatformError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_string_pretty(record)
-        .map_err(|e| PlatformError::SystemProxy(e.to_string()))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    let json =
+        serde_json::to_vec_pretty(record).map_err(|e| PlatformError::SystemProxy(e.to_string()))?;
+    Ok(replace_file(path, |file| file.write_all(&json))?)
 }
 
 /// Fallback implementation for unsupported operating systems.
@@ -483,6 +508,7 @@ fn notify_wininet_proxy_changed() {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -560,6 +586,109 @@ mod tests {
         assert_eq!(detect_existing_upstream(&self_only, "127.0.0.1:8080"), None);
     }
 
+    #[test]
+    fn only_http_proxies_are_taken_as_upstream() {
+        let upstream = |server: &str| {
+            let snapshot = SystemProxySnapshot {
+                enabled: true,
+                server: Some(server.into()),
+                ..SystemProxySnapshot::default()
+            };
+            detect_existing_upstream(&snapshot, "127.0.0.1:8080")
+        };
+        for socks in ["socks=127.0.0.1:1080", "socks5://127.0.0.1:1080", ""] {
+            assert_eq!(upstream(socks), None, "{socks}");
+        }
+        for list in [
+            "socks=[::1]:1080;https=p.test:1",
+            "HTTP=p.test:1;https=q.test:2",
+        ] {
+            assert_eq!(upstream(list).as_deref(), Some("http://p.test:1"));
+        }
+        assert_eq!(
+            upstream("https://p.test:443").as_deref(),
+            Some("https://p.test:443")
+        );
+    }
+
+    #[test]
+    fn private_networks_bypass_the_proxy() {
+        let bypassed: Vec<&str> = DEFAULT_PROXY_BYPASS.split(';').collect();
+        for second in 16..32 {
+            assert!(bypassed.contains(&&*format!("172.{second}.*")));
+        }
+        assert!(bypassed.contains(&"192.168.*") && bypassed.contains(&"<local>"));
+        assert!(!DEFAULT_PROXY_BYPASS.contains(' '));
+    }
+
+    #[test]
+    fn a_damaged_record_blocks_neither_enabling_nor_disabling() {
+        let ours = SystemProxySnapshot {
+            enabled: true,
+            server: Some("127.0.0.1:8080".into()),
+            ..SystemProxySnapshot::default()
+        };
+        let restore = temp_record("damaged");
+        let fake = FakeProxy(Arc::new(Mutex::new(ours.clone())));
+        let mgr = ManagedSystemProxy::new(fake.clone(), restore.clone());
+        for damaged in [&b"{\"prior\":"[..], b"\0\0\xff"] {
+            fake.apply(&ours).unwrap();
+            fs::write(&restore, damaged).unwrap();
+            assert_eq!(mgr.enable("127.0.0.1:9090", "").unwrap(), None);
+            assert_eq!(
+                fake.current().unwrap().server.as_deref(),
+                Some("127.0.0.1:9090")
+            );
+            assert!(mgr.disable().unwrap().restored());
+            assert!(!fake.current().unwrap().enabled, "nothing points at us");
+
+            fake.apply(&ours).unwrap();
+            fs::write(&restore, damaged).unwrap();
+            mgr.recover_if_dirty().unwrap();
+            assert!(!fake.current().unwrap().enabled);
+            assert!(!mgr.is_owned_by_mitmora());
+
+            // Another program has taken over since.
+            fake.apply(&user_settings()).unwrap();
+            fs::write(&restore, damaged).unwrap();
+            mgr.recover_if_dirty().unwrap();
+            assert_eq!(fake.current().unwrap(), user_settings());
+            assert!(!mgr.is_owned_by_mitmora());
+        }
+    }
+
+    #[test]
+    fn a_damaged_record_switches_off_native_proxies_on_this_computer() {
+        let elsewhere = ("HTTPSProxy".to_owned(), "proxy.test".to_owned());
+        let services = NativeProxy::Macos(BTreeMap::from([(
+            "wifi".into(),
+            native::Fields::from([
+                ("HTTPEnable".into(), "1".into()),
+                ("HTTPProxy".into(), "127.0.0.1".into()),
+                ("HTTPPort".into(), "8080".into()),
+                ("HTTPSEnable".into(), "1".into()),
+                elsewhere,
+                ("HTTPSPort".into(), "3128".into()),
+            ]),
+        )]));
+        let NativeProxy::Macos(off) = services.without_local_proxy() else {
+            unreachable!()
+        };
+        assert_eq!(off["wifi"]["HTTPEnable"], "0");
+        assert_eq!(off["wifi"]["HTTPSEnable"], "1");
+
+        let kde = |kind: &str, proxy: &str| {
+            NativeProxy::Kde(native::Fields::from([
+                ("ProxyType".into(), kind.into()),
+                ("httpProxy".into(), proxy.into()),
+            ]))
+        };
+        let ours = "http://[::1]:8080";
+        assert_eq!(kde("1", ours).without_local_proxy(), kde("0", ours));
+        let other = kde("1", "http://proxy.test:8080");
+        assert_eq!(other.without_local_proxy(), other);
+    }
+
     /// A backend whose `apply` fails after writing part of the settings, like a registry
     /// write that stops after `ProxyEnable`.
     #[derive(Clone, Default)]
@@ -601,7 +730,6 @@ mod tests {
 
     #[test]
     fn macos_recovery_restores_each_service_without_overwriting_external_changes() {
-        use std::collections::BTreeMap;
         let prior = NativeProxy::Macos(BTreeMap::from([
             (
                 "wifi".into(),

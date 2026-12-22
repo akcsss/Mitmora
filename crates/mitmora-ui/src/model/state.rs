@@ -158,7 +158,7 @@ pub enum SettingsCategory {
 
 /// Pure view-model driving the native Mitmora UI.
 pub struct AppViewModel {
-    runtime: Arc<Runtime>,
+    pub(super) runtime: Arc<Runtime>,
     mcp: Arc<dyn McpController>,
     events: broadcast::Receiver<BusEvent>,
     /// Fluent localization catalogue.

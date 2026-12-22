@@ -4,7 +4,7 @@
 //! The view-model compares a snapshot with the last saved one each frame and writes only when
 //! something changed, so no setter has to remember to save.
 
-use mitmora_runtime::SystemService as _;
+use mitmora_runtime::{SystemService as _, read_fields};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{AppViewModel, HostSort, KeymapChoice, ThemeChoice};
@@ -111,15 +111,7 @@ impl AppViewModel {
 
     /// Applies the saved preferences (after plugin themes and languages are loaded).
     pub(crate) fn restore_preferences(&mut self) {
-        let saved = self.runtime().ui_preferences();
-        let prefs: UiPreferences = if saved.is_null() {
-            UiPreferences::default()
-        } else {
-            serde_json::from_value(saved).unwrap_or_else(|error| {
-                tracing::warn!(%error, "ignoring unreadable UI preferences");
-                UiPreferences::default()
-            })
-        };
+        let (prefs, complete): (UiPreferences, _) = read_fields(self.runtime().ui_preferences());
         if let Some(theme) = prefs.theme.as_deref().and_then(parse_theme) {
             self.set_theme_choice(ThemeChoice::Builtin(theme));
         }
@@ -166,6 +158,10 @@ impl AppViewModel {
             self.mcp_require_token_input = prefs
                 .mcp_require_token
                 .unwrap_or(self.mcp_require_token_input);
+        }
+        if !complete && let Some(copy) = self.runtime().keep_settings_copy() {
+            let copy = copy.display().to_string();
+            self.notify_error(self.i18n.t_text("settings-partly-read", &[("file", &copy)]));
         }
         // Start from what is actually applied, so restoring alone never rewrites the file.
         self.saved_preferences = self.current_preferences();
