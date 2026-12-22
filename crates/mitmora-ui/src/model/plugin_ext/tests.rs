@@ -152,7 +152,26 @@ fn content_views_match_media_types_and_actions_read_their_effects() {
     assert_eq!(effects.copy, None);
     assert_eq!(
         effects.save_file,
-        Some(("redacted.har".into(), "{}".into()))
+        Some(Ok(("redacted.har".into(), "{}".into())))
+    );
+    let save_file = |file: Value| ActionEffects::from_value(&json!({ "saveFile": file })).save_file;
+    assert_eq!(save_file(Value::Null), None);
+    assert_eq!(
+        save_file(json!({"name": "a.bin", "base64": "AP8="})),
+        Some(Ok(("a.bin".into(), vec![0, 255])))
+    );
+    for invalid in [
+        json!({"name": "a.bin", "base64": "%"}),
+        json!({"name": "..", "text": ""}),
+        json!({"name": "a.txt"}),
+        json!("a.txt"),
+    ] {
+        assert_eq!(save_file(invalid), Some(Err("plugin-file-invalid")));
+    }
+    let text = "x".repeat(mitmora_runtime::MAX_EXPORT_BYTES + 1);
+    assert_eq!(
+        save_file(json!({"name": "a.txt", "text": text})),
+        Some(Err("plugin-file-too-large"))
     );
     assert_eq!(
         ActionEffects::from_value(&Value::Null),

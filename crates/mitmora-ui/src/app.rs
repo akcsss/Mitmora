@@ -254,6 +254,7 @@ impl MitmoraApp {
             || self.vm.plugin_page.is_busy()
             || self.vm.plugin_tasks.busy()
             || self.vm.detail_jobs.pending()
+            || self.vm.filter_working()
         {
             ctx.request_repaint_after(TASK_POLL_INTERVAL);
         }

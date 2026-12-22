@@ -86,11 +86,11 @@ pub(crate) fn show_about(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignToke
         if let UpdateState::Finished(ApplicationUpdate::Available {
             notes: Some(notes), ..
         }) = &vm.about.state
-            && release_notes::has_content(notes)
+            && let Some(notes) = release_notes::read(ui.ctx(), notes)
         {
             row_divider(ui, tokens);
             ui.add_space(4.0);
-            release_notes::show(ui, notes, tokens);
+            release_notes::show(ui, &notes, tokens);
         }
         row_divider(ui, tokens);
         auto_check_row(ui, vm, tokens);

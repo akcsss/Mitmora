@@ -162,3 +162,20 @@ fn template_limit_covers_headers_and_expansion_includes_trailing_literal_bytes()
     vm.draft.expand_variables = true;
     assert!(vm.preview_draft(false).is_err());
 }
+
+#[test]
+fn a_long_body_is_edited_in_a_file_and_sent_unchanged_otherwise() {
+    let mut vm = editor();
+    let long = "x".repeat((256 << 10) + 1);
+    vm.draft.req_body.load(long.as_bytes()).unwrap();
+    assert!(vm.draft.req_body.external);
+    assert_eq!(
+        vm.preview_draft(false).unwrap().request.body.as_bytes(),
+        long.as_bytes()
+    );
+    // A shorter one goes back into the editor, and stays there as it is typed longer.
+    vm.draft.req_body.load(b"short").unwrap();
+    assert!(!vm.draft.req_body.external);
+    vm.draft.req_body.text = long;
+    assert!(!vm.draft.req_body.external);
+}

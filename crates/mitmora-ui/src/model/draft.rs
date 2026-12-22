@@ -10,10 +10,11 @@ pub use error::DraftError;
 use std::{borrow::Cow, sync::Arc};
 
 use mitmora_model::{FlowId, Headers, HttpFlow};
-use mitmora_runtime::{ContentViewOutput, FlowPatch, InspectedBody, MessagePatch};
+use mitmora_runtime::{FlowPatch, InspectedBody, MessagePatch};
 use serde::{Deserialize, Serialize};
 
 use super::templates::Variables;
+use super::view_rows::RenderedBody;
 
 /// Editable fields. The immutable baseline keeps untouched wire bytes out of patches.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,12 +231,12 @@ pub struct DetailCache {
     pub flow_id: Option<FlowId>,
     /// Selected content view id (`"auto"` or explicit id) for request body.
     pub req_view_id: String,
-    /// Chosen content view id and rendered lines for request body.
-    pub req_rendered: Option<(String, ContentViewOutput)>,
+    /// The rendered request body.
+    pub req_rendered: Option<RenderedBody>,
     /// Selected content view id (`"auto"` or explicit id) for response body.
     pub resp_view_id: String,
-    /// Chosen content view id and rendered lines for response body.
-    pub resp_rendered: Option<(String, ContentViewOutput)>,
+    /// The rendered response body.
+    pub resp_rendered: Option<RenderedBody>,
 }
 
 /// Formats HTTP headers as `Name: Value` lines for the detail editor.

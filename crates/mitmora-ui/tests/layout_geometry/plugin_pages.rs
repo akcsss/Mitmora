@@ -328,7 +328,7 @@ fn render_ui_node_keeps_declarative_tree_inside_its_width_and_reports_actions() 
     let mut harness = Harness::builder()
         .with_size(egui::vec2(width, 600.0))
         .build_ui(move |ui| {
-            render_ui_node(ui, &tree, &tokens, |action| {
+            render_ui_node(ui, &tree, &tokens, "Copy", |action| {
                 sink.borrow_mut().push(action.to_owned());
             });
         });
@@ -383,7 +383,7 @@ fn render_ui_node_survives_hostile_nesting() {
     let tokens = mitmora_ui::DesignTokens::light();
     let mut harness = Harness::builder()
         .with_size(egui::vec2(320.0, 240.0))
-        .build_ui(move |ui| render_ui_node(ui, &node, &tokens, |_| {}));
+        .build_ui(move |ui| render_ui_node(ui, &node, &tokens, "Copy", |_| {}));
     harness.run_steps(2);
     assert!(
         harness.query_by_label("deepest").is_none(),

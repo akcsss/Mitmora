@@ -307,7 +307,10 @@ fn short_mime(content_type: &str) -> String {
     if media.is_empty() {
         return String::new();
     }
-    if media.contains("json") {
+    if media.starts_with("image/") {
+        // Before the text formats: SVG is an image although it is XML.
+        media
+    } else if media.contains("json") {
         "json".into()
     } else if media.contains("javascript") {
         "js".into()
@@ -317,8 +320,6 @@ fn short_mime(content_type: &str) -> String {
         "html".into()
     } else if media.contains("xml") {
         "xml".into()
-    } else if media.starts_with("image/") {
-        media
     } else if media.contains("grpc") {
         "grpc".into()
     } else if media.contains("protobuf") {

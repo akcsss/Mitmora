@@ -81,7 +81,7 @@ pub use mitmora_proxy::{Options, RunningProxy};
 pub use mitmora_store::{FlowStore, StoreEvent, StoreLimits, StoreUsage};
 
 pub use crate::backend::batch::{BatchFormat, BatchReport, FlowBatch, HarSummary};
-pub use crate::backend::flows::InspectedBody;
+pub use crate::backend::flows::{FlowMatcher, InspectedBody};
 pub use crate::backend::payload::{HttpPart, save_bytes};
 pub use crate::ca::CaSource;
 pub use crate::intercept::Interception;

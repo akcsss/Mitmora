@@ -1057,6 +1057,52 @@ fn plugins_install_from_the_file_dialog_or_a_drop_after_reviewing_permissions() 
 }
 
 #[test]
+fn dropped_files_of_every_known_format_are_imported_and_the_others_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, content: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    };
+    let har = r#"{"log":{"version":"1.2","creator":{"name":"t","version":"1"},"entries":[{
+        "startedDateTime":"2026-01-01T00:00:00Z","time":1,
+        "request":{"method":"GET","url":"https://har.test/","httpVersion":"HTTP/1.1",
+            "headers":[],"queryString":[],"cookies":[],"headersSize":-1,"bodySize":0},
+        "response":{"status":200,"statusText":"OK","httpVersion":"HTTP/1.1","headers":[],
+            "cookies":[],"content":{"size":0,"mimeType":"text/plain"},"redirectURL":"",
+            "headersSize":-1,"bodySize":0},
+        "cache":{},"timings":{"send":0,"wait":1,"receive":0}}]}}"#;
+    let runtime = Runtime::build(RuntimeConfig {
+        dev_plugin_dirs: vec![
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../plugins/official/importers"),
+        ],
+        ..RuntimeConfig::default()
+    });
+    let runtime = Arc::new(runtime.unwrap());
+    let mut vm = AppViewModel::new(Arc::clone(&runtime), Arc::new(NoopMcpController));
+    vm.import_dropped_files(vec![
+        write("notes.docx", ""),
+        write("capture.HAR", har),
+        write("requests.http", "GET https://http.test/\n"),
+        write(
+            "collection.json",
+            r#"{"info":{"name":"c","schema":"https://schema.getpostman.com/json/collection/v2.1.0/"},
+                "item":[{"name":"r","request":{"method":"GET","url":"https://postman.test/"}}]}"#,
+        ),
+        write("no-extension", ""),
+    ]);
+    vm.poll_file_tasks();
+    vm.poll_events();
+    let mut hosts: Vec<&str> = vm.rows.iter().map(|row| &*row.host).collect();
+    hosts.sort_unstable();
+    assert_eq!(hosts, ["har.test", "http.test", "postman.test"]);
+    let toasts: Vec<&str> = vm.toasts.items().iter().map(|t| &*t.message).collect();
+    let ignored = vm.i18n.t_with("drop-ignored", &[("count", 2)]);
+    assert!(toasts.contains(&&*ignored), "{toasts:?}");
+}
+
+#[test]
 fn edit_draft_sends_only_the_fields_the_user_changed() {
     let mut draft = mitmora_ui::EditDraft {
         method: "POST".into(),
@@ -1302,15 +1348,88 @@ fn large_bodies_render_off_the_ui_thread_and_late_results_are_dropped() {
     assert_eq!(vm.detail_cache.flow_id, Some(small.id()));
 
     vm.select_flow(Some(large.id()));
+    finish_rendering(&mut vm);
+    assert!(vm.detail_cache.resp_rendered.is_some());
+}
+
+fn finish_rendering(vm: &mut AppViewModel) {
     let deadline = Instant::now() + std::time::Duration::from_secs(20);
     while vm.detail_jobs.pending() {
-        assert!(
-            Instant::now() < deadline,
-            "background rendering never finished"
-        );
+        assert!(Instant::now() < deadline, "rendering never finished");
         vm.poll_detail_jobs();
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::yield_now();
     }
+}
+
+#[test]
+fn a_view_chosen_while_another_is_rendering_replaces_it() {
+    let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
+    let json = format!("[{}1]", "1,".repeat(200_000));
+    let flow = make_http_flow("view.test", "/", 200, "application/json", json.leak());
+    let id = flow.id();
+    runtime.store().upsert(flow);
+    let mut vm = AppViewModel::new(runtime, Arc::new(NoopMcpController));
+    vm.select_flow(Some(id));
+    assert!(vm.detail_jobs.rendering(id));
+    vm.set_content_view(true, "raw".into());
+    finish_rendering(&mut vm);
+    let shown = vm.detail_cache.resp_rendered.as_ref().unwrap();
+    assert_eq!(shown.view_id, "raw");
+}
+
+#[test]
+fn a_response_that_grows_while_it_is_rendered_still_shows() {
+    let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
+    let mut flow = make_http_flow("grow.test", "/", 200, "text/plain", "");
+    let id = flow.id();
+    let mut grow = |lines: usize| {
+        let Flow::Http(http) = &mut flow else {
+            unreachable!()
+        };
+        http.response.as_mut().unwrap().body = Body::from("line\n".repeat(lines).into_bytes());
+        runtime.store().upsert(flow.clone());
+        runtime.publish(BusEvent::FlowUpdated(Arc::new(flow.clone())));
+    };
+    grow(60_000);
+    let mut vm = AppViewModel::new(Arc::clone(&runtime), Arc::new(NoopMcpController));
+    vm.select_flow(Some(id));
+    let shown = |vm: &AppViewModel| {
+        let body = vm.detail_cache.resp_rendered.as_ref();
+        body.map_or(0, |body| body.view.lines.len())
+    };
+    // The flow has changed again by the time each rendering is done.
+    let deadline = Instant::now() + std::time::Duration::from_secs(20);
+    for lines in 60_001.. {
+        assert!(Instant::now() < deadline, "nothing ever shows");
+        grow(lines);
+        vm.poll_events();
+        vm.poll_detail_jobs();
+        if shown(&vm) > 0 {
+            break;
+        }
+    }
+    grow(70_000);
+    vm.poll_events();
+    finish_rendering(&mut vm);
+    assert!((70_000..=70_001).contains(&shown(&vm)), "{}", shown(&vm));
+}
+
+#[test]
+fn compressed_grpc_messages_are_unpacked_off_the_ui_thread() {
+    let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
+    let mut flow = make_http_flow("grpc.test", "/", 200, "application/grpc", "");
+    let id = flow.id();
+    let Flow::Http(http) = &mut flow else {
+        unreachable!()
+    };
+    let response = http.response.as_mut().unwrap();
+    response.headers.append("Grpc-Encoding", "gzip");
+    response.body = Body::from(vec![0, 0, 0, 0, 2, 8, 1]);
+    runtime.store().upsert(flow);
+    let mut vm = AppViewModel::new(runtime, Arc::new(NoopMcpController));
+    vm.select_flow(Some(id));
+    assert!(vm.detail_jobs.rendering(id), "however small they are");
+    finish_rendering(&mut vm);
     assert!(vm.detail_cache.resp_rendered.is_some());
 }
 
@@ -1354,6 +1473,13 @@ fn late_flow_events_neither_roll_rows_back_nor_resurrect_cleared_flows() {
         vm.rows.is_empty(),
         "a late event does not bring a cleared flow back"
     );
+}
+
+#[test]
+fn svg_images_are_listed_as_images() {
+    let svg = make_http_flow("img.test", "/a.svg", 200, "image/svg+xml", "<svg/>");
+    let row = FlowRow::from_flow(1, &svg);
+    assert!(row.matches_quick(QuickFilter::Image));
 }
 
 /// Real-store benchmark: 100 000 flows go through the store and bus like captured

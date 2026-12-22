@@ -72,7 +72,8 @@ impl HostList {
         self.order = None;
     }
 
-    fn forget(&mut self, row: &FlowRow) {
+    /// Takes back the contribution of a row that is gone.
+    pub(super) fn forget(&mut self, row: &FlowRow) {
         if let Some(stats) = self.stats.get_mut(&row.host) {
             stats.flows = stats.flows.saturating_sub(1);
             stats.errors = stats.errors.saturating_sub(usize::from(is_error(row)));

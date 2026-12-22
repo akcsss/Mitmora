@@ -244,6 +244,10 @@ pub(crate) fn show_status_bar(ui: &mut Ui, vm: &mut AppViewModel, tokens: &Desig
             vm.visible.len(),
             vm.rows.len()
         )));
+        if vm.filter_working() {
+            ui.add(egui::Spinner::new().size(12.0))
+                .on_hover_text(vm.i18n.t("status-filtering"));
+        }
 
         let held = vm.intercepted_count();
         if held > 0 {

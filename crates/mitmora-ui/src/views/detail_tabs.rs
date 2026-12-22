@@ -8,11 +8,11 @@ use egui::{
     TextFormat, Ui,
 };
 use mitmora_model::{Body, Headers, HttpFlow};
-use mitmora_runtime::{ContentViewOutput, HttpPart};
+use mitmora_runtime::HttpPart;
 
 use crate::extensions::DetailTabId;
 use crate::model::state::format_headers_text;
-use crate::model::{AppViewModel, PLUGIN_VIEW_PREFIX, format_duration, format_size};
+use crate::model::{AppViewModel, PLUGIN_VIEW_PREFIX, RenderedBody, format_duration, format_size};
 use crate::theme::DesignTokens;
 use crate::views::detail::{card, kv_row, kv_row_colored, muted};
 use crate::views::widgets::{split_row, subtle_button};
@@ -312,8 +312,6 @@ fn show_body_controls(
     }
 }
 
-const PREVIEW_LINES: usize = 2_000;
-
 fn show_body_preview(
     ui: &mut Ui,
     vm: &mut AppViewModel,
@@ -335,19 +333,19 @@ fn show_body_preview(
             ui.add_space(4.0);
             muted(ui, &vm.i18n.t("plugin-tab-loading"), tokens);
         }
-        Some((used_id, view))
-            if view.lines.is_empty() && used_id.starts_with(PLUGIN_VIEW_PREFIX) =>
+        Some(body)
+            if body.view.lines.is_empty() && body.view_id.starts_with(PLUGIN_VIEW_PREFIX) =>
         {
             // A plugin view that failed reports why in its description.
             ui.add_space(4.0);
-            muted(ui, &view.description, tokens);
+            muted(ui, &body.view.description, tokens);
         }
-        Some((used_id, _)) if used_id == "image" && super::images::detail(ui, vm, is_response) => {}
-        Some((_, view)) if !view.source_rows.is_empty() => {
+        Some(body) if body.view_id == "image" && super::images::detail(ui, vm, is_response) => {}
+        Some(body) if !body.view.source_rows.is_empty() => {
             let offset = jump.and_then(|_| vm.detail_matches.current().map(|hit| hit.offset));
             super::json_tree::show(
                 ui,
-                view,
+                body,
                 &mut vm.json_trees[usize::from(is_response)],
                 offset,
                 is_response,
@@ -355,21 +353,19 @@ fn show_body_preview(
                 tokens,
             );
         }
-        Some((used_id, view)) if !view.lines.is_empty() => {
-            if used_id.starts_with(PLUGIN_VIEW_PREFIX) && !view.description.is_empty() {
-                muted(ui, &view.description, tokens);
+        Some(body) if !body.view.lines.is_empty() => {
+            if body.view_id.starts_with(PLUGIN_VIEW_PREFIX) && !body.view.description.is_empty() {
+                muted(ui, &body.view.description, tokens);
             }
-            let raw = used_id == "raw";
-            if !raw && view.lines.len() > PREVIEW_LINES {
-                muted(
-                    ui,
-                    &vm.i18n
-                        .t_with("detail-preview-limit", &[("count", PREVIEW_LINES as i64)]),
-                    tokens,
-                );
-            }
-            let offset = jump.and_then(|_| vm.detail_matches.current().map(|hit| hit.offset));
-            code_frame(ui, is_response, used_id, view, jump, offset, tokens);
+            let hit = jump.and(vm.detail_matches.current());
+            let row = hit.map(|hit| match body.view_id.as_str() {
+                // Its lines are those of the source.
+                "raw" => body.row_at(hit.line - 1, hit.column),
+                "hex" => hit.offset / 16,
+                // Formatting moves lines, but not far in text that has some.
+                _ => body.row_at(hit.line - 1, 0),
+            });
+            code_frame(ui, is_response, body, row, tokens);
         }
         _ => {
             ui.add_space(4.0);
@@ -381,10 +377,8 @@ fn show_body_preview(
 fn code_frame(
     ui: &mut Ui,
     is_response: bool,
-    used_id: &str,
-    view: &ContentViewOutput,
+    body: &RenderedBody,
     jump: Option<usize>,
-    jump_offset: Option<usize>,
     tokens: &DesignTokens,
 ) {
     let width = ui.available_width();
@@ -404,56 +398,41 @@ fn code_frame(
             .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
             .auto_shrink([false, true]);
         let height = ui.fonts_mut(|fonts| fonts.row_height(&FontId::monospace(tokens.font_mono)));
-        if used_id == "raw" {
-            // Raw rows map exactly to decoded source lines. Render the viewport only,
-            // so a match beyond the formatted preview limit remains reachable.
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if let Some(index) = jump {
-                scroll = scroll.vertical_scroll_offset(index.saturating_sub(2) as f32 * height);
-            }
-            scroll.show_rows(ui, height, view.lines.len(), |ui, range| {
-                show_highlighted_view(ui, view, range, tokens);
-            });
-        } else {
-            let visible_lines = view.lines.len().min(PREVIEW_LINES);
-            let target_row = if used_id == "hex" {
-                jump_offset.map(|off| off / 16)
-            } else {
-                jump
-            };
-            if let Some(row) = target_row
-                && visible_lines > 0
-            {
-                let clamped = row.min(visible_lines.saturating_sub(1));
-                scroll = scroll.vertical_scroll_offset(clamped.saturating_sub(2) as f32 * height);
-            }
-            let range = 0..visible_lines;
-            scroll.show(ui, |ui| show_highlighted_view(ui, view, range, tokens));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let count = body.row_count();
+        if let Some(row) = jump {
+            let row = row.min(count - 1).saturating_sub(2);
+            scroll = scroll.vertical_scroll_offset(row as f32 * height);
         }
+        // Only the rows in view are laid out, so the length of a body does not matter.
+        scroll.show_rows(ui, height, count, |ui, range| {
+            show_rows(ui, body, range, tokens);
+        });
     });
 }
 
-pub(super) fn show_highlighted_view(
+/// Shows rows of a rendered body as one selectable text.
+pub(super) fn show_rows(
     ui: &mut Ui,
-    view: &ContentViewOutput,
-    range: std::ops::Range<usize>,
+    body: &RenderedBody,
+    rows: std::ops::Range<usize>,
     tokens: &DesignTokens,
 ) {
     let mut job = LayoutJob::default();
     let font = FontId::monospace(tokens.font_mono);
-    for (idx, line) in view.lines[range].iter().enumerate() {
-        if idx > 0 {
+    for row in rows.clone() {
+        if row > rows.start {
             job.append(
                 "\n",
                 0.0,
                 TextFormat::simple(font.clone(), tokens.text_primary),
             );
         }
-        for span in &line.spans {
+        for (kind, text) in body.spans(row) {
             job.append(
-                &span.text,
+                text,
                 0.0,
-                TextFormat::simple(font.clone(), tokens.token_color(span.kind)),
+                TextFormat::simple(font.clone(), tokens.token_color(kind)),
             );
         }
     }

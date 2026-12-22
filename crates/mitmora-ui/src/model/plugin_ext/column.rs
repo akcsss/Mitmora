@@ -95,11 +95,7 @@ impl PluginColumns {
         })
     }
 
-    pub(crate) fn apply_filter(
-        &mut self,
-        rows: &[crate::model::FlowRow],
-        visible: &mut Vec<usize>,
-    ) {
+    pub(crate) fn apply_filter(&mut self, rows: &crate::model::FlowRows, visible: &mut Vec<usize>) {
         self.waiting.clear();
         let Some((key, query)) = &self.filter else {
             return;

@@ -21,12 +21,13 @@ pub(crate) fn show(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
                 page_header(ui, &title, "", tokens);
                 let loading = vm.i18n.t("plugin-tab-loading");
                 let retry = vm.i18n.t("update-retry");
+                let copy_tip = vm.i18n.t("copy-btn");
                 let mut action = None;
                 let mut reload = false;
                 section_card(ui, tokens, |ui| match vm.plugin_tool_view() {
                     Some(Ok(node)) => {
                         ui.push_id(&key, |ui| {
-                            render_plugin_interaction(ui, node, tokens, |event| {
+                            render_plugin_interaction(ui, node, tokens, &copy_tip, |event| {
                                 action = Some(event)
                             });
                         });

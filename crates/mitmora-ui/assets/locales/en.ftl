@@ -65,7 +65,6 @@ match-response-body = Response body
 match-method = Method
 match-message = Message
 match-line = Line { $line }
-detail-preview-limit = Preview shows the first { $count } lines. Search covers all retained text.
 flows-clear-title = Clear all { $count } flows?
 flows-clear-hidden = Includes { $count } not shown in this list.
 flows-clear-intercepted = This will terminate { $count } intercepted requests.
@@ -291,6 +290,7 @@ opt-intercept_active-title = Interception active
 opt-intercept_active-desc = Master switch for pausing matching flows while keeping the filter
 
 status-flows = Flows
+status-filtering = Filtering all flows in the background
 status-intercepted = Intercepted
 status-mcp-on = MCP running
 status-mcp-off = MCP off
@@ -704,6 +704,7 @@ edit-stale-file = The draft changed. No file was loaded.
 edit-stream = Body read-only · streaming or partial capture
 edit-decode = Body read-only · could not read or decode content
 edit-size = Body read-only · over 4 MiB
+edit-external = This body is too long to edit here ({ $size }): save it to a file, edit it there and load it again
 edit-raw = Raw HTTP
 edit-raw-hex = Raw HTTP · Hex body
 edit-templates = Templates
@@ -817,6 +818,13 @@ sessions-draft-saved = Draft saved in the session library
 groups-top = Move to top
 diff-clear = Clear baseline
 sessions-favorite-imported = Imported favorite session
+drop-ignored = { $count ->
+    [one] 1 dropped file was ignored: no format Mitmora or a plugin can open
+   *[other] { $count } dropped files were ignored: no formats Mitmora or a plugin can open
+}
+drop-one-plugin = Drop one plugin at a time: only the first will be installed
+plugin-file-invalid = The plugin returned a file that cannot be saved
+plugin-file-too-large = The plugin returned a file that is too large to save
 plugin-install-busy = Another plugin operation is still running
 replay-failed = Replay failed: { $error }
 worker-stopped = Background worker stopped

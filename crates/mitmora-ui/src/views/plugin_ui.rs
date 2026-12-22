@@ -44,10 +44,14 @@ pub(crate) const MAX_TEXT_CHARS: usize = 20_000;
 /// Maximum number of columns rendered in a single table.
 const MAX_TABLE_COLS: usize = 16;
 
-/// The node budget of one tree.
-struct Budget {
+/// What drawing one tree needs besides the theme.
+struct Pass<'a> {
+    /// Nodes that may still be drawn.
     left: usize,
+    /// Whether the tree was cut off.
     cut: bool,
+    /// Tooltip of the buttons that copy code.
+    copy_tip: &'a str,
 }
 
 /// `text` cut to [`MAX_TEXT_CHARS`] characters.
@@ -58,30 +62,34 @@ fn capped(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Renders `node` with the theme `tokens`. `on_action` receives the callback id of every
+/// Renders `node` with the theme `tokens`. `copy_tip` explains the buttons that copy code.
+/// `on_action` receives the callback id of every
 /// clicked [`UiNode::Button`].
 pub fn render_ui_node(
     ui: &mut Ui,
     node: &UiNode,
     tokens: &DesignTokens,
+    copy_tip: &str,
     mut on_action: impl FnMut(&str),
 ) {
-    render_plugin_interaction(ui, node, tokens, |event| on_action(&event.action));
+    render_plugin_interaction(ui, node, tokens, copy_tip, |event| on_action(&event.action));
 }
 
 pub(crate) fn render_plugin_interaction(
     ui: &mut Ui,
     node: &UiNode,
     tokens: &DesignTokens,
+    copy_tip: &str,
     mut on_action: impl FnMut(UiEvent),
 ) {
     ui.with_layout(Layout::top_down(Align::Min), |ui| {
-        let mut budget = Budget {
+        let mut pass = Pass {
             left: MAX_NODES,
             cut: false,
+            copy_tip,
         };
-        render(ui, node, tokens, &mut on_action, 0, &mut budget);
-        if budget.cut {
+        render(ui, node, tokens, &mut on_action, 0, &mut pass);
+        if pass.cut {
             ui.label(RichText::new("…").color(tokens.text_muted));
         }
     });
@@ -93,24 +101,26 @@ fn render(
     tokens: &DesignTokens,
     on_action: &mut dyn FnMut(UiEvent),
     depth: usize,
-    budget: &mut Budget,
+    pass: &mut Pass<'_>,
 ) {
-    if budget.left == 0 {
-        budget.cut = true;
+    if pass.left == 0 {
+        pass.cut = true;
         return;
     }
-    budget.left -= 1;
+    pass.left -= 1;
     match node {
         UiNode::Text { text, tone } => {
             ui.add(egui::Label::new(toned_text(&capped(text), *tone, tokens)).wrap());
         }
-        UiNode::Code { language, content } => code_block(ui, language.as_deref(), content, tokens),
-        UiNode::KeyValue { rows } => key_values(ui, rows, tokens, budget),
+        UiNode::Code { language, content } => {
+            code_block(ui, language.as_deref(), content, pass.copy_tip, tokens)
+        }
+        UiNode::KeyValue { rows } => key_values(ui, rows, tokens, pass),
         UiNode::Table {
             columns,
             rows,
             weights,
-        } => table(ui, columns, rows, weights, tokens, budget),
+        } => table(ui, columns, rows, weights, tokens, pass),
         UiNode::Badge { label, tone } => {
             let fg = tone_color(*tone, tokens);
             pill_badge(ui, &capped(label), fg, tokens.soft_tint(fg));
@@ -148,11 +158,11 @@ fn render(
             if let Some(layout) = table_header(ui, &effective_cols, weights, tokens) {
                 let mut shown = 0usize;
                 for row in rows.iter().take(MAX_TABLE_ROWS) {
-                    if budget.left == 0 {
-                        budget.cut = true;
+                    if pass.left == 0 {
+                        pass.cut = true;
                         break;
                     }
-                    budget.left -= 1;
+                    pass.left -= 1;
                     shown += 1;
                     if table_row(ui, &row.cells, &layout, tokens, Some(button_label.as_ref())) {
                         on_action(UiEvent::new(
@@ -181,13 +191,13 @@ fn render(
                 ui.spacing_mut().item_spacing.y = tokens.spacing_sm;
                 for (idx, child) in children.iter().enumerate() {
                     ui.push_id(idx, |ui| {
-                        render(ui, child, tokens, on_action, depth + 1, budget);
+                        render(ui, child, tokens, on_action, depth + 1, pass);
                     });
                 }
             });
         }
         UiNode::Tabs { id, tabs } if depth < MAX_DEPTH => {
-            render_tabs(ui, id, tabs, tokens, on_action, depth, budget);
+            render_tabs(ui, id, tabs, tokens, on_action, depth, pass);
         }
         UiNode::Bar {
             label,
@@ -201,7 +211,7 @@ fn render(
                 ui.spacing_mut().item_spacing.y = tokens.spacing_sm;
                 for (idx, child) in children.iter().enumerate() {
                     ui.push_id(idx, |ui| {
-                        render(ui, child, tokens, on_action, depth + 1, budget);
+                        render(ui, child, tokens, on_action, depth + 1, pass);
                     });
                 }
             });
@@ -211,7 +221,7 @@ fn render(
                 ui.spacing_mut().item_spacing.x = tokens.spacing_sm;
                 for (idx, child) in children.iter().enumerate() {
                     ui.push_id(idx, |ui| {
-                        render(ui, child, tokens, on_action, depth + 1, budget);
+                        render(ui, child, tokens, on_action, depth + 1, pass);
                     });
                 }
             });
@@ -228,7 +238,7 @@ fn render_tabs(
     tokens: &DesignTokens,
     on_action: &mut dyn FnMut(UiEvent),
     depth: usize,
-    budget: &mut Budget,
+    pass: &mut Pass<'_>,
 ) {
     let tabs = &tabs[..tabs.len().min(16)];
     if tabs.is_empty() {
@@ -254,7 +264,7 @@ fn render_tabs(
     ui.add_space(tokens.spacing_sm);
     if let Some(tab) = tabs.get(selected_idx) {
         ui.push_id(("tab_body", selected_idx, &tab.id), |ui| {
-            render(ui, &tab.content, tokens, on_action, depth + 1, budget);
+            render(ui, &tab.content, tokens, on_action, depth + 1, pass);
         });
     }
 }
@@ -335,7 +345,13 @@ fn toned_text(text: &str, tone: TextTone, tokens: &DesignTokens) -> RichText {
     }
 }
 
-fn code_block(ui: &mut Ui, language: Option<&str>, content: &str, tokens: &DesignTokens) {
+fn code_block(
+    ui: &mut Ui,
+    language: Option<&str>,
+    content: &str,
+    copy_tip: &str,
+    tokens: &DesignTokens,
+) {
     let shown = capped(content);
     Frame::new()
         .fill(tokens.bg_elevated)
@@ -355,7 +371,7 @@ fn code_block(ui: &mut Ui, language: Option<&str>, content: &str, tokens: &Desig
                             .color(tokens.text_muted),
                     )
                     .frame(false);
-                    if ui.add(copy).on_hover_text("Copy").clicked() {
+                    if ui.add(copy).on_hover_text(copy_tip).clicked() {
                         ui.ctx().copy_text(content.to_owned());
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -388,14 +404,14 @@ fn code_block(ui: &mut Ui, language: Option<&str>, content: &str, tokens: &Desig
         });
 }
 
-fn key_values(ui: &mut Ui, rows: &[(String, String)], tokens: &DesignTokens, budget: &mut Budget) {
+fn key_values(ui: &mut Ui, rows: &[(String, String)], tokens: &DesignTokens, pass: &mut Pass<'_>) {
     let key_width = (ui.available_width() * 0.35).clamp(60.0, 180.0);
     for (key, value) in rows.iter().take(MAX_TABLE_ROWS) {
-        if budget.left == 0 {
-            budget.cut = true;
+        if pass.left == 0 {
+            pass.cut = true;
             break;
         }
-        budget.left -= 1;
+        pass.left -= 1;
         let k = capped(key);
         let v = capped(value);
         split_row(
@@ -437,18 +453,18 @@ fn table(
     rows: &[Vec<String>],
     weights: &[u8],
     tokens: &DesignTokens,
-    budget: &mut Budget,
+    pass: &mut Pass<'_>,
 ) {
     let Some(layout) = table_header(ui, columns, weights, tokens) else {
         return;
     };
     let mut shown = 0usize;
     for row in rows.iter().take(MAX_TABLE_ROWS) {
-        if budget.left == 0 {
-            budget.cut = true;
+        if pass.left == 0 {
+            pass.cut = true;
             break;
         }
-        budget.left -= 1;
+        pass.left -= 1;
         shown += 1;
         table_row(ui, row, &layout, tokens, None);
     }
@@ -569,7 +585,7 @@ mod budget_tests {
         let ctx = egui::Context::default();
         let output = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                render_ui_node(ui, node, &DesignTokens::dark(), |_| {});
+                render_ui_node(ui, node, &DesignTokens::dark(), "Copy", |_| {});
             });
         });
         output.shapes.len()

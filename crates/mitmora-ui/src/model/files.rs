@@ -5,7 +5,8 @@
 //! channel. Reading and writing the file then runs on a blocking worker, and the result is
 //! collected by [`AppViewModel::poll_file_tasks`], so the UI thread never waits on disk.
 
-use std::path::PathBuf;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
 
@@ -157,6 +158,8 @@ pub struct FileTasks {
     picked_tx: mpsc::Sender<Vec<PathBuf>>,
     picked_rx: mpsc::Receiver<Vec<PathBuf>>,
     task: Option<oneshot::Receiver<Outcome>>,
+    /// Dropped files waiting for the work before them.
+    dropped: VecDeque<(FileWork, Vec<PathBuf>)>,
 }
 
 impl Default for FileTasks {
@@ -169,6 +172,7 @@ impl Default for FileTasks {
             picked_tx,
             picked_rx,
             task: None,
+            dropped: VecDeque::new(),
         }
     }
 }
@@ -392,65 +396,76 @@ impl AppViewModel {
         self.files.dialog = Some(FileDialogRequest::SaveFile { file_name });
     }
 
-    /// Imports capture files dropped onto the window; a dropped plugin package opens its
-    /// permission preview on the Plugins page. Other files are ignored.
+    /// Imports files dropped onto the window, each through Mitmora or the plugin that knows its
+    /// format, one format after the other. A dropped plugin package opens its permission
+    /// preview on the Plugins page.
     pub fn import_dropped_files(&mut self, paths: Vec<PathBuf>) {
-        let has_extension = |path: &PathBuf, wanted: &str| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case(wanted))
-        };
-        if let Some(plugin) = paths
-            .iter()
-            .find(|path| has_extension(path, "mitmora-plugin"))
-        {
-            if self.plugin_page.is_busy() {
-                self.notify(self.i18n.t("plugin-install-busy"));
-            } else {
-                self.set_active_page(ActivePage::Plugins);
-                self.plugin_page.tab = PluginTab::Installed;
-                self.install_plugin_from_path(&plugin.to_string_lossy(), false);
-            }
-        }
-        let mut builtin_paths = Vec::new();
-        let mut plugin_drop: Option<(PluginImporter, Vec<PathBuf>)> = None;
+        let mut packages = Vec::new();
+        // By plugin importer, `None` for the formats Mitmora reads itself.
+        let mut captures: BTreeMap<Option<usize>, Vec<PathBuf>> = BTreeMap::new();
+        let mut ignored = 0;
         for path in paths {
-            if has_extension(&path, "har") || has_extension(&path, "mitm") {
-                builtin_paths.push(path);
-            } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                let lower = ext.to_ascii_lowercase();
-                if let Some(importer) = self
-                    .plugin_contributions
-                    .importers
-                    .iter()
-                    .find(|imp| imp.extensions.iter().any(|e| e == &lower))
-                    .cloned()
-                {
-                    match &mut plugin_drop {
-                        Some((current, files))
-                            if current.plugin == importer.plugin && current.id == importer.id =>
-                        {
-                            files.push(path);
-                        }
-                        None => plugin_drop = Some((importer, vec![path])),
-                        Some(_) => {}
-                    }
+            let extension = path.extension().unwrap_or_default().to_string_lossy();
+            let importer = match extension.to_ascii_lowercase().as_str() {
+                "mitmora-plugin" => {
+                    packages.push(path);
+                    continue;
                 }
-            }
+                "har" | "mitm" => None,
+                other => {
+                    let mut importers = self.plugin_contributions.importers.iter();
+                    let known = importers.position(|importer| {
+                        importer
+                            .extensions
+                            .iter()
+                            .any(|extension| extension == other)
+                    });
+                    if known.is_none() {
+                        ignored += 1;
+                        continue;
+                    }
+                    known
+                }
+            };
+            captures.entry(importer).or_default().push(path);
         }
-        if !builtin_paths.is_empty() {
-            if self.files.busy() {
-                self.notify(self.i18n.t("har-busy"));
-                return;
-            }
-            self.spawn_file_task(FileWork::Import, builtin_paths);
+        if ignored > 0 {
+            self.notify_error(self.i18n.t_with("drop-ignored", &[("count", ignored)]));
+        }
+        if let Some(package) = packages.first() {
+            self.install_dropped_package(package);
+        }
+        if packages.len() > 1 {
+            self.notify_error(self.i18n.t("drop-one-plugin"));
+        }
+        for (importer, paths) in captures {
+            let work = match importer {
+                None => FileWork::Import,
+                Some(index) => {
+                    FileWork::PluginImport(self.plugin_contributions.importers[index].clone())
+                }
+            };
+            self.files.dropped.push_back((work, paths));
+        }
+        self.start_dropped_import();
+    }
+
+    fn install_dropped_package(&mut self, package: &Path) {
+        if self.plugin_page.is_busy() {
+            self.notify(self.i18n.t("plugin-install-busy"));
             return;
         }
-        if let Some((importer, files)) = plugin_drop {
-            if self.files.busy() {
-                self.notify(self.i18n.t("har-busy"));
-                return;
-            }
-            self.spawn_file_task(FileWork::PluginImport(importer), files);
+        self.set_active_page(ActivePage::Plugins);
+        self.plugin_page.tab = PluginTab::Installed;
+        self.install_plugin_from_path(&package.to_string_lossy(), false);
+    }
+
+    /// Imports the next dropped files once nothing else is going on.
+    fn start_dropped_import(&mut self) {
+        if !self.files.busy()
+            && let Some((work, paths)) = self.files.dropped.pop_front()
+        {
+            self.spawn_file_task(work, paths);
         }
     }
 
@@ -471,6 +486,7 @@ impl AppViewModel {
                 _ => {}
             }
         }
+        self.start_dropped_import();
         let Some(task) = self.files.task.as_mut() else {
             return changed;
         };
@@ -484,6 +500,7 @@ impl AppViewModel {
         };
         self.files.task = None;
         self.report_file_outcome(outcome);
+        self.start_dropped_import();
         true
     }
 

@@ -29,7 +29,46 @@ pub struct InspectedBody {
     pub decoded: bool,
 }
 
+/// A filter expression ready to be tested on one flow after the other, with the plugins loaded
+/// when it was made.
+pub struct FlowMatcher {
+    filter: Filter,
+    host: Arc<PluginHost>,
+}
+
+impl FlowMatcher {
+    /// Whether `flow` matches. Can decode bodies and call plugins.
+    pub fn matches(&self, flow: &Flow) -> bool {
+        flow_matches_with_host(Some(&self.host), flow, &self.filter)
+    }
+
+    /// Whether plugins take part in the decision.
+    pub fn asks_plugins(&self) -> bool {
+        self.filter.uses_extension_predicates()
+            || self.filter.inspects_body() && decodes_bodies(&self.host)
+    }
+}
+
+/// Whether a plugin provides a `mitmora.bodyCodec`.
+fn decodes_bodies(host: &PluginHost) -> bool {
+    let point = "mitmora.bodyCodec".parse();
+    point.is_ok_and(|point| host.extensions(&point).next().is_some())
+}
+
 impl Runtime {
+    /// Compiles a filter expression for testing flows with it.
+    pub fn matcher(&self, expression: &str) -> Result<FlowMatcher, ServiceError> {
+        Ok(FlowMatcher {
+            filter: Filter::parse(expression).map_err(|err| ServiceError::invalid_filter(&err))?,
+            host: self.plugins.host(),
+        })
+    }
+
+    /// Whether decoding a body can involve a plugin.
+    pub fn plugins_decode_bodies(&self) -> bool {
+        decodes_bodies(&self.plugins.host())
+    }
+
     /// Decode once for the inspector, retaining the original if the codec or size limit fails.
     ///
     /// Runs built-in `Content-Encoding` decoders first and then gives active `mitmora.bodyCodec`
@@ -513,21 +552,15 @@ impl FlowService for Runtime {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<Arc<Flow>>, ServiceError> {
-        let compiled = match filter.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(expr) => {
-                Some(Filter::parse(expr).map_err(|err| ServiceError::invalid_filter(&err))?)
-            }
-            None => None,
-        };
-        let Some(compiled) = compiled else {
+        let Some(expr) = filter.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok(self.store.list(offset, limit));
         };
-        let host = self.plugins.host();
+        let matcher = self.matcher(expr)?;
         let matched = self
             .store
             .all()
             .into_iter()
-            .filter(|flow| flow_matches_with_host(Some(&host), flow, &compiled))
+            .filter(|flow| matcher.matches(flow))
             .skip(offset)
             .take(limit)
             .collect();
@@ -538,14 +571,9 @@ impl FlowService for Runtime {
         let Some(expr) = filter.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok(self.store.len());
         };
-        let compiled = Filter::parse(expr).map_err(|err| ServiceError::invalid_filter(&err))?;
-        let host = self.plugins.host();
-        Ok(self
-            .store
-            .all()
-            .iter()
-            .filter(|flow| flow_matches_with_host(Some(&host), flow, &compiled))
-            .count())
+        let matcher = self.matcher(expr)?;
+        let flows = self.store.all();
+        Ok(flows.iter().filter(|flow| matcher.matches(flow)).count())
     }
 
     fn all_flows(&self) -> Vec<Arc<Flow>> {

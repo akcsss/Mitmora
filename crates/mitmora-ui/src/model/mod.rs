@@ -11,6 +11,7 @@ pub mod flow_row;
 pub(crate) mod groups;
 pub mod hosts;
 pub(crate) mod json_tree;
+mod matches;
 pub(crate) mod payload;
 pub mod plugin_catalog;
 pub mod plugin_ext;
@@ -21,6 +22,7 @@ pub mod recording;
 pub mod recovery;
 pub mod replay;
 pub mod review;
+pub mod rows;
 pub mod rules;
 pub mod search;
 pub mod selection;
@@ -29,6 +31,7 @@ pub mod state;
 pub mod system;
 pub mod templates;
 pub mod toast;
+pub mod view_rows;
 pub(crate) mod websocket;
 pub(crate) mod worker;
 
@@ -51,6 +54,7 @@ pub use plugins::{
 };
 pub use preferences::UiPreferences;
 pub use process_picker::{ProcessGroup, ProcessPicker, ProcessTarget};
+pub use rows::FlowRows;
 pub use selection::{ClickModifiers, FlowSelection};
 
 pub use draft::{DetailCache, EditDraft};
@@ -60,3 +64,4 @@ pub use state::{
 };
 pub use system::{SystemNotice, SystemState};
 pub use toast::{Toast, ToastLevel, Toasts};
+pub use view_rows::RenderedBody;

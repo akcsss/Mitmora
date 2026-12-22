@@ -21,9 +21,11 @@ use crate::model::hosts::HostList;
 use crate::model::plugin_ext::{PLUGIN_VIEW_PREFIX, PluginContributions, PluginTasks};
 use crate::model::plugins::PluginPage;
 use crate::model::review::FlowReview;
+use crate::model::rows::FlowRows;
 use crate::model::selection::FlowSelection;
 use crate::model::system::SystemState;
 use crate::model::toast::Toasts;
+use crate::model::view_rows::RenderedBody;
 use crate::theme::ThemePreference;
 
 /// Snapshot of the embedded MCP server shown in the UI (FR-MCP-001/005).
@@ -189,9 +191,7 @@ pub struct AppViewModel {
     pub extensions: UiExtensionRegistry,
 
     /// All rows kept by the view in sequence order.
-    pub rows: Vec<FlowRow>,
-    pub(super) row_index_by_id: HashMap<FlowId, usize>,
-    next_seq: usize,
+    pub rows: FlowRows,
     /// Indices into `rows` passing the current filter/quick/search and sort order.
     pub visible: Vec<usize>,
     /// When paused, incoming flow events are ignored by the table view.
@@ -214,7 +214,8 @@ pub struct AppViewModel {
     pub(crate) json_trees: [super::json_tree::Outline; 2],
     /// Full-text search input (FR-VIEW-007).
     pub search_text: String,
-    pub(super) search_cache: super::search::SearchCache,
+    pub(super) filter_matches: super::matches::Matches,
+    pub(super) text_matches: super::matches::Matches,
     /// Occurrences in the selected result.
     pub detail_matches: super::search::DetailMatches,
     /// Named filters available across restarts.
@@ -369,9 +370,7 @@ impl AppViewModel {
             active_page: ActivePage::Flows,
             settings_category: SettingsCategory::All,
             extensions,
-            rows: Vec::new(),
-            row_index_by_id: HashMap::new(),
-            next_seq: 1,
+            rows: FlowRows::default(),
             visible: Vec::new(),
             capture_paused: false,
             query_text: String::new(),
@@ -385,7 +384,8 @@ impl AppViewModel {
             messages: Default::default(),
             json_trees: Default::default(),
             search_text: String::new(),
-            search_cache: Default::default(),
+            filter_matches: Default::default(),
+            text_matches: Default::default(),
             detail_matches: Default::default(),
             saved_filters: Vec::new(),
             filter_name: String::new(),
@@ -465,7 +465,7 @@ impl AppViewModel {
         let mut changed = false;
         let mut needs_refilter = false;
         let mut selected_changed = false;
-        let mut needs_reload = false;
+        let mut removed = HashSet::new();
         let mut plugins_changed = false;
 
         loop {
@@ -505,8 +505,7 @@ impl AppViewModel {
                             }
                             // While paused, rows already listed keep updating but a flow that
                             // started during the pause does not appear.
-                            if !self.capture_paused || self.row_index_by_id.contains_key(&flow.id())
-                            {
+                            if !self.capture_paused || self.rows.contains(flow.id()) {
                                 self.upsert_row(&flow);
                                 needs_refilter = true;
                             }
@@ -526,8 +525,8 @@ impl AppViewModel {
                             if self.scroll_to_flow == Some(id) {
                                 self.scroll_to_flow = None;
                             }
-                            // Rebuilt once after the batch, so deleting many flows stays O(n).
-                            needs_reload |= self.row_index_by_id.contains_key(&id);
+                            // Taken out once after the batch, so deleting many flows stays O(n).
+                            removed.insert(id);
                         }
                         BusEvent::FlowsCleared => self.forget_rows(),
                         BusEvent::OptionChanged { .. } => {
@@ -585,20 +584,13 @@ impl AppViewModel {
             }
         }
 
-        if needs_reload {
-            self.search_cache.invalidate_ext();
-            if self.capture_paused {
-                self.reload_listed_flows();
-            } else {
-                self.reload_all_flows();
-            }
-        } else if needs_refilter {
-            self.search_cache.invalidate_ext();
-            self.rebuild_visible();
-        }
+        needs_refilter |= self.remove_rows(&removed);
         if plugins_changed {
-            self.search_cache.invalidate_ext();
+            self.rejudge_flows();
             self.refresh_plugins();
+        }
+        if needs_refilter || plugins_changed {
+            self.rebuild_visible();
         }
         if selected_changed {
             self.plugin_tasks.live_tab_dirty = true;
@@ -609,78 +601,68 @@ impl AppViewModel {
 
     /// Replaces the local row table from the store's full snapshot list.
     pub fn reload_all_flows(&mut self) {
-        self.plugin_tasks.columns.reset();
-        self.rows.clear();
-        self.row_index_by_id.clear();
-        self.search_cache.rows.clear();
-        self.search_cache.invalidate_ext();
-        self.hosts.reset();
-        self.next_seq = 1;
-        for flow in self.runtime.all_flows() {
-            self.upsert_row(&flow);
-        }
-        self.rebuild_visible();
-        self.refresh_selected_detail();
+        self.reload_rows(|_| true);
     }
 
     /// Refreshes the rows already listed from the store, without adding flows that started
     /// while capture is paused.
     fn reload_listed_flows(&mut self) {
-        let listed: HashSet<FlowId> = self.row_index_by_id.keys().copied().collect();
-        self.plugin_tasks.columns.reset();
-        self.rows.clear();
-        self.row_index_by_id.clear();
-        self.search_cache.rows.clear();
-        self.hosts.reset();
-        self.next_seq = 1;
-        for flow in self.runtime.all_flows() {
-            if listed.contains(&flow.id()) {
-                self.upsert_row(&flow);
-            }
-        }
-        self.rebuild_visible();
+        let listed: HashSet<FlowId> = self.rows.iter().map(|row| row.id).collect();
+        self.reload_rows(|id| listed.contains(&id));
+    }
+
+    fn reload_rows(&mut self, keep: impl Fn(FlowId) -> bool) {
+        let flows = self.runtime.all_flows();
+        let flows = flows.iter().map(|flow| flow.as_ref());
+        self.rows.reload(flows.filter(|flow| keep(flow.id())));
+        self.rows_replaced();
         self.refresh_selected_detail();
     }
 
     /// Loads synthetic rows directly for performance benchmarking (e.g. 100k flows, FR-VIEW-002).
     pub fn load_rows_for_benchmark(&mut self, rows: Vec<FlowRow>) {
-        self.rows = rows;
-        self.row_index_by_id.clear();
-        self.search_cache.rows.clear();
+        self.rows = rows.into();
+        self.rows_replaced();
+    }
+
+    /// Brings everything derived from the rows in line after all of them were replaced.
+    fn rows_replaced(&mut self) {
+        self.plugin_tasks.columns.reset();
         self.hosts.reset();
-        for (idx, row) in self.rows.iter().enumerate() {
-            self.row_index_by_id.insert(row.id, idx);
+        for row in self.rows.iter() {
             self.hosts.observe(None, row);
         }
-        self.next_seq = self.rows.len() + 1;
+        self.rejudge_flows();
         self.rebuild_visible();
     }
 
     fn upsert_row(&mut self, flow: &Flow) {
-        let id = flow.id();
-        self.plugin_tasks.columns.invalidate(id);
-        self.search_cache.rows.remove(&id);
-        if let Some(&idx) = self.row_index_by_id.get(&id) {
-            let row = FlowRow::from_flow(self.rows[idx].index, flow);
-            self.hosts.observe(Some(&self.rows[idx]), &row);
-            self.rows[idx] = row;
-        } else {
-            let seq = self.next_seq;
-            self.next_seq += 1;
-            let row = FlowRow::from_flow(seq, flow);
-            self.hosts.observe(None, &row);
-            self.row_index_by_id.insert(id, self.rows.len());
-            self.rows.push(row);
+        self.plugin_tasks.columns.invalidate(flow.id());
+        let (old, row) = self.rows.put(flow);
+        self.hosts.observe(old.as_ref(), row);
+        self.filter_matches.note(row);
+        self.text_matches.note(row);
+    }
+
+    /// Takes out the rows of flows that left the store. Returns whether there were any.
+    fn remove_rows(&mut self, ids: &HashSet<FlowId>) -> bool {
+        let removed = self.rows.remove(ids);
+        for row in &removed {
+            self.plugin_tasks.columns.invalidate(row.id);
+            self.hosts.forget(row);
+            self.filter_matches.forget(row.id);
+            self.text_matches.forget(row.id);
         }
+        !removed.is_empty()
     }
 
     /// Drops every row after the store was cleared.
     pub(super) fn forget_rows(&mut self) {
         self.plugin_tasks.columns.reset();
         // Unlike a refilter or reload, a full clear should release the capture's peak capacity.
-        self.rows = Vec::new();
-        self.row_index_by_id = HashMap::new();
-        self.search_cache = Default::default();
+        self.rows.clear();
+        self.filter_matches = Default::default();
+        self.text_matches = Default::default();
         self.visible = Vec::new();
         self.hosts.reset();
         self.selection = FlowSelection::default();
@@ -802,7 +784,7 @@ impl AppViewModel {
 
     pub(crate) fn reveal_flow(&mut self, id: FlowId) {
         // An imported or recently captured flow may not have reached the table yet.
-        if !self.row_index_by_id.contains_key(&id)
+        if !self.rows.contains(id)
             && let Some(flow) = self.runtime.get(id)
         {
             self.upsert_row(&flow);
@@ -821,9 +803,8 @@ impl AppViewModel {
 
     /// A paused list can still show or filter a request that arrived before the pause.
     pub(crate) fn listed_flow_visible(&self, id: FlowId) -> Option<bool> {
-        self.row_index_by_id
-            .get(&id)
-            .map(|row| self.visible.contains(row))
+        let row = self.rows.position(id)?;
+        Some(self.visible.contains(&row))
     }
 
     /// Recomputes cached ContentView output and edit draft for the selected flow.
@@ -995,7 +976,7 @@ impl AppViewModel {
                 } else {
                     &mut self.detail_cache.req_rendered
                 };
-                if slot.as_ref().is_some_and(|(view, _)| *view != key) {
+                if slot.as_ref().is_some_and(|body| body.view_id != key) {
                     *slot = None;
                 }
                 let content_type = content_type.unwrap_or_default().to_owned();
@@ -1006,6 +987,7 @@ impl AppViewModel {
                 let rendered = self
                     .runtime
                     .render_content(Some(chosen), bytes, content_type, grpc)
+                    .map(|(id, view)| RenderedBody::new(id, view))
                     .ok();
                 self.clear_pending_plugin_view(for_response);
                 rendered

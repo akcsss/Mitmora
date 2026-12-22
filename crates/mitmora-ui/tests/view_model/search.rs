@@ -175,3 +175,83 @@ fn named_filters_restore_hosts_and_category_and_can_be_removed_individually() {
     assert_eq!(restored.saved_filters.len(), 1);
     assert_eq!(restored.saved_filters[0].name, "text");
 }
+
+/// The hosts listed, in order.
+fn hosts(vm: &AppViewModel) -> Vec<&str> {
+    vm.visible.iter().map(|&i| &*vm.rows[i].host).collect()
+}
+
+#[test]
+fn a_search_over_large_bodies_runs_beside_the_list_and_then_follows_changes() {
+    let tokio = tokio::runtime::Runtime::new().unwrap();
+    let _entered = tokio.enter();
+    let runtime = Arc::new(Runtime::build(RuntimeConfig::default()).unwrap());
+    let large: &'static str = Box::leak(("x".repeat(300 << 10) + "needle").into_boxed_str());
+    let found = make_http_flow("large.test", "/", 200, "text/plain", large);
+    runtime.store().upsert(found.clone());
+    runtime
+        .store()
+        .upsert(make_http_flow("other.test", "/", 200, "text/plain", "hay"));
+    let mut vm = model(Arc::clone(&runtime));
+    let settle = |vm: &mut AppViewModel, expected: &[&str]| {
+        let deadline = Instant::now() + std::time::Duration::from_secs(15);
+        while hosts(vm) != expected {
+            assert!(Instant::now() < deadline, "listed: {:?}", hosts(vm));
+            vm.poll_events();
+            std::thread::yield_now();
+        }
+    };
+
+    vm.set_query("needle".into());
+    assert_eq!(
+        hosts(&vm),
+        ["large.test", "other.test"],
+        "nothing disappears before the search is through"
+    );
+    settle(&mut vm, &["large.test"]);
+
+    // A new flow is judged as it arrives, and a changed one again.
+    let publish = |event: fn(Arc<Flow>) -> BusEvent, flow: Flow| {
+        runtime.store().upsert(flow.clone());
+        runtime.publish(event(Arc::new(flow)));
+    };
+    let fresh = make_http_flow("fresh.test", "/", 200, "text/plain", "a needle");
+    publish(BusEvent::FlowAdded, fresh);
+    settle(&mut vm, &["large.test", "fresh.test"]);
+    let Flow::Http(mut changed) = found else {
+        unreachable!()
+    };
+    changed.response.as_mut().unwrap().body = Body::from("nothing here");
+    publish(BusEvent::FlowUpdated, Flow::Http(changed));
+    settle(&mut vm, &["fresh.test"]);
+
+    vm.set_query(String::new());
+    assert_eq!(vm.visible_ids().len(), 3);
+}
+
+#[test]
+fn rows_keep_their_numbers_and_their_order_when_old_flows_are_evicted() {
+    let runtime = Arc::new(
+        Runtime::build(RuntimeConfig {
+            store_limits: mitmora_runtime::StoreLimits {
+                max_flows: 3,
+                ..mitmora_runtime::StoreLimits::default()
+            },
+            ..RuntimeConfig::default()
+        })
+        .unwrap(),
+    );
+    let mut vm = model(Arc::clone(&runtime));
+    vm.set_query("~d kept".into());
+    for host in ["a.test", "kept-1.test", "b.test", "kept-2.test", "c.test"] {
+        let flow = make_http_flow(host, "/", 200, "text/plain", "");
+        runtime.store().upsert(flow.clone());
+        runtime.publish(BusEvent::FlowAdded(Arc::new(flow)));
+        vm.poll_events();
+    }
+    assert_eq!(hosts(&vm), ["kept-2.test"]);
+    let numbers: Vec<usize> = vm.rows.iter().map(|row| row.index).collect();
+    assert_eq!(numbers, [3, 4, 5]);
+    vm.reload_all_flows();
+    assert_eq!(vm.rows[0].index, 3, "a reload keeps the numbers too");
+}

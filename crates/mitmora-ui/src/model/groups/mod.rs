@@ -198,10 +198,7 @@ fn receive<T>(work: &mut Option<Work<T>>, i18n: &I18n) -> Option<Result<T, Strin
 
 impl AppViewModel {
     pub(crate) fn sample_row(&self, id: FlowId) -> Option<&super::FlowRow> {
-        self.row_index_by_id
-            .get(&id)
-            .map(|&i| &self.rows[i])
-            .filter(|row| row.is_http)
+        self.rows.find(id).filter(|row| row.is_http)
     }
 
     /// Start a new edit from the live rules and the selected HTTP flow.

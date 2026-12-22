@@ -185,6 +185,7 @@ mod tests {
             part,
             offset: 0,
             line: 1,
+            column: 0,
             before: String::new(),
             matched: "x".into(),
             after: String::new(),

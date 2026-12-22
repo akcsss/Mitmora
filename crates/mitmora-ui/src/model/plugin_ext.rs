@@ -9,7 +9,7 @@ use mitmora_runtime::{ContentViewOutput, PluginActivation, PluginId, ServiceErro
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use crate::model::{ActivePage, AppViewModel};
+use crate::model::{ActivePage, AppViewModel, RenderedBody};
 
 mod action;
 mod column;
@@ -184,7 +184,7 @@ impl AppViewModel {
             ]
             .into_iter()
             .flatten()
-            .any(|(id, _)| id.starts_with(PLUGIN_VIEW_PREFIX));
+            .any(|body| body.view_id.starts_with(PLUGIN_VIEW_PREFIX));
         self.plugin_contributions = next;
         self.cancel_inactive_plugin_jobs();
         self.plugin_tasks.contributions_generation += 1;
@@ -568,7 +568,7 @@ impl AppViewModel {
                 } else {
                     &mut self.detail_cache.req_rendered
                 };
-                *slot = Some((key.clone(), rendered));
+                *slot = Some(RenderedBody::new(key.clone(), rendered));
                 if let Some(request) = self.plugin_tasks.deferred_body[side].take()
                     && request.flow == flow
                     && request.key == key

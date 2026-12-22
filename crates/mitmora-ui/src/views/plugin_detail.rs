@@ -18,16 +18,18 @@ pub(crate) fn show_plugin_tab(
     tab: usize,
     tokens: &DesignTokens,
 ) {
-    let view = vm.plugin_tab_view(tab).cloned();
-    let Some(view) = view else {
+    let copy_tip = vm.i18n.t("copy-btn");
+    let Some(view) = vm.plugin_tab_view(tab) else {
         muted(ui, &vm.i18n.t("plugin-tab-loading"), tokens);
         return;
     };
-    match view.result {
+    match &view.result {
         Ok(node) => {
             let mut clicked = None;
             ui.push_id((view.flow, tab), |ui| {
-                render_plugin_interaction(ui, &node, tokens, |event| clicked = Some(event));
+                render_plugin_interaction(ui, node, tokens, &copy_tip, |event| {
+                    clicked = Some(event);
+                });
             });
             if let Some(action) = clicked {
                 vm.plugin_tab_form(tab, action.action, action.values);

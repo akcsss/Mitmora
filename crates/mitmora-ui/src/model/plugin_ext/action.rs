@@ -57,8 +57,9 @@ pub struct ActionEffects {
     pub notify: Option<String>,
     /// Copy text to the clipboard.
     pub copy: Option<String>,
-    /// Suggested filename and raw file bytes (UTF-8 text or decoded Base64).
-    pub save_file: Option<(String, Vec<u8>)>,
+    /// Suggested filename and raw file bytes (UTF-8 text or decoded Base64), or the key of the
+    /// message why the file cannot be offered.
+    pub save_file: Option<Result<(String, Vec<u8>), &'static str>>,
     /// Navigation from this action.
     pub navigate: Option<Navigation>,
 }
@@ -67,38 +68,32 @@ impl ActionEffects {
     /// Decodes each supported effect independently.
     pub fn from_value(value: &Value) -> Self {
         let text = |key| value.get(key).and_then(Value::as_str).map(str::to_owned);
-        let save_file = value
-            .get("saveFile")
-            .and_then(|file| serde_json::from_value::<SaveFile>(file.clone()).ok())
-            .and_then(|file| {
-                let name = sanitize_suggested_filename(&file.name)?;
-                match (file.text, file.base64) {
-                    (Some(text), None) if text.len() <= mitmora_runtime::MAX_EXPORT_BYTES => {
-                        Some((name, text.into_bytes()))
-                    }
-                    (None, Some(b64)) => {
-                        use base64::Engine as _;
-                        let trimmed = b64.trim();
-                        if trimmed.len() / 4 * 3 > mitmora_runtime::MAX_EXPORT_BYTES + 4 {
-                            return None;
-                        }
-                        let bytes = base64::engine::general_purpose::STANDARD
-                            .decode(trimmed)
-                            .ok()?;
-                        (bytes.len() <= mitmora_runtime::MAX_EXPORT_BYTES).then_some((name, bytes))
-                    }
-                    _ => None,
-                }
-            });
+        let save_file = value.get("saveFile").filter(|file| !file.is_null());
         Self {
             notify: text("notify"),
             copy: text("copy"),
-            save_file,
+            save_file: save_file.map(read_save_file),
             navigate: value
                 .get("navigate")
                 .and_then(|command| serde_json::from_value(command.clone()).ok()),
         }
     }
+}
+
+fn read_save_file(value: &Value) -> Result<(String, Vec<u8>), &'static str> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    const INVALID: &str = "plugin-file-invalid";
+    let file = SaveFile::deserialize(value).map_err(|_| INVALID)?;
+    let name = sanitize_suggested_filename(&file.name).ok_or(INVALID)?;
+    let bytes = match (file.text, file.base64) {
+        (Some(text), None) => text.into_bytes(),
+        (None, Some(base64)) => STANDARD.decode(base64.trim()).map_err(|_| INVALID)?,
+        _ => return Err(INVALID),
+    };
+    if bytes.len() > mitmora_runtime::MAX_EXPORT_BYTES {
+        return Err("plugin-file-too-large");
+    }
+    Ok((name, bytes))
 }
 
 /// Normalizes a plugin-suggested file name into a safe single file name component, rejecting
@@ -188,8 +183,12 @@ impl AppViewModel {
             self.plugin_tasks.clipboard = Some(text);
             self.notify(self.i18n.t("mcp-copied"));
         }
-        if let Some((name, bytes)) = effects.save_file {
-            self.save_bytes(name, bytes.into());
+        match effects.save_file {
+            Some(Ok((name, bytes))) => self.save_bytes(name, bytes.into()),
+            Some(Err(key)) => {
+                self.notify_error(format!("{}: {}", action.label, self.i18n.t(key)));
+            }
+            None => {}
         }
         if let Some(navigation) = effects.navigate {
             self.navigate_plugin_result(

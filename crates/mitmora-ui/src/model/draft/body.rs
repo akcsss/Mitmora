@@ -8,8 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use super::DraftError;
 
-/// Bound the expanded hex editor as well as the input file.
+/// Largest body that can be edited, in the editor or by way of a file.
 pub const MAX_EDIT_BYTES: usize = 4 << 20;
+/// Longest text put into the editor. It lays out all of its text on every change, which takes
+/// 20 ms for this much; longer bodies are saved to a file, edited there and loaded again.
+const MAX_INLINE_TEXT: usize = 256 << 10;
 
 /// Reason an inspected body can only be downloaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +34,10 @@ pub struct DraftBody {
     pub hex: bool,
     /// Read-only state from the captured message.
     pub locked: Option<ReadOnly>,
+    /// Whether the text is too long for the editor. Decided when the body is set, so that the
+    /// editor does not go away while someone types.
+    #[serde(default)]
+    pub external: bool,
 }
 
 impl DraftBody {
@@ -51,17 +58,17 @@ impl DraftBody {
     }
 
     fn from_bytes(bytes: &[u8]) -> Self {
-        if let Ok(text) = std::str::from_utf8(bytes)
-            && !text.contains('\0')
-        {
-            return Self {
-                text: text.into(),
-                ..Self::default()
-            };
+        match std::str::from_utf8(bytes) {
+            Ok(text) if !text.contains('\0') => Self::from_text(text.into(), false),
+            _ => Self::from_text(hex_text(bytes), true),
         }
+    }
+
+    fn from_text(text: String, hex: bool) -> Self {
         Self {
-            text: hex_text(bytes),
-            hex: true,
+            external: text.len() > MAX_INLINE_TEXT,
+            text,
+            hex,
             locked: None,
         }
     }
@@ -111,12 +118,12 @@ impl DraftBody {
     /// Switches representation only when the conversion is lossless.
     pub fn toggle_hex(&mut self) -> Result<(), DraftError> {
         let bytes = self.bytes()?;
-        self.text = if self.hex {
+        let text = if self.hex {
             String::from_utf8(bytes).map_err(|_| DraftError::NotUtf8)?
         } else {
             hex_text(&bytes)
         };
-        self.hex = !self.hex;
+        *self = Self::from_text(text, !self.hex);
         Ok(())
     }
 }

@@ -4,9 +4,12 @@
 //! `http`/`https` links, and inline formatting (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`)
 //! without rendering images or raw HTML.
 
+use std::sync::Arc;
+
+use egui::cache::{ComputerMut, FrameCache};
 use egui::{
-    Color32, CornerRadius, CursorIcon, FontId, Frame, Grid, Label, Margin, OpenUrl, Rect, RichText,
-    Sense, Stroke, TextFormat, Ui, pos2, text::LayoutJob,
+    Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Grid, Label, Margin, OpenUrl, Rect,
+    RichText, Sense, Stroke, TextFormat, Ui, pos2, text::LayoutJob,
 };
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -331,18 +334,31 @@ fn is_blank(spans: &[Span]) -> bool {
     spans.iter().all(|s| s.text.trim().is_empty())
 }
 
-/// Returns `true` when `notes` contains at least one visible block.
-pub(crate) fn has_content(notes: &str) -> bool {
-    !parse_blocks(notes).is_empty()
+/// Parsed release notes.
+#[derive(Clone)]
+pub(crate) struct Notes(Arc<[Block]>);
+
+/// Parses notes once for all the frames that show them.
+#[derive(Default)]
+struct Reader;
+
+impl ComputerMut<&str, Notes> for Reader {
+    fn compute(&mut self, notes: &str) -> Notes {
+        Notes(parse_blocks(notes).into())
+    }
 }
 
-/// Renders published Markdown release notes with clear hierarchy, nested lists, tables and callouts.
-pub(crate) fn show(ui: &mut Ui, notes: &str, tokens: &DesignTokens) {
-    let blocks = parse_blocks(notes);
-    if blocks.is_empty() {
-        return;
-    }
+/// Reads published Markdown release notes, unless there is nothing visible in them.
+pub(crate) fn read(ctx: &Context, notes: &str) -> Option<Notes> {
+    let notes = ctx.memory_mut(|memory| {
+        let cache = memory.caches.cache::<FrameCache<Notes, Reader>>();
+        cache.get(notes)
+    });
+    (!notes.0.is_empty()).then_some(notes)
+}
 
+/// Renders release notes with clear hierarchy, nested lists, tables and callouts.
+pub(crate) fn show(ui: &mut Ui, Notes(blocks): &Notes, tokens: &DesignTokens) {
     let body_color = blend(tokens.text_primary, tokens.text_muted, 0.22);
     let line_height = (tokens.font_body * 1.55).round();
 

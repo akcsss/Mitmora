@@ -2,22 +2,28 @@
 //!
 //! Small bodies render in the frame that selects them. Larger ones go to a worker thread;
 //! the result is applied only if it belongs to the newest request for the flow still
-//! selected, so a late result never replaces a newer view.
+//! selected, so a late result never replaces a newer view. A flow that changed while it was
+//! rendered still shows that result, which is newer than what is on screen, and is then
+//! rendered again: a response that keeps growing would never show otherwise.
 
 use std::sync::{Arc, mpsc};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mitmora_model::{Body, Flow, FlowId, Headers};
-use mitmora_runtime::{ContentViewOutput, FlowService, InspectedBody, Runtime, SearchMatches};
+use mitmora_runtime::{FlowService, InspectedBody, Runtime, SearchMatches};
 
 use crate::model::state::AppViewModel;
+use crate::model::view_rows::RenderedBody;
 
 /// Raw body bytes (request and response together) above which rendering moves off the UI
 /// thread.
 pub const BACKGROUND_RENDER_BYTES: usize = 256 << 10;
 
-/// A rendering of one side: `(view id, output)`, `None` if it failed.
-pub(crate) type Rendered = Option<(String, ContentViewOutput)>;
+/// A rendering of one side, `None` if it failed.
+pub(crate) type Rendered = Option<RenderedBody>;
+
+/// The built-in view to render per side, `None` where a plugin view takes the side.
+pub(crate) type Views = [Option<String>; 2];
 
 /// What a worker produced for one request.
 pub(crate) struct DetailResult {
@@ -36,7 +42,7 @@ pub struct DetailJobs {
     tx: mpsc::Sender<DetailResult>,
     rx: mpsc::Receiver<DetailResult>,
     generation: u64,
-    pending: Option<FlowId>,
+    pending: Option<(FlowId, Views)>,
     copy: Option<mpsc::Receiver<BodyCopy>>,
 }
 
@@ -79,7 +85,7 @@ impl DetailJobs {
 
     /// Whether `flow` is being rendered in the background.
     pub fn rendering(&self, flow: FlowId) -> bool {
-        self.pending == Some(flow)
+        self.pending.as_ref().is_some_and(|(id, _)| *id == flow)
     }
 
     /// Forgets any rendering on its way.
@@ -91,8 +97,24 @@ impl DetailJobs {
 
 /// Whether the bodies of `http` are large enough to render in the background.
 pub(crate) fn is_large(http: &mitmora_model::HttpFlow) -> bool {
-    let response = http.response.as_ref().map_or(0, |r| r.body.len());
-    http.request.body.len().saturating_add(response) > BACKGROUND_RENDER_BYTES
+    let resp = http.response.as_ref();
+    let stored = http
+        .request
+        .body
+        .len()
+        .saturating_add(resp.map_or(0, |r| r.body.len()));
+    stored > BACKGROUND_RENDER_BYTES
+        || expands(&http.request.headers, &http.request.body)
+        || resp.is_some_and(|r| expands(&r.headers, &r.body))
+}
+
+/// Whether the stored size says little about the work: compressed gRPC messages are unpacked
+/// while they are rendered.
+fn expands(headers: &Headers, body: &Body) -> bool {
+    !body.is_empty()
+        && headers
+            .get_str("grpc-encoding")
+            .is_some_and(|encoding| !encoding.trim().eq_ignore_ascii_case("identity"))
 }
 
 impl AppViewModel {
@@ -149,19 +171,19 @@ impl AppViewModel {
         }
     }
 
-    /// Starts decoding and rendering `flow` on a worker thread. `views` holds, per side, the
-    /// built-in view to render, or `None` when a plugin view takes that side. Returns `false`
+    /// Starts decoding and rendering `flow` with `views` on a worker thread. Returns `false`
     /// when no thread could be started, so the caller renders in the frame instead.
-    pub(crate) fn start_detail_job(&mut self, flow: Arc<Flow>, views: [Option<String>; 2]) -> bool {
+    pub(crate) fn start_detail_job(&mut self, flow: Arc<Flow>, views: Views) -> bool {
         let Flow::Http(http) = flow.as_ref() else {
             return false;
         };
-        let id = http.id;
-        // Coalesce duplicate render requests for the same flow while its background job is
-        // already in flight, avoiding spawning redundant OS threads during rapid updates.
-        if self.detail_jobs.pending == Some(id) && self.detail_cache.flow_id == Some(id) {
+        // Coalesce updates of the flow while it is being rendered the same way, avoiding
+        // redundant OS threads: a changed flow is rendered again once the result is in.
+        let request = (http.id, views);
+        if self.detail_jobs.pending.as_ref() == Some(&request) {
             return true;
         }
+        let views = request.1.clone();
         self.detail_jobs.generation += 1;
         let generation = self.detail_jobs.generation;
         let runtime = Arc::clone(self.runtime());
@@ -178,7 +200,7 @@ impl AppViewModel {
         if spawned.is_err() {
             return false;
         }
-        self.detail_jobs.pending = Some(id);
+        self.detail_jobs.pending = Some(request);
         true
     }
 
@@ -192,21 +214,21 @@ impl AppViewModel {
                 continue; // superseded
             }
             self.detail_jobs.pending = None;
-            if result.query != self.search_text
-                || self
-                    .runtime()
-                    .get(result.flow.id())
-                    .is_none_or(|current| !Arc::ptr_eq(&current, &result.flow))
-            {
-                self.refresh_selected_detail();
-                continue;
-            }
-            self.set_matches(result.matches);
-            let Flow::Http(http) = result.flow.as_ref() else {
-                continue;
-            };
-            self.apply_detail(http, result.bodies, result.rendered);
             changed = true;
+            let current = self.runtime().get(result.flow.id());
+            let same_query = result.query == self.search_text;
+            if let Flow::Http(http) = result.flow.as_ref()
+                && current.is_some()
+            {
+                if same_query {
+                    self.set_matches(result.matches);
+                }
+                self.apply_detail(http, result.bodies, result.rendered);
+            }
+            let up_to_date = current.is_some_and(|current| Arc::ptr_eq(&current, &result.flow));
+            if !up_to_date || !same_query {
+                self.refresh_selected_detail();
+            }
         }
         changed
     }
@@ -227,7 +249,7 @@ fn run(
     runtime: &Runtime,
     generation: u64,
     flow: Arc<Flow>,
-    views: &[Option<String>; 2],
+    views: &Views,
     query: String,
 ) -> DetailResult {
     let Flow::Http(http) = flow.as_ref() else {
@@ -252,6 +274,7 @@ fn run(
                     headers.get_str("content-type"),
                     headers.get_str("grpc-encoding"),
                 )
+                .map(|(id, view)| RenderedBody::new(id, view))
                 .ok()
         })
     };

@@ -135,9 +135,18 @@ async fn plugin_actions_tabs_and_content_views_reach_the_interface() {
     // The content view is picked automatically for its media type and renders in the background.
     vm.select_flow(Some(id));
     wait(&mut vm, |vm| vm.detail_cache.resp_rendered.is_some());
-    let (used, view) = vm.detail_cache.resp_rendered.clone().unwrap();
-    assert!(used.starts_with(PLUGIN_VIEW_PREFIX), "{used}");
-    let lines: Vec<String> = view.lines.iter().map(|l| l.spans[0].text.clone()).collect();
+    let body = vm.detail_cache.resp_rendered.clone().unwrap();
+    assert!(
+        body.view_id.starts_with(PLUGIN_VIEW_PREFIX),
+        "{}",
+        body.view_id
+    );
+    let lines: Vec<String> = body
+        .view
+        .lines
+        .iter()
+        .map(|l| l.spans[0].text.clone())
+        .collect();
     assert_eq!(lines, ["> data: one", "> data: two"]);
 
     // Actions: copy with a toast, a file to save, and a failure reported as an error toast.
@@ -197,7 +206,7 @@ async fn plugin_actions_tabs_and_content_views_reach_the_interface() {
     assert_eq!(vm.detail_tab, DetailTabId::Request);
     assert_eq!(vm.detail_cache.resp_view_id, "auto");
     let rendered = vm.detail_cache.resp_rendered.as_ref().unwrap();
-    assert!(!rendered.0.starts_with(PLUGIN_VIEW_PREFIX));
+    assert!(!rendered.view_id.starts_with(PLUGIN_VIEW_PREFIX));
     assert!(vm.plugin_contributions.actions.is_empty());
     assert!(harness.query_by_label("Summary").is_none());
 }

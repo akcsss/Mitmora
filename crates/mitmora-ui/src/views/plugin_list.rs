@@ -47,7 +47,7 @@ pub(crate) fn show_installed_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &D
                 .color(tokens.text_muted),
         );
         ui.add_space(tokens.spacing_sm);
-        let plugins = vm.plugins.clone();
+        let plugins = &vm.plugins;
         let last = plugins.len().saturating_sub(1);
         let idle = !vm.plugin_page.is_busy();
         for (idx, plugin) in plugins.iter().enumerate() {
@@ -63,18 +63,8 @@ pub(crate) fn show_installed_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &D
             }
             if expanded {
                 ui.add_space(tokens.spacing_sm);
-                let logs = vm
-                    .plugin_page
-                    .logs
-                    .get(&plugin.id)
-                    .cloned()
-                    .unwrap_or_default();
-                let fetch_hosts = vm
-                    .plugin_page
-                    .fetch_hosts
-                    .get(&plugin.id)
-                    .cloned()
-                    .unwrap_or_default();
+                let logs = vm.plugin_page.logs.get(&plugin.id);
+                let fetch_hosts = vm.plugin_page.fetch_hosts.get(&plugin.id);
                 let arming = vm.plugin_page.confirm_uninstall.as_ref() == Some(&plugin.id);
                 let input = vm
                     .plugin_page
@@ -84,8 +74,8 @@ pub(crate) fn show_installed_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &D
                 let host_err = vm.plugin_page.fetch_host_errors.get(&plugin.id).copied();
                 let mut clear_err = false;
                 let mut ctx = DetailContext {
-                    logs: &logs,
-                    fetch_hosts: &fetch_hosts,
+                    logs: logs.map_or(&[], Vec::as_slice),
+                    fetch_hosts: fetch_hosts.map_or(&[], Vec::as_slice),
                     fetch_input: input,
                     fetch_error: host_err,
                     clear_fetch_error: &mut clear_err,

@@ -3,7 +3,7 @@
 use egui::{FontId, RichText, TextBuffer, TextEdit, TextFormat, Ui, text::LayoutJob};
 use mitmora_runtime::ExportFormat;
 
-use crate::model::{AppViewModel, draft::ReadOnly};
+use crate::model::{AppViewModel, draft::ReadOnly, format_size};
 use crate::theme::DesignTokens;
 
 use super::detail::{card, muted};
@@ -64,6 +64,13 @@ pub(super) fn show(ui: &mut Ui, vm: &mut AppViewModel, response: bool, tokens: &
                 ReadOnly::Size => "edit-size",
             };
             muted(ui, &vm.i18n.t(key), tokens);
+        } else if body.external {
+            let size = format_size(body.text.len() as u64);
+            muted(
+                ui,
+                &vm.i18n.t_text("edit-external", &[("size", &size)]),
+                tokens,
+            );
         } else {
             field(ui, &mut body.text, 10, expand && !body.hex, tokens);
         }
@@ -76,10 +83,11 @@ fn toolbar(ui: &mut Ui, vm: &mut AppViewModel, response: bool) {
         let raw = draft.raw[usize::from(response)].is_some();
         let body = draft.body_mut(response);
         let editable = body.locked.is_none();
-        let hex = body.hex;
+        let (hex, external) = (body.hex, body.external);
         if editable {
             let key = if hex { "edit-raw-hex" } else { "edit-raw" };
-            if ui.selectable_label(raw, vm.i18n.t(key)).clicked() {
+            let toggle = egui::Button::selectable(raw, vm.i18n.t(key));
+            if ui.add_enabled(raw || !external, toggle).clicked() {
                 let result = if raw {
                     draft.finish_raw(response)
                 } else {
