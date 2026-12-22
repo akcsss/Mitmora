@@ -1,9 +1,9 @@
 //! Per-plugin private key-value storage and bounded log buffers (FR-PLUG-008, FR-PLUG-013).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mitmora_plugin_api::PluginId;
@@ -107,6 +107,43 @@ fn truncate_log_message(mut message: String) -> String {
     message
 }
 
+/// Hands out the key-value stores of all plugins, one per plugin for as long as anything uses
+/// it. A script that is being replaced and its successor therefore never overwrite each other's
+/// data with an older copy.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PluginStorage {
+    dir: Option<PathBuf>,
+    open: Arc<Mutex<HashMap<PluginId, Weak<PluginKvStore>>>>,
+}
+
+impl PluginStorage {
+    /// Stores persisted in `dir`, or kept in memory only.
+    pub(crate) fn new(dir: Option<PathBuf>) -> Self {
+        Self {
+            dir,
+            open: Arc::default(),
+        }
+    }
+
+    pub(crate) fn open(&self, id: &PluginId) -> Arc<PluginKvStore> {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(store) = open.get(id).and_then(Weak::upgrade) {
+            return store;
+        }
+        let store = Arc::new(PluginKvStore::open(id, self.dir.as_ref()));
+        open.insert(id.clone(), Arc::downgrade(&store));
+        store
+    }
+
+    /// Gives the plugin a new store from now on, after its data was deleted.
+    pub(crate) fn forget(&self, id: &PluginId) {
+        self.open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+    }
+}
+
 /// Per-plugin private key-value store, optionally persisted as JSON on disk.
 #[derive(Debug)]
 pub struct PluginKvStore {
@@ -182,8 +219,7 @@ impl PluginKvStore {
             .collect()
     }
 
-    /// Writes `map` to a temporary file and renames it over the store, so a failed or
-    /// interrupted write leaves the previous file intact.
+    /// Replaces the file by one with `map`; if that fails the previous one is left.
     fn persist(&self, map: &BTreeMap<String, String>) -> Result<(), String> {
         let Some(path) = &self.file else {
             return Ok(());
@@ -192,14 +228,9 @@ impl PluginKvStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(failed)?;
         }
-        let json = serde_json::to_string_pretty(map)
-            .map_err(|error| format!("cannot save plugin storage: {error}"))?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json).map_err(failed)?;
-        fs::rename(&tmp, path).map_err(|error| {
-            let _ = fs::remove_file(&tmp);
-            failed(error)
-        })
+        let json = serde_json::to_vec_pretty(map).map_err(|error| failed(error.into()))?;
+        // Flow hooks may store something for every request.
+        mitmora_platform::replace_file_unsynced(path, |file| file.write_all(&json)).map_err(failed)
     }
 }
 
@@ -227,6 +258,20 @@ mod tests {
         assert_eq!(reopened.get("token"), None);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plugin_has_one_store_while_it_is_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = PluginStorage::new(Some(dir.path().to_owned()));
+        let id: PluginId = "com.mitmora.kv".parse().unwrap();
+        let old = storage.open(&id);
+        let new = storage.open(&id);
+        old.set("a".into(), "1".into()).unwrap();
+        new.set("b".into(), "2".into()).unwrap();
+        assert_eq!(old.keys(), ["a", "b"]);
+        drop((old, new));
+        assert_eq!(storage.open(&id).keys(), ["a", "b"], "read back from disk");
     }
 
     #[test]

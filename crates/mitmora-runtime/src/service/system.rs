@@ -14,7 +14,7 @@ use mitmora_plugins::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::plugins::catalog::PluginCatalog;
+use crate::plugins::catalog::{DownloadedArchive, PluginCatalog};
 use crate::service::ServiceError;
 
 /// Record of a client TLS handshake failure shown by the UI for one-click ignore (FR-TLS-006).
@@ -242,7 +242,7 @@ pub trait PluginService: Send + Sync {
     /// Uninstalls an external plugin (deletes its files & KV storage) and reloads live.
     fn uninstall_plugin(&self, id: &PluginId) -> Result<bool, ServiceError>;
 
-    /// Reloads all external plugins from disk dynamically.
+    /// Reloads all external plugins from disk dynamically, restarting their scripts.
     fn reload_plugins(&self);
 
     /// Configured custom plugin repository index URLs (FR-PLUG-014).
@@ -258,10 +258,10 @@ pub trait PluginService: Send + Sync {
     fn browse_plugin_repositories(&self) -> PluginCatalog;
 
     /// Downloads plugin `id` listed by `repository`, verifies its checksum and returns the
-    /// archive path, ready for [`PluginService::inspect_plugin_archive`] and install (blocking).
+    /// archive, ready for [`PluginService::inspect_plugin_archive`] and install (blocking).
     fn download_repository_plugin(
         &self,
         repository: &str,
         id: &PluginId,
-    ) -> Result<PathBuf, ServiceError>;
+    ) -> Result<DownloadedArchive, ServiceError>;
 }

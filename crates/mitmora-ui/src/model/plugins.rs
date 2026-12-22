@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mitmora_runtime::{
-    HostPattern, InstallPreview, PermissionDelta, PluginCatalog, PluginId, PluginLogEntry,
-    PluginService, PluginSummary, Runtime, ServiceError,
+    DownloadedArchive, HostPattern, InstallPreview, PermissionDelta, PluginCatalog, PluginId,
+    PluginLogEntry, PluginService, PluginSummary, Runtime, ServiceError,
 };
 use tokio::sync::oneshot;
 
@@ -83,7 +83,7 @@ pub enum PluginTask {
 /// Result of a [`PluginTask`].
 #[derive(Debug)]
 enum TaskOutcome {
-    Preview(Result<(PathBuf, Box<InstallPreview>, Vec<PermissionDelta>), ServiceError>),
+    Preview(Result<Box<PendingInstall>, ServiceError>),
     /// Name of the installed plugin.
     Installed(Result<String, ServiceError>),
     DevAdded(Result<(), ServiceError>),
@@ -96,7 +96,7 @@ enum TaskOutcome {
 impl PluginTask {
     fn run(self, runtime: &Runtime) -> TaskOutcome {
         match self {
-            Self::Inspect(path) => TaskOutcome::Preview(preview(runtime, path)),
+            Self::Inspect(path) => TaskOutcome::Preview(preview(runtime, path, None)),
             Self::InstallArchive(path) => {
                 TaskOutcome::Installed(runtime.install_plugin_archive(&path).map(|p| p.name))
             }
@@ -112,7 +112,9 @@ impl PluginTask {
             Self::Download { repository, id } => TaskOutcome::Preview(
                 runtime
                     .download_repository_plugin(&repository, &id)
-                    .and_then(|path| preview(runtime, path)),
+                    .and_then(|archive| {
+                        preview(runtime, archive.as_ref().to_owned(), Some(archive))
+                    }),
             ),
             Self::SetEnabled(id, enabled) => {
                 TaskOutcome::Changed(runtime.set_plugin_enabled(&id, enabled).map(|()| None))
@@ -131,10 +133,16 @@ impl PluginTask {
 fn preview(
     runtime: &Runtime,
     path: PathBuf,
-) -> Result<(PathBuf, Box<InstallPreview>, Vec<PermissionDelta>), ServiceError> {
+    download: Option<DownloadedArchive>,
+) -> Result<Box<PendingInstall>, ServiceError> {
     let preview = runtime.inspect_plugin_archive(&path)?;
-    let deltas = runtime.permission_deltas_for_install(&preview);
-    Ok((path, Box::new(preview), deltas))
+    let permission_deltas = runtime.permission_deltas_for_install(&preview);
+    Ok(Box::new(PendingInstall {
+        path,
+        preview,
+        permission_deltas,
+        _download: download,
+    }))
 }
 
 /// Feedback shown at the top of the plugin cards after an operation.
@@ -157,6 +165,8 @@ pub struct PendingInstall {
     pub preview: InstallPreview,
     /// Privilege increases over an already-installed version (empty on fresh install).
     pub permission_deltas: Vec<PermissionDelta>,
+    /// Deletes a downloaded package once it is installed or the user decides against it.
+    _download: Option<DownloadedArchive>,
 }
 
 /// Tabs of the Plugins page.
@@ -312,12 +322,8 @@ impl AppViewModel {
 
     fn apply_task_outcome(&mut self, outcome: TaskOutcome) {
         match outcome {
-            TaskOutcome::Preview(Ok((path, preview, permission_deltas))) => {
-                self.plugin_page.pending_install = Some(PendingInstall {
-                    path,
-                    preview: *preview,
-                    permission_deltas,
-                });
+            TaskOutcome::Preview(Ok(pending)) => {
+                self.plugin_page.pending_install = Some(*pending);
             }
             TaskOutcome::Installed(Ok(name)) => {
                 self.plugin_page.pending_install = None;

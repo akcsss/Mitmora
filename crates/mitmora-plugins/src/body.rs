@@ -4,6 +4,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use mitmora_model::Headers;
+use mitmora_proto::Error as DecodeError;
+use mitmora_proto::encoding::decode;
 use serde::Serialize;
 
 /// Largest decoded body handed to a script (2 MiB); larger bodies are left out.
@@ -23,18 +25,19 @@ pub struct ScriptBody {
 
 impl ScriptBody {
     /// Decodes `raw` according to the `Content-Encoding` in `headers`. A body that cannot be
-    /// decoded (unknown or corrupt encoding) is passed on as received.
+    /// decoded (unknown or corrupt encoding) is passed on as received, unlike one that decodes to
+    /// more than [`MAX_SCRIPT_BODY_BYTES`].
     pub fn new(headers: &Headers, raw: &[u8]) -> Self {
         if raw.is_empty() || raw.len() > MAX_SCRIPT_BODY_BYTES {
             return Self::default();
         }
-        let decoded = headers
-            .get_str("content-encoding")
-            .and_then(|coding| {
-                mitmora_proto::encoding::decode(raw, coding, MAX_SCRIPT_BODY_BYTES).ok()
-            })
-            .unwrap_or_else(|| raw.to_vec());
-        if decoded.is_empty() || decoded.len() > MAX_SCRIPT_BODY_BYTES {
+        let coding = headers.get_str("content-encoding");
+        let decoded = match coding.map(|coding| decode(raw, coding, MAX_SCRIPT_BODY_BYTES)) {
+            Some(Ok(decoded)) => decoded,
+            Some(Err(DecodeError::DecodedBodyTooLarge { .. })) => return Self::default(),
+            Some(Err(_)) | None => raw.to_vec(),
+        };
+        if decoded.is_empty() {
             return Self::default();
         }
         match String::from_utf8(decoded) {
@@ -95,5 +98,10 @@ mod tests {
             Some("plain")
         );
         assert_eq!(ScriptBody::new(&Headers::new(), b""), ScriptBody::default());
+
+        // One that is too large once decoded is left out, not passed on compressed.
+        let large = vec![b'a'; MAX_SCRIPT_BODY_BYTES + 1];
+        let packed = mitmora_proto::encoding::encode(&large, "gzip").unwrap();
+        assert_eq!(ScriptBody::new(&gzip, &packed), ScriptBody::default());
     }
 }

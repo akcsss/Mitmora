@@ -3,6 +3,11 @@
  *
  * Plugins run inside a sandboxed QuickJS runtime with no direct filesystem, process or raw socket
  * access. Every privileged capability must be declared under `permissions` in `plugin.json`.
+ *
+ * A script runs from the moment its plugin is enabled until it is disabled, its files change or
+ * the user reloads all plugins. Changes to other plugins do not restart it, so what it holds in
+ * memory stays. Look up `mitmora.extensions.list` when it is needed instead of once at the start,
+ * and keep what must survive a restart in `mitmora.storage`.
  */
 
 export type HookStage =

@@ -87,13 +87,16 @@ fn the_catalog_lists_official_plugins_first_and_installs_a_verified_download() {
 
     let sunset: PluginId = "com.mitmora.theme.sunset".parse().unwrap();
     let official = file_url(&official_index);
-    let path = runtime
+    let archive = runtime
         .download_repository_plugin(&official, &sunset)
         .unwrap();
+    let path = archive.as_ref().to_owned();
     let preview = runtime.inspect_plugin_archive(&path).unwrap();
     assert_eq!(preview.descriptor.id(), &sunset);
     let installed = runtime.install_plugin_archive(&path).unwrap();
     assert_eq!(installed.id, sunset);
+    drop(archive);
+    assert!(!path.exists(), "the download is not left behind");
 
     let dusk: PluginId = "io.github.tester.dusk".parse().unwrap();
     let mismatch = runtime

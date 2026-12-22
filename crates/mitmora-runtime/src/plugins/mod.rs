@@ -7,7 +7,7 @@ pub(crate) mod flow_source;
 pub(crate) mod official;
 pub(crate) mod session;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -16,8 +16,7 @@ use mitmora_addons::rules::{Replacement, Rule, RuleKind};
 use mitmora_addons::{Intercept, Onboarding, RuleOptions, Rules};
 use mitmora_model::{HttpFlow, TcpFlow};
 use mitmora_plugin_api::{
-    API_VERSION, ExtensionPointName, HookName, HostPattern, PermissionDelta, PluginId,
-    PluginUpdate, RawExtension, RepositoryIndex, RuleAction,
+    ExtensionPointName, HookName, HostPattern, PermissionDelta, PluginId, RawExtension, RuleAction,
 };
 use mitmora_plugins::{
     AddonHandler, BuiltinPlugin, BusEvent, FlowHookAddon, FlowHookHandler, InstallPreview,
@@ -159,6 +158,15 @@ pub(crate) struct PluginManagerConfig {
     pub(crate) flows: Arc<dyn mitmora_plugins::PluginFlowSource>,
 }
 
+/// Which running scripts a rebuilt host starts anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scripts {
+    RestartAll,
+    /// Those whose files have changed, so that a change to one plugin does not cost the others
+    /// what they hold in memory.
+    RestartChanged,
+}
+
 #[derive(Default)]
 struct MutableState {
     disabled: BTreeSet<PluginId>,
@@ -242,7 +250,7 @@ impl PluginManager {
             &state,
             cfg.script_limits,
             &callbacks,
-            HashMap::new(),
+            None,
         );
         apply_rules(&cfg.rule_options, &host, &rules_hook);
         let live_addon = host.flow_hooks();
@@ -328,10 +336,20 @@ impl PluginManager {
         }
     }
 
-    /// Rebuilds the plugin host from disk and swaps flow hooks & rules atomically.
+    /// Rebuilds the plugin host from disk, restarting every script, and swaps flow hooks &
+    /// rules atomically.
     pub(crate) fn reload(&self) {
+        self.rebuild(Scripts::RestartAll);
+    }
+
+    /// Like [`reload`](Self::reload), but only restarts the scripts whose files have changed.
+    pub(crate) fn reload_changed(&self) {
+        self.rebuild(Scripts::RestartChanged);
+    }
+
+    fn rebuild(&self, scripts: Scripts) {
         let changes = self.lock_changes();
-        self.reload_locked(&changes, |_| true);
+        self.reload_locked(&changes, scripts, |_| true);
         drop(changes);
         self.bus.publish(BusEvent::PluginsReloaded);
     }
@@ -345,6 +363,7 @@ impl PluginManager {
     fn reload_locked(
         &self,
         _changes: &std::sync::MutexGuard<'_, ()>,
+        scripts: Scripts,
         retry: impl Fn(&PluginId) -> bool,
     ) {
         let previous = self.host();
@@ -365,7 +384,6 @@ impl PluginManager {
                 repositories: guard.repositories.clone(),
             }
         };
-        let preserved_logs = previous.log_buffers();
         let next = build_host(
             &self.bundled,
             self.plugins_dir.as_deref(),
@@ -373,7 +391,7 @@ impl PluginManager {
             &state_snapshot,
             self.script_limits,
             &self.callbacks,
-            preserved_logs,
+            Some((previous.as_ref(), scripts)),
         );
         let current_rules = self.rule_options();
         apply_rules(&current_rules, &next, &self.rules_hook);
@@ -576,7 +594,7 @@ impl PluginManager {
                 guard.disabled.insert(id.clone());
             }
         }
-        self.reload_locked(&changes, |retry| retry == id);
+        self.reload_locked(&changes, Scripts::RestartChanged, |retry| retry == id);
         drop(changes);
         self.bus.publish(BusEvent::PluginChanged { id: id.clone() });
         Ok(())
@@ -588,7 +606,7 @@ impl PluginManager {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             guard.order = order;
         }
-        self.reload_locked(&changes, |_| false);
+        self.reload_locked(&changes, Scripts::RestartChanged, |_| false);
         drop(changes);
         self.bus.publish(BusEvent::PluginsReloaded);
     }
@@ -605,7 +623,7 @@ impl PluginManager {
         let installed = install_from_archive(path, dir, trust)
             .map_err(|e| ServiceError::new("plugin_install_failed", e.to_string()))?;
         let id = installed.descriptor.id().clone();
-        self.reload_locked(&changes, |retry| retry == &id);
+        self.reload_locked(&changes, Scripts::RestartChanged, |retry| retry == &id);
         drop(changes);
         self.bus.publish(BusEvent::PluginChanged { id: id.clone() });
         self.summaries()
@@ -622,7 +640,7 @@ impl PluginManager {
         let installed = install_from_dir(path, dir)
             .map_err(|e| ServiceError::new("plugin_install_failed", e.to_string()))?;
         let id = installed.descriptor.id().clone();
-        self.reload_locked(&changes, |retry| retry == &id);
+        self.reload_locked(&changes, Scripts::RestartChanged, |retry| retry == &id);
         drop(changes);
         self.bus.publish(BusEvent::PluginChanged { id: id.clone() });
         self.summaries()
@@ -647,7 +665,7 @@ impl PluginManager {
                 guard.dev_dirs.push(path);
             }
         }
-        self.reload_locked(&changes, |_| false);
+        self.reload_locked(&changes, Scripts::RestartChanged, |_| false);
         drop(changes);
         self.bus.publish(BusEvent::PluginsReloaded);
         Ok(())
@@ -666,6 +684,7 @@ impl PluginManager {
         let changes = self.lock_changes();
         let removed = uninstall_plugin(id, dir, self.data_dir.as_deref())
             .map_err(|e| ServiceError::new("plugin_uninstall_failed", e.to_string()))?;
+        self.host().forget_storage(id);
         {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             guard.disabled.remove(id);
@@ -675,7 +694,7 @@ impl PluginManager {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
-        self.reload_locked(&changes, |_| false);
+        self.reload_locked(&changes, Scripts::RestartChanged, |_| false);
         drop(changes);
         self.bus.publish(BusEvent::PluginChanged { id: id.clone() });
         Ok(removed)
@@ -694,37 +713,6 @@ impl PluginManager {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .repositories = urls;
-    }
-
-    pub(crate) fn check_updates(&self) -> Vec<PluginUpdate> {
-        let repos = self.official_repository.iter().cloned().chain(
-            self.repositories()
-                .into_iter()
-                .filter(|url| Some(url) != self.official_repository.as_ref()),
-        );
-        let installed: Vec<(PluginId, mitmora_plugin_api::Version)> = self
-            .host()
-            .plugins()
-            .iter()
-            .filter(|p| !p.is_bundled())
-            .map(|p| {
-                (
-                    p.descriptor().id().clone(),
-                    p.descriptor().version().clone(),
-                )
-            })
-            .collect();
-        let mut updates = Vec::new();
-        for url in repos {
-            let text = official::read_index(&self.fetcher, &url);
-            match text.and_then(|json| RepositoryIndex::parse(&json).map_err(|e| e.to_string())) {
-                Ok(index) => updates.extend(index.find_updates(&installed, &API_VERSION, &url)),
-                Err(err) => {
-                    tracing::warn!(repo = %url, %err, "failed to check plugin repository");
-                }
-            }
-        }
-        updates
     }
 
     /// Verifies archives in the official namespace against the official index.
@@ -791,12 +779,11 @@ fn build_host(
     state: &MutableState,
     script_limits: ScriptLimits,
     callbacks: &ScriptHostCallbacks,
-    preserved_logs: HashMap<PluginId, Arc<mitmora_plugins::PluginLogBuffer>>,
+    previous: Option<(&PluginHost, Scripts)>,
 ) -> PluginHost {
     let mut builder = PluginHost::builder()
         .script_limits(script_limits)
-        .callbacks(callbacks.clone())
-        .preserve_logs(preserved_logs);
+        .callbacks(callbacks.clone());
     for plugin in bundled {
         builder = builder.bundled(Arc::clone(plugin));
     }
@@ -806,7 +793,12 @@ fn build_host(
     for dev in &state.dev_dirs {
         builder = builder.external_dir(dev.clone());
     }
-    if let Some(data) = data_dir {
+    if let Some((previous, scripts)) = previous {
+        builder = builder.replacing(previous);
+        if scripts == Scripts::RestartAll {
+            builder = builder.restart_scripts();
+        }
+    } else if let Some(data) = data_dir {
         builder = builder.data_dir(data.to_path_buf());
     }
     for id in &state.disabled {

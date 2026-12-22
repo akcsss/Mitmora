@@ -21,6 +21,7 @@ http.workspace = true
 mitmora-contentview.workspace = true
 mitmora-filter.workspace = true
 mitmora-model.workspace = true
+mitmora-platform.workspace = true
 mitmora-plugin-api.workspace = true
 mitmora-proto.workspace = true
 mitmora-proxy.workspace = true
@@ -36,4 +37,5 @@ zip.workspace = true
 [dev-dependencies]
 bytes.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio.workspace = true

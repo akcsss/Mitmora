@@ -1,3 +1,8 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "integration tests and their helpers fail by panicking"
+)]
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -305,29 +310,31 @@ async fn example_plugins_load_rewrite_and_support_dynamic_lifecycle() {
     assert_eq!(runtime.plugin_themes().len(), 1);
     assert_eq!(runtime.plugin_themes()[0].decl.id.as_str(), "sunset");
 
-    // Custom repository manual update check (file:// index).
-    let repo_file = data_dir.join("repo-index.json");
-    fs::write(
-        &repo_file,
-        r#"{
-            "schemaVersion": 1,
-            "name": "Local Test Repo",
-            "plugins": [
-                {
-                    "id": "com.mitmora.api-rewrite",
-                    "name": "API Response Rewriter",
-                    "version": "1.1.0",
-                    "apiVersion": "^1",
-                    "downloadUrl": "https://repo.local/api-rewrite-1.1.0.mitmora-plugin"
-                }
-            ]
-        }"#,
-    )
-    .unwrap();
-    runtime.set_plugin_repositories(vec![format!("file://{}", repo_file.display())]);
+    // Manual update check: only the official repository can offer official plugins, and only
+    // releases this version can run count.
+    let index = |version: &str, api: &str| {
+        serde_json::json!({ "schemaVersion": 1, "plugins": [{
+            "id": "com.mitmora.api-rewrite",
+            "name": "API Response Rewriter",
+            "version": version,
+            "apiVersion": api,
+            "downloadUrl": "https://repo.local/api-rewrite.mitmora-plugin",
+            "permissions": { "flows": "write" },
+        }]})
+        .to_string()
+    };
+    let impostor = data_dir.join("impostor-index.json");
+    fs::write(&impostor, index("9.9.9", "^1")).unwrap();
+    runtime.set_plugin_repositories(vec![format!("file://{}", impostor.display())]);
+    assert_eq!(runtime.check_plugin_updates(), []);
+    fs::write(&official_index, index("2.0.0", "^99")).unwrap();
+    assert_eq!(runtime.check_plugin_updates(), []);
+    fs::write(&official_index, index("1.1.0", "^1")).unwrap();
     let updates = runtime.check_plugin_updates();
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0].available.to_string(), "1.1.0");
+    assert!(updates[0].permissions.is_some());
+    assert!(updates[0].repository_url.ends_with("official-index.json"));
 
     // Proxy a request matching `~d api.demo.local` and verify script rewrites it live.
     let (upstream_addr, upstream_task) = start_echo_upstream().await.unwrap();
@@ -362,6 +369,85 @@ async fn example_plugins_load_rewrite_and_support_dynamic_lifecycle() {
     let _ = fs::remove_dir_all(&plugins_dir);
     let _ = fs::remove_dir_all(&data_dir);
     let _ = fs::remove_dir_all(&archives);
+}
+
+/// Counts calls in memory and in its storage.
+fn write_counter(dir: &std::path::Path, id: &str, version: &str) {
+    let descriptor = serde_json::json!({
+        "id": id, "name": "Counter", "version": version,
+        "compatibility": { "apiVersion": "^1" }, "main": "main.js",
+        "permissions": { "storage": true },
+        "actions": [{ "id": "count", "text": "Count", "groups": ["MainToolbar"] }],
+    });
+    fs::write(dir.join("plugin.json"), descriptor.to_string()).unwrap();
+    let script = r#"
+        let calls = 0;
+        mitmora.onAction("count", () => {
+            calls += 1;
+            mitmora.storage.set("total", (mitmora.storage.get("total") || 0) + 1);
+            return { version: "VERSION", calls, total: mitmora.storage.get("total") };
+        });"#;
+    fs::write(dir.join("main.js"), script.replace("VERSION", version)).unwrap();
+}
+
+#[tokio::test]
+async fn a_change_to_one_plugin_leaves_the_others_running() {
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let data = tempfile::tempdir().unwrap();
+    write_counter(first.path(), "test.first", "1.0.0");
+    write_counter(second.path(), "test.second", "1.0.0");
+    let runtime = Runtime::build(RuntimeConfig {
+        dev_plugin_dirs: vec![first.path().into(), second.path().into()],
+        plugin_data_dir: Some(data.path().into()),
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let runtime = Arc::new(runtime);
+    let id = |name: &str| name.parse::<PluginId>().unwrap();
+    let count = async |name: &str| {
+        let result = runtime
+            .invoke_plugin_action(&id(name), "count", &serde_json::json!({}))
+            .await
+            .unwrap();
+        let number = |key: &str| result[key].as_u64().unwrap();
+        (number("calls"), number("total"))
+    };
+    assert_eq!(count("test.first").await, (1, 1));
+    assert_eq!(count("test.second").await, (1, 1));
+
+    // A stopped script starts over; its storage stays.
+    runtime
+        .set_plugin_enabled(&id("test.first"), false)
+        .unwrap();
+    runtime.set_plugin_enabled(&id("test.first"), true).unwrap();
+    runtime.set_plugin_order(vec![id("test.second")]);
+    assert_eq!(count("test.first").await, (1, 2));
+    assert_eq!(count("test.second").await, (2, 2), "kept running");
+
+    // So does one whose files change, here noticed by the development watcher.
+    let watcher = runtime
+        .spawn_dev_plugin_watcher(Duration::from_millis(20))
+        .unwrap();
+    let mut events = runtime.subscribe();
+    write_counter(first.path(), "test.first", "2.0.0-changed");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(BusEvent::PluginsReloaded) = events.recv().await
+                && runtime.plugins().iter().any(|p| p.version.starts_with('2'))
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    watcher.abort();
+    assert_eq!(count("test.first").await, (1, 3));
+    assert_eq!(count("test.second").await, (3, 3));
+
+    // Reloading everything on request does restart everything.
+    runtime.reload_plugins();
+    assert_eq!(count("test.second").await, (1, 4));
 }
 
 #[tokio::test]

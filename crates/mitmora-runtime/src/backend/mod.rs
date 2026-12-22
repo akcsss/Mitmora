@@ -21,7 +21,7 @@ use mitmora_proxy::{Mode, ModeSpec, Options, RunningServer};
 use tokio::sync::broadcast;
 
 use crate::capture::RunningCapture;
-use crate::plugins::catalog::PluginCatalog;
+use crate::plugins::catalog::{DownloadedArchive, PluginCatalog};
 use crate::service::{
     EventService, MCP_RESTRICTED_OPTIONS, ModeService, ModeState, ModeStatus, OptionGroup,
     OptionKind, OptionMeta, OptionService, OptionValue, PluginService, PluginSummary, ServiceError,
@@ -1323,7 +1323,7 @@ impl PluginService for Runtime {
         &self,
         repository: &str,
         id: &PluginId,
-    ) -> Result<PathBuf, ServiceError> {
+    ) -> Result<DownloadedArchive, ServiceError> {
         self.plugins.download(repository, id)
     }
 }

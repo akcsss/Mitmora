@@ -70,7 +70,7 @@ fn default_api_req() -> VersionReq {
     VersionReq::STAR
 }
 
-/// Available update discovered by comparing installed plugins against a repository index.
+/// A newer release of an installed plugin offered by a repository.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginUpdate {
@@ -97,35 +97,6 @@ impl RepositoryIndex {
     pub fn parse(json: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(json)
     }
-
-    /// Finds plugins in this index that are newer than `installed` and compatible with `api`.
-    pub fn find_updates(
-        &self,
-        installed: &[(PluginId, Version)],
-        api: &Version,
-        repository_url: &str,
-    ) -> Vec<PluginUpdate> {
-        let mut updates = Vec::new();
-        for entry in &self.plugins {
-            if !entry.api_version.matches(api) {
-                continue;
-            }
-            if let Some((_, current)) = installed.iter().find(|(id, _)| *id == entry.id)
-                && entry.version > *current
-            {
-                updates.push(PluginUpdate {
-                    id: entry.id.clone(),
-                    installed: current.clone(),
-                    available: entry.version.clone(),
-                    download_url: entry.download_url.clone(),
-                    sha256: entry.sha256.clone(),
-                    permissions: entry.permissions.clone(),
-                    repository_url: repository_url.to_owned(),
-                });
-            }
-        }
-        updates
-    }
 }
 
 #[cfg(test)]
@@ -133,44 +104,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_newer_compatible_plugin_updates() {
-        let json = r#"{
-            "schemaVersion": 1,
-            "name": "Community",
-            "plugins": [
-                {
-                    "id": "com.mitmora.mock",
-                    "name": "API Mock",
-                    "version": "1.2.0",
-                    "apiVersion": "^1",
-                    "downloadUrl": "https://mitmora.com/mock-1.2.0.mitmora-plugin"
-                },
-                {
-                    "id": "com.mitmora.future",
-                    "name": "Future",
-                    "version": "2.0.0",
-                    "apiVersion": "^2",
-                    "downloadUrl": "https://mitmora.com/future.mitmora-plugin"
-                }
-            ]
-        }"#;
-        let idx = RepositoryIndex::parse(json).unwrap();
-        let installed = vec![
-            ("com.mitmora.mock".parse().unwrap(), Version::new(1, 0, 0)),
-            ("com.mitmora.future".parse().unwrap(), Version::new(1, 0, 0)),
-        ];
-        let updates = idx.find_updates(
-            &installed,
-            &Version::new(1, 0, 0),
-            "https://repo.local/index.json",
-        );
-        assert_eq!(updates.len(), 1);
-        assert_eq!(updates[0].id.as_str(), "com.mitmora.mock");
-        assert_eq!(updates[0].available, Version::new(1, 2, 0));
-    }
-
-    #[test]
-    fn parses_optional_catalog_metadata_and_propagates_permissions() {
+    fn parses_optional_catalog_metadata() {
         let json = r#"{
             "schemaVersion": 1,
             "name": "Official",
@@ -205,13 +139,6 @@ mod tests {
                 .as_ref()
                 .is_some_and(|p| p.fetch_user_hosts)
         );
-        let updates = idx.find_updates(
-            &[("com.mitmora.jwt".parse().unwrap(), Version::new(1, 0, 0))],
-            &Version::new(1, 2, 0),
-            "https://repo.local/index.json",
-        );
-        assert_eq!(updates.len(), 1);
-        assert_eq!(updates[0].sha256.as_deref(), Some("deadbeef"));
-        assert_eq!(updates[0].permissions, entry.permissions);
+        assert_eq!(entry.sha256.as_deref(), Some("deadbeef"));
     }
 }

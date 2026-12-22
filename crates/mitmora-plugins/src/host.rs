@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError};
 
 use mitmora_contentview::{Line, Span, TokenKind, View};
 use mitmora_filter::Filter;
@@ -29,8 +29,9 @@ use crate::script::{
     ScriptRuntime,
 };
 use crate::script_flow::ScriptFlowHook;
-use crate::storage::{PluginKvStore, PluginLogBuffer, PluginLogEntry, PluginLogLevel};
+use crate::storage::{PluginLogBuffer, PluginLogEntry, PluginLogLevel, PluginStorage};
 use crate::util;
+use crate::watch::DirFingerprint;
 
 /// Maximum JavaScript entry file size accepted for a script plugin (4 MiB).
 const MAX_SCRIPT_BYTES: usize = 4 << 20;
@@ -125,8 +126,15 @@ enum PluginBackend {
     Bundled(Arc<dyn BuiltinPlugin>),
     External {
         root: PathBuf,
-        runtime: Option<Arc<ScriptRuntime>>,
+        script: Option<Script>,
     },
+}
+
+/// A running script and the files it was started from.
+#[derive(Clone)]
+struct Script {
+    runtime: Arc<ScriptRuntime>,
+    files: DirFingerprint,
 }
 
 /// A plugin known to the host, loaded or not.
@@ -200,8 +208,9 @@ impl Plugin {
         self.status == PluginStatus::Failed(LoadFailure::AutoDisabled)
             || match &self.backend {
                 PluginBackend::External {
-                    runtime: Some(rt), ..
-                } => rt.is_auto_disabled(),
+                    script: Some(script),
+                    ..
+                } => script.runtime.is_auto_disabled(),
                 _ => false,
             }
     }
@@ -218,8 +227,9 @@ impl Plugin {
     fn script_runtime(&self) -> Option<Arc<ScriptRuntime>> {
         match &self.backend {
             PluginBackend::External {
-                runtime: Some(rt), ..
-            } => Some(Arc::clone(rt)),
+                script: Some(script),
+                ..
+            } => Some(Arc::clone(&script.runtime)),
             _ => None,
         }
     }
@@ -227,7 +237,43 @@ impl Plugin {
 
 enum CandidateSource {
     Bundled(Arc<dyn BuiltinPlugin>),
-    ExternalDir(PathBuf),
+    ExternalDir {
+        root: PathBuf,
+        /// Taken before anything was read, so a change made meanwhile shows next time.
+        files: DirFingerprint,
+    },
+}
+
+/// Reads the descriptor of the external plugin in `root`.
+fn read_external(root: PathBuf) -> Result<(Descriptor, CandidateSource), Rejected> {
+    let files = DirFingerprint::scan(std::slice::from_ref(&root));
+    let descriptor = fs::read_to_string(root.join("plugin.json"))
+        .map_err(|error| {
+            DescriptorError::Invalid(vec![mitmora_plugin_api::Issue {
+                path: "plugin.json".into(),
+                message: error.to_string(),
+            }])
+        })
+        .and_then(|text| Descriptor::parse(&text, Origin::External));
+    match descriptor {
+        Ok(descriptor) => Ok((descriptor, CandidateSource::ExternalDir { root, files })),
+        Err(error) => Err(Rejected {
+            source: root.display().to_string(),
+            error,
+        }),
+    }
+}
+
+/// What a host takes over from the one it replaces.
+#[derive(Default)]
+struct Inherited {
+    logs: HashMap<PluginId, Arc<PluginLogBuffer>>,
+    /// Scripts that keep running, with everything they hold in memory, if their files have not
+    /// changed.
+    scripts: HashMap<PluginId, Script>,
+    storage: PluginStorage,
+    /// Shared with the scripts that keep running.
+    extensions: Arc<ExtensionSnapshot>,
 }
 
 /// Collects bundled and external plugins, then loads them with [`PluginHostBuilder::build`].
@@ -239,10 +285,9 @@ pub struct PluginHostBuilder {
     disabled: BTreeSet<PluginId>,
     quarantined: BTreeSet<PluginId>,
     order_override: Vec<PluginId>,
-    data_dir: Option<PathBuf>,
     script_limits: ScriptLimits,
     callbacks: ScriptHostCallbacks,
-    preserved_logs: HashMap<PluginId, Arc<PluginLogBuffer>>,
+    inherited: Inherited,
 }
 
 impl PluginHostBuilder {
@@ -284,7 +329,7 @@ impl PluginHostBuilder {
 
     /// Sets the directory where per-plugin private KV storage files are persisted.
     pub fn data_dir(mut self, dir: PathBuf) -> Self {
-        self.data_dir = Some(dir);
+        self.inherited.storage = PluginStorage::new(Some(dir));
         self
     }
 
@@ -300,9 +345,36 @@ impl PluginHostBuilder {
         self
     }
 
-    /// Reuses existing per-plugin log buffers across host reloads so runtime history is retained.
-    pub fn preserve_logs(mut self, logs: HashMap<PluginId, Arc<PluginLogBuffer>>) -> Self {
-        self.preserved_logs = logs;
+    /// Builds the successor of `previous`, which must have had the same limits and callbacks.
+    /// Logs and storage carry over, and scripts keep running unless their files have changed or
+    /// they were stopped. Takes the place of [`data_dir`](Self::data_dir).
+    pub fn replacing(mut self, previous: &PluginHost) -> Self {
+        self.inherited = Inherited {
+            logs: previous
+                .plugins
+                .iter()
+                .map(|plugin| (plugin.descriptor.id().clone(), Arc::clone(&plugin.logs)))
+                .collect(),
+            scripts: previous
+                .plugins
+                .iter()
+                .filter(|plugin| !plugin.is_auto_disabled())
+                .filter_map(|plugin| match &plugin.backend {
+                    PluginBackend::External { script, .. } => {
+                        Some((plugin.descriptor.id().clone(), script.clone()?))
+                    }
+                    PluginBackend::Bundled(_) => None,
+                })
+                .collect(),
+            storage: previous.storage.clone(),
+            extensions: Arc::clone(&previous.extensions),
+        };
+        self
+    }
+
+    /// Starts every script anew, also those that could keep running.
+    pub fn restart_scripts(mut self) -> Self {
+        self.inherited.scripts.clear();
         self
     }
 
@@ -329,29 +401,12 @@ impl PluginHostBuilder {
 
         let mut dev_ids = HashSet::new();
         for dir in self.external_dirs {
-            let desc_path = dir.join("plugin.json");
-            let text = match fs::read_to_string(&desc_path) {
-                Ok(t) => t,
-                Err(err) => {
-                    rejected.push(Rejected {
-                        source: dir.display().to_string(),
-                        error: DescriptorError::Invalid(vec![mitmora_plugin_api::Issue {
-                            path: "plugin.json".into(),
-                            message: err.to_string(),
-                        }]),
-                    });
-                    continue;
+            match read_external(dir) {
+                Ok(candidate) => {
+                    dev_ids.insert(candidate.0.id().clone());
+                    candidates.push(candidate);
                 }
-            };
-            match Descriptor::parse(&text, Origin::External) {
-                Ok(descriptor) => {
-                    dev_ids.insert(descriptor.id().clone());
-                    candidates.push((descriptor, CandidateSource::ExternalDir(dir)));
-                }
-                Err(error) => rejected.push(Rejected {
-                    source: dir.display().to_string(),
-                    error,
-                }),
+                Err(unreadable) => rejected.push(unreadable),
             }
         }
 
@@ -370,33 +425,12 @@ impl PluginHostBuilder {
         }
 
         for dir in scanned_dirs {
-            let desc_path = dir.join("plugin.json");
-            let text = match fs::read_to_string(&desc_path) {
-                Ok(t) => t,
-                Err(err) => {
-                    rejected.push(Rejected {
-                        source: dir.display().to_string(),
-                        error: DescriptorError::Invalid(vec![mitmora_plugin_api::Issue {
-                            path: "plugin.json".into(),
-                            message: err.to_string(),
-                        }]),
-                    });
-                    continue;
-                }
-            };
-            match Descriptor::parse(&text, Origin::External) {
-                Ok(descriptor) => {
-                    // Explicitly passed development directories (`--plugin`) override installed
-                    // copies with the same ID instead of failing with `DuplicateId`.
-                    if dev_ids.contains(descriptor.id()) {
-                        continue;
-                    }
-                    candidates.push((descriptor, CandidateSource::ExternalDir(dir)));
-                }
-                Err(error) => rejected.push(Rejected {
-                    source: dir.display().to_string(),
-                    error,
-                }),
+            match read_external(dir) {
+                // Explicitly passed development directories (`--plugin`) override installed
+                // copies with the same ID instead of failing with `DuplicateId`.
+                Ok((descriptor, _)) if dev_ids.contains(descriptor.id()) => {}
+                Ok(candidate) => candidates.push(candidate),
+                Err(unreadable) => rejected.push(unreadable),
             }
         }
 
@@ -434,21 +468,21 @@ impl PluginHostBuilder {
             filters.push(compiled.unwrap_or_default());
             preset.push(status);
         }
+        let Inherited {
+            logs: inherited_logs,
+            scripts: mut inherited_scripts,
+            storage,
+            extensions: extensions_snapshot,
+        } = self.inherited;
         let logs: Vec<Arc<PluginLogBuffer>> = candidates
             .iter()
-            .map(|(desc, _)| {
-                self.preserved_logs
-                    .get(desc.id())
-                    .cloned()
-                    .unwrap_or_else(|| Arc::new(PluginLogBuffer::default()))
-            })
+            .map(|(desc, _)| inherited_logs.get(desc.id()).cloned().unwrap_or_default())
             .collect();
 
         // Scripts start in load order. A script that fails to start fails like an unmet
         // dependency, so the plugins requiring it do not load either: resolve
         // again with the failure and go on from there.
-        let extensions_snapshot: Arc<ExtensionSnapshot> = Arc::new(RwLock::new(BTreeMap::new()));
-        let mut runtimes: Vec<Option<Result<ScriptRuntime, String>>> =
+        let mut scripts: Vec<Option<Result<Script, String>>> =
             candidates.iter().map(|_| None).collect();
         let resolution = loop {
             let descriptors: Vec<&Descriptor> = candidates.iter().map(|(d, _)| d).collect();
@@ -458,23 +492,33 @@ impl PluginHostBuilder {
             populate_provisional_snapshot(&extensions_snapshot, &candidates, &resolution.order);
             let failed = resolution.order.iter().copied().find_map(|index| {
                 let (descriptor, source) = &candidates[index];
-                let CandidateSource::ExternalDir(root) = source else {
+                let CandidateSource::ExternalDir { root, files } = source else {
                     return None;
                 };
-                if descriptor.kind() != PluginKind::Script || runtimes[index].is_some() {
+                if descriptor.kind() != PluginKind::Script || scripts[index].is_some() {
                     return None;
                 }
-                let spawned = spawn_script_plugin(
-                    descriptor,
-                    root,
-                    self.data_dir.as_ref(),
-                    self.script_limits,
-                    Arc::clone(&logs[index]),
-                    self.callbacks.clone(),
-                    Arc::clone(&extensions_snapshot),
-                );
-                let failure = spawned.as_ref().err().cloned();
-                runtimes[index] = Some(spawned);
+                let running = inherited_scripts
+                    .remove(descriptor.id())
+                    .filter(|script| script.files == *files);
+                let started = match running {
+                    Some(script) => Ok(script),
+                    None => spawn_script_plugin(
+                        descriptor,
+                        root,
+                        &storage,
+                        self.script_limits,
+                        Arc::clone(&logs[index]),
+                        self.callbacks.clone(),
+                        Arc::clone(&extensions_snapshot),
+                    )
+                    .map(|runtime| Script {
+                        runtime: Arc::new(runtime),
+                        files: files.clone(),
+                    }),
+                };
+                let failure = started.as_ref().err().cloned();
+                scripts[index] = Some(started);
                 failure.map(|message| (index, message))
             });
             match failed {
@@ -488,19 +532,18 @@ impl PluginHostBuilder {
         let mut plugins: Vec<Plugin> = candidates
             .into_iter()
             .zip(resolution.statuses)
-            .zip(runtimes)
+            .zip(scripts)
             .zip(logs)
-            .map(|((((descriptor, source), status), runtime), logs)| {
+            .map(|((((descriptor, source), status), script), logs)| {
                 let backend = match source {
                     CandidateSource::Bundled(implementation) => {
                         PluginBackend::Bundled(implementation)
                     }
-                    CandidateSource::ExternalDir(root) => PluginBackend::External {
+                    CandidateSource::ExternalDir { root, .. } => PluginBackend::External {
                         root,
-                        runtime: runtime
+                        script: script
                             .and_then(Result::ok)
-                            .filter(|_| status == PluginStatus::Loaded)
-                            .map(Arc::new),
+                            .filter(|_| status == PluginStatus::Loaded),
                     },
                 };
                 Plugin {
@@ -519,7 +562,8 @@ impl PluginHostBuilder {
             resolution.order,
             filters,
             rejected,
-            &extensions_snapshot,
+            extensions_snapshot,
+            storage,
         )
     }
 }
@@ -527,7 +571,7 @@ impl PluginHostBuilder {
 fn spawn_script_plugin(
     descriptor: &Descriptor,
     root: &Path,
-    data_dir: Option<&PathBuf>,
+    storage: &PluginStorage,
     limits: ScriptLimits,
     logs: Arc<PluginLogBuffer>,
     callbacks: ScriptHostCallbacks,
@@ -537,7 +581,7 @@ fn spawn_script_plugin(
         .main()
         .ok_or_else(|| "script plugin is missing `main`".to_owned())?;
     let source = read_plugin_text(root, main, MAX_SCRIPT_BYTES)?;
-    let kv = Arc::new(PluginKvStore::open(descriptor.id(), data_dir));
+    let kv = storage.open(descriptor.id());
     ScriptRuntime::spawn_with_context(
         descriptor.id().clone(),
         source,
@@ -597,6 +641,9 @@ pub struct PluginHost {
     themes: Vec<LoadedTheme>,
     keymaps: Vec<LoadedKeymap>,
     rejected: Vec<Rejected>,
+    /// What scripts see of the extensions of other plugins.
+    extensions: Arc<ExtensionSnapshot>,
+    storage: PluginStorage,
 }
 
 impl std::fmt::Debug for PluginHost {
@@ -619,7 +666,8 @@ impl PluginHost {
         order: Vec<usize>,
         mut filters: Vec<Compiled>,
         rejected: Vec<Rejected>,
-        extensions_snapshot: &Arc<ExtensionSnapshot>,
+        extensions: Arc<ExtensionSnapshot>,
+        storage: PluginStorage,
     ) -> Self {
         let retired = Arc::new(AtomicBool::new(false));
         let mut activations: HashMap<PluginId, PluginActivation> = HashMap::new();
@@ -679,13 +727,14 @@ impl PluginHost {
                 let handler: Option<Arc<dyn FlowHookHandler>> = match &plugin.backend {
                     PluginBackend::Bundled(b) => b.flow_hook(hook.id.as_str()),
                     PluginBackend::External {
-                        runtime: Some(rt), ..
+                        script: Some(script),
+                        ..
                     } => Some(Arc::new(ScriptFlowHook {
                         id: hook.id.clone(),
-                        runtime: Arc::clone(rt),
+                        runtime: Arc::clone(&script.runtime),
                         activation: activation.clone(),
                     })),
-                    PluginBackend::External { runtime: None, .. } => None,
+                    PluginBackend::External { script: None, .. } => None,
                 };
                 let Some(handler) = handler else {
                     let warning = format!("flow hook `{}` has no implementation", hook.id);
@@ -739,9 +788,7 @@ impl PluginHost {
                 }
             }
         }
-        *extensions_snapshot
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = snapshot;
+        *extensions.write().unwrap_or_else(PoisonError::into_inner) = snapshot;
 
         // Record a concise lifecycle entry when a plugin has no prior logs (or failed to load)
         // so users inspecting plugin details see real diagnostics while retaining history across reloads.
@@ -797,6 +844,8 @@ impl PluginHost {
             themes,
             keymaps,
             rejected,
+            extensions,
+            storage,
         }
     }
 
@@ -912,12 +961,10 @@ impl PluginHost {
         }
     }
 
-    /// Returns shared handles to all per-plugin log buffers so reloads can preserve log history.
-    pub fn log_buffers(&self) -> HashMap<PluginId, Arc<PluginLogBuffer>> {
-        self.plugins
-            .iter()
-            .map(|plugin| (plugin.descriptor.id().clone(), Arc::clone(&plugin.logs)))
-            .collect()
+    /// Makes a plugin installed again after its data was deleted start without it, even while
+    /// something still holds on to the old one.
+    pub fn forget_storage(&self, plugin_id: &PluginId) {
+        self.storage.forget(plugin_id);
     }
 
     /// Returns the running QuickJS runtime for a loaded script plugin, if any.

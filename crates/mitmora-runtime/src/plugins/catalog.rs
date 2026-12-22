@@ -7,10 +7,12 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::Path;
+use std::sync::Arc;
 
-use mitmora_plugin_api::{API_VERSION, PluginId, RepositoryIndex, RepositoryPlugin};
+use mitmora_plugin_api::{API_VERSION, PluginId, PluginUpdate, RepositoryIndex, RepositoryPlugin};
 use sha2::{Digest, Sha256};
+use tempfile::TempPath;
 
 use crate::ServiceError;
 use crate::plugins::PluginManager;
@@ -48,6 +50,16 @@ pub struct PluginCatalog {
     pub plugins: Vec<CatalogPlugin>,
     /// Repositories that could not be read.
     pub failures: Vec<RepositoryFailure>,
+}
+
+/// A downloaded plugin archive. The file is deleted once the last clone is dropped.
+#[derive(Clone, Debug)]
+pub struct DownloadedArchive(Arc<TempPath>);
+
+impl AsRef<Path> for DownloadedArchive {
+    fn as_ref(&self) -> &Path {
+        self.0.as_ref()
+    }
 }
 
 impl PluginManager {
@@ -101,13 +113,47 @@ impl PluginManager {
         catalog
     }
 
+    /// Installed plugins that the repositories offer a newer compatible release of, judged by
+    /// the same entries [`browse`](Self::browse) shows. Blocking; call from a worker.
+    pub(crate) fn check_updates(&self) -> Vec<PluginUpdate> {
+        let catalog = self.browse();
+        for RepositoryFailure { repository, error } in &catalog.failures {
+            tracing::warn!(repo = %repository, %error, "failed to check plugin repository");
+        }
+        let host = self.host();
+        catalog
+            .plugins
+            .into_iter()
+            .filter(|offered| offered.compatible)
+            .filter_map(
+                |CatalogPlugin {
+                     repository, plugin, ..
+                 }| {
+                    let installed = host
+                        .plugin(&plugin.id)
+                        .filter(|known| !known.is_bundled())?;
+                    let installed = installed.descriptor().version();
+                    (plugin.version > *installed).then(|| PluginUpdate {
+                        installed: installed.clone(),
+                        id: plugin.id,
+                        available: plugin.version,
+                        download_url: plugin.download_url,
+                        sha256: plugin.sha256,
+                        permissions: plugin.permissions,
+                        repository_url: repository,
+                    })
+                },
+            )
+            .collect()
+    }
+
     /// Downloads plugin `id` as listed by `repository` (which must be configured), checks its
-    /// size and SHA-256, and returns the path of the saved archive for preview and install.
+    /// size and SHA-256, and returns the saved archive for preview and install.
     pub(crate) fn download(
         &self,
         repository: &str,
         id: &PluginId,
-    ) -> Result<PathBuf, ServiceError> {
+    ) -> Result<DownloadedArchive, ServiceError> {
         let failed = |message: String| ServiceError::new("plugin_download_failed", message);
         let (repository, official) = self
             .repository_sources()
@@ -163,12 +209,11 @@ impl PluginManager {
 }
 
 /// Writes the archive to a private temporary file named after the plugin and version.
-fn save_archive(bytes: &[u8], entry: &RepositoryPlugin) -> std::io::Result<PathBuf> {
+fn save_archive(bytes: &[u8], entry: &RepositoryPlugin) -> std::io::Result<DownloadedArchive> {
     let mut file = tempfile::Builder::new()
         .prefix(&format!("{}-{}-", entry.id, entry.version))
         .suffix(".mitmora-plugin")
         .tempfile()?;
     file.write_all(bytes)?;
-    let (_, path) = file.keep().map_err(|error| error.error)?;
-    Ok(path)
+    Ok(DownloadedArchive(Arc::new(file.into_temp_path())))
 }

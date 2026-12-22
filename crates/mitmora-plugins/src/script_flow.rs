@@ -6,9 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use mitmora_model::{FlowError, Headers, HttpFlow, Response, TcpFlow};
+use mitmora_model::{FlowError, Headers, HttpFlow, Response, TcpFlow, utf8_prefix};
 use mitmora_plugin_api::{FlowAccess, HookName, LocalId};
 use mitmora_proxy::ClientHelloData;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::body::{MAX_SCRIPT_BODY_BYTES, ScriptBody};
@@ -176,58 +177,39 @@ impl FlowHookHandler for ScriptFlowHook {
         let Ok(payload) = serde_json::to_value(snapshot) else {
             return;
         };
-        let value = match self
-            .runtime
-            .call("flowHook", self.id.as_str(), &payload)
-            .await
-        {
-            Ok(v) => v,
-            Err(_) => return, // Discard all mutations on error or timeout.
-        };
-        if !self.activation.is_active() || value.is_null() || access < FlowAccess::Annotate {
+        if access < FlowAccess::Annotate {
+            // The call is made for what the script does itself, such as counting.
+            let _ = self.call(&payload).await;
             return;
         }
-        match serde_json::from_value::<FlowHookPatch>(value) {
-            Ok(patch) if access == FlowAccess::Annotate => {
-                if patch.has_write_mutations() {
-                    let msg = format!(
-                        "flow hook `{}` ignored traffic mutations because `flows` permission is `annotate`",
-                        self.id
-                    );
-                    self.runtime.logs().push(PluginLogLevel::Warn, msg);
-                }
-                if let Some(mark) = patch.mark {
-                    flow.marked = mark;
-                }
-                if let Some(comment) = patch.comment {
-                    flow.comment = comment;
-                }
+        let Some(patch) = self.patch::<FlowHookPatch>(&payload).await else {
+            return;
+        };
+        if access == FlowAccess::Annotate {
+            if patch.has_write_mutations() {
+                self.warn("ignored traffic mutations because `flows` permission is `annotate`");
             }
-            Ok(patch) => {
-                if matches!(stage, HookName::Request | HookName::RequestHeaders)
-                    && patch.response.is_some()
-                    && flow.response.is_none()
-                {
-                    let msg = format!(
-                        "flow hook `{}` returned `response` during request stage before an \
-                         upstream response exists; use `respond` to send a synthetic response",
-                        self.id
-                    );
-                    tracing::warn!(hook = %self.id, "{msg}");
-                    self.runtime.logs().push(PluginLogLevel::Warn, msg);
-                }
-                if let Err(reason) = apply_http_patch(flow, patch) {
-                    self.runtime.logs().push(
-                        PluginLogLevel::Warn,
-                        format!("flow hook `{}` rejected body: {reason}", self.id),
-                    );
-                }
+            if let Some(mark) = patch.mark {
+                flow.marked = mark;
             }
-            Err(err) => {
-                let msg = format!("flow hook `{}` returned invalid patch: {err}", self.id);
-                tracing::warn!(hook = %self.id, "{msg}");
-                self.runtime.logs().push(PluginLogLevel::Warn, msg);
+            if let Some(comment) = patch.comment {
+                flow.comment = comment;
             }
+            return;
+        }
+        if matches!(stage, HookName::Request | HookName::RequestHeaders)
+            && patch.response.is_some()
+            && flow.response.is_none()
+        {
+            self.warn(
+                "returned `response` during request stage before an upstream response exists; \
+                 use `respond` to send a synthetic response",
+            );
+        }
+        if let Err(reason) = apply_http_patch(flow, patch) {
+            self.warn(format_args!(
+                "returned a patch that was not applied: {reason}"
+            ));
         }
     }
 
@@ -238,8 +220,7 @@ impl FlowHookHandler for ScriptFlowHook {
         }
         let last_msg = flow.messages.iter().next_back().map(|m| MessageSnapshot {
             from_client: m.from_client,
-            text: String::from_utf8_lossy(&m.content[..m.content.len().min(MAX_SCRIPT_BODY_BYTES)])
-                .into_owned(),
+            text: message_text(&m.content),
             size: m.content.len(),
         });
         let snapshot = TcpFlowSnapshot {
@@ -253,44 +234,34 @@ impl FlowHookHandler for ScriptFlowHook {
         let Ok(payload) = serde_json::to_value(snapshot) else {
             return;
         };
-        let Ok(value) = self
-            .runtime
-            .call("flowHook", self.id.as_str(), &payload)
-            .await
-        else {
-            return;
-        };
-        if !self.activation.is_active() || value.is_null() || access < FlowAccess::Annotate {
+        if access < FlowAccess::Annotate {
+            let _ = self.call(&payload).await;
             return;
         }
-        if let Ok(patch) = serde_json::from_value::<FlowHookPatch>(value) {
-            if let Some(mark) = patch.mark.clone() {
-                flow.marked = mark;
+        let Some(patch) = self.patch::<FlowHookPatch>(&payload).await else {
+            return;
+        };
+        let mutates = patch.has_write_mutations();
+        if let Some(mark) = patch.mark {
+            flow.marked = mark;
+        }
+        if let Some(comment) = patch.comment {
+            flow.comment = comment;
+        }
+        if access == FlowAccess::Annotate {
+            if mutates {
+                self.warn("ignored TCP mutations because `flows` permission is `annotate`");
             }
-            if let Some(comment) = patch.comment.clone() {
-                flow.comment = comment;
-            }
-            if access == FlowAccess::Annotate {
-                if patch.has_write_mutations() {
-                    self.runtime.logs().push(
-                        PluginLogLevel::Warn,
-                        format!(
-                            "flow hook `{}` ignored TCP mutations because `flows` permission is `annotate`",
-                            self.id
-                        ),
-                    );
-                }
-                return;
-            }
-            if patch.kill {
-                flow.error = Some(FlowError::killed(now_secs()));
-            }
-            if let Some(last) = flow.messages.last_mut() {
-                if patch.drop_message {
-                    last.content = Bytes::new();
-                } else if let Some(text) = patch.message_text {
-                    last.content = Bytes::from(text.into_bytes());
-                }
+            return;
+        }
+        if patch.kill {
+            flow.error = Some(FlowError::killed(now_secs()));
+        }
+        if let Some(last) = flow.messages.last_mut() {
+            if patch.drop_message {
+                last.content = Bytes::new();
+            } else if let Some(text) = patch.message_text {
+                last.content = Bytes::from(text.into_bytes());
             }
         }
     }
@@ -306,21 +277,46 @@ impl FlowHookHandler for ScriptFlowHook {
             "alpn": data.client_hello.alpn_protocols.iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect::<Vec<_>>(),
             "server": data.server.address.as_ref().map(|(h, p)| format!("{h}:{p}")),
         });
-        let Ok(value) = self
-            .runtime
-            .call("flowHook", self.id.as_str(), &payload)
-            .await
-        else {
-            return;
-        };
-        if self.activation.is_active()
-            && access == FlowAccess::Write
-            && let Ok(patch) = serde_json::from_value::<TlsClientHelloPatch>(value)
+        if access < FlowAccess::Write {
+            let _ = self.call(&payload).await;
+        } else if let Some(patch) = self.patch::<TlsClientHelloPatch>(&payload).await
             && let Some(ignore) = patch.ignore
         {
             data.ignore_connection = ignore;
         }
     }
+}
+
+impl ScriptFlowHook {
+    /// Runs the hook. Nothing of a call that failed or timed out, or whose plugin was stopped
+    /// meanwhile, is applied.
+    async fn call(&self, payload: &serde_json::Value) -> Option<serde_json::Value> {
+        let called = self
+            .runtime
+            .call("flowHook", self.id.as_str(), payload)
+            .await;
+        called.ok().filter(|_| self.activation.is_active())
+    }
+
+    /// Runs the hook and reads the patch it returns, if any.
+    async fn patch<T: DeserializeOwned>(&self, payload: &serde_json::Value) -> Option<T> {
+        let value = self.call(payload).await.filter(|value| !value.is_null())?;
+        serde_json::from_value(value)
+            .inspect_err(|error| self.warn(format_args!("returned invalid patch: {error}")))
+            .ok()
+    }
+
+    /// Tells the author of the plugin why something it asked for did not happen.
+    fn warn(&self, problem: impl std::fmt::Display) {
+        let message = format!("flow hook `{}` {problem}", self.id);
+        tracing::warn!(plugin = %self.runtime.plugin_id(), "{message}");
+        self.runtime.logs().push(PluginLogLevel::Warn, message);
+    }
+}
+
+/// The text of a WebSocket or TCP message, up to the limit for bodies.
+fn message_text(content: &[u8]) -> String {
+    String::from_utf8_lossy(utf8_prefix(content, MAX_SCRIPT_BODY_BYTES)).into_owned()
 }
 
 fn snapshot_http(stage: HookName, flow: &HttpFlow) -> HttpFlowSnapshot {
@@ -338,8 +334,7 @@ fn snapshot_http(stage: HookName, flow: &HttpFlow) -> HttpFlowSnapshot {
         .and_then(|ws| ws.messages.iter().next_back())
         .map(|m| MessageSnapshot {
             from_client: m.from_client,
-            text: String::from_utf8_lossy(&m.content[..m.content.len().min(MAX_SCRIPT_BODY_BYTES)])
-                .into_owned(),
+            text: message_text(&m.content),
             size: m.content.len(),
         });
 
@@ -393,6 +388,10 @@ fn apply_http_patch(flow: &mut HttpFlow, mut patch: FlowHookPatch) -> Result<(),
     {
         return Err("a streamed or partial body cannot be replaced");
     }
+    if let Some(url) = patch.request.as_mut().and_then(|req| req.url.take()) {
+        let request = &mut flow.request;
+        request.set_url(&url).map_err(|_| "invalid request url")?;
+    }
     if patch.kill {
         flow.error = Some(FlowError::killed(now_secs()));
     }
@@ -408,9 +407,6 @@ fn apply_http_patch(flow: &mut HttpFlow, mut patch: FlowHookPatch) -> Result<(),
     if let Some(req) = patch.request {
         if let Some(method) = req.method {
             flow.request.method = Bytes::from(method.into_bytes());
-        }
-        if let Some(url) = req.url {
-            let _ = flow.request.set_url(&url);
         }
         for name in req.remove_headers {
             flow.request.headers.remove(&name);
@@ -524,6 +520,32 @@ mod sdk_contract {
                 "`{interface}.{key}` is sent by the host but not declared in the SDK"
             );
         }
+    }
+
+    #[test]
+    fn a_patch_with_an_invalid_url_changes_nothing_and_says_so() {
+        let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
+        let head = b"GET http://a.test/x HTTP/1.1\r\nHost: a.test\r\n\r\n";
+        let request = mitmora_proto::http1::parse_request_head(head).unwrap();
+        let client = mitmora_model::ClientConn::new(peer, peer, 0.0);
+        let server = mitmora_model::ServerConn::new(None);
+        let mut flow = HttpFlow::new(client, server, request, 0.0);
+        let before = flow.clone();
+        let patch = |url: &str| -> FlowHookPatch {
+            serde_json::from_value(serde_json::json!({
+                "mark": "seen", "request": { "url": url, "bodyText": "new" },
+            }))
+            .unwrap()
+        };
+        let refused = apply_http_patch(&mut flow, patch("not a url"));
+        assert_eq!(refused, Err("invalid request url"));
+        assert_eq!(flow, before);
+        assert_eq!(
+            apply_http_patch(&mut flow, patch("https://b.test/y")),
+            Ok(())
+        );
+        assert_eq!(flow.request.url(), "https://b.test/y");
+        assert_eq!(flow.marked, "seen");
     }
 
     #[test]

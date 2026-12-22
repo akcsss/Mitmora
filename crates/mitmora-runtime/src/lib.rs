@@ -56,7 +56,7 @@ pub use mitmora_platform::{
 };
 pub use mitmora_plugin_api::{Action as PluginAction, Text as PluginText, Version};
 pub use mitmora_plugin_api::{ActionRow, FormControl, FormField};
-pub use plugins::catalog::{CatalogPlugin, PluginCatalog, RepositoryFailure};
+pub use plugins::catalog::{CatalogPlugin, DownloadedArchive, PluginCatalog, RepositoryFailure};
 /// The official registry enabled by the desktop application.
 pub const OFFICIAL_PLUGIN_REPOSITORY: &str =
     "https://raw.githubusercontent.com/nomukii/Mitmora-Plugins/main/index.json";
@@ -805,7 +805,7 @@ impl Runtime {
             interval,
             move || {
                 tracing::info!("dev plugin files changed; reloading plugins");
-                runtime.plugins.reload();
+                runtime.plugins.reload_changed();
             },
         ))
     }
