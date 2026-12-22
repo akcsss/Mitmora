@@ -4,11 +4,14 @@ All notable changes to Mitmora are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-22
+
 ### Changed behaviour
 
-- Stopping a listener (or changing its port or LAN access) ends its connections the regular way: every open flow gets its final hook and is recorded with the error "Proxy stopped." instead of staying in progress. The CLI writes such flows to the `-w` file.
+- Stopping a listener (or changing its port or LAN access) ends its connections the regular way: every open flow gets its final hook and is recorded with the error "Proxy stopped." instead of staying in progress. This can take up to 5 seconds. The CLI writes such flows to the `-w` file.
 - A request whose client went away is cancelled upstream, too. A client that half-closes its connection counts as gone.
 - Flows deleted or cleared while in progress do not come back, and marks and comments added meanwhile are kept.
+- WireGuard mode does not start if its new key file cannot be protected from other users; before, this was only a warning.
 - Message bodies stay in memory; the unused option of the library to spill them to disk is gone.
 - In the message editor, bodies longer than 256 KiB are saved, edited in another program and loaded again, as laying out long text blocked the window on every keystroke.
 - Installing, enabling or changing a plugin restarts only that plugin. What the others keep in memory and their logs survive; the SDK documents how long a script lives.
