@@ -3,7 +3,7 @@
     reason = "integration tests and their helpers fail by panicking"
 )]
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use bytes::Bytes;
 use mitmora_model::{Body, ClientConn, Flow, Headers, HttpFlow, Request, Response, ServerConn};
@@ -11,6 +11,17 @@ use mitmora_runtime::{
     BusEvent, EventService, ExportFormat, FlowFileFormat, FlowPatch, FlowService, MessagePatch,
     ModeService, ModeState, OptionService, PluginService, Runtime, RuntimeConfig, SystemService,
 };
+
+/// Whether to listen on all interfaces. The Windows firewall asks the user about every newly built
+/// program that does, so there it takes `MITMORA_TEST_LAN` (set in CI).
+fn may_open_lan() -> bool {
+    !cfg!(windows) || std::env::var_os("MITMORA_TEST_LAN").is_some()
+}
+
+async fn free_port(host: IpAddr) -> u16 {
+    let listener = tokio::net::TcpListener::bind((host, 0)).await.unwrap();
+    listener.local_addr().unwrap().port()
+}
 
 fn sample_http_flow(host: &str, path: &str, status: u16, resp_body: &'static str) -> Flow {
     let addr = SocketAddr::from(([127, 0, 0, 1], 40000));
@@ -414,17 +425,13 @@ async fn port_changes_keep_the_upstream_and_wireguard_running() {
         .start_chained_upstream("http://127.0.0.1:10809")
         .await
         .unwrap();
-    runtime.set_proxy_lan(true).await.unwrap();
-    let port = tokio::net::TcpListener::bind("0.0.0.0:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let mode = runtime.set_proxy_lan(may_open_lan()).await.unwrap();
+    let host = mode.listen_addr.unwrap().ip();
+    let port = free_port(host).await;
     let mode = runtime.set_proxy_port(port).await.unwrap();
     assert_eq!(
         mode.spec,
-        format!("upstream:http://127.0.0.1:10809@0.0.0.0:{port}")
+        format!("upstream:http://127.0.0.1:10809@{host}:{port}")
     );
     assert!(runtime.modes().contains(&wireguard));
     runtime.stop_all_modes().await;
@@ -451,7 +458,7 @@ async fn lan_switch_preserves_http_port_wireguard_and_saved_host() {
     let wg = "wireguard@127.0.0.1:0";
     let wireguard = runtime.start_mode(wg).await.unwrap();
     let config = runtime.wireguard_client_config(wg).unwrap();
-    for enabled in [true, false] {
+    for enabled in [may_open_lan(), false] {
         let status = runtime.set_proxy_lan(enabled).await.unwrap();
         let addr = status.listen_addr.unwrap();
         assert_eq!(addr.port(), initial.port());
@@ -650,14 +657,11 @@ async fn http_changes_are_scoped_to_the_explicit_http_mode_after_restart() {
     };
     let runtime = build();
     runtime.start_managed_modes().await;
-    let port = tokio::net::TcpListener::bind("0.0.0.0:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port(Ipv4Addr::LOCALHOST.into()).await;
     runtime.set_proxy_port(port).await.unwrap();
-    runtime.set_proxy_lan(true).await.unwrap();
+    let mode = runtime.set_proxy_lan(may_open_lan()).await.unwrap();
+    let changed = mode.listen_addr;
+    assert_eq!(changed.unwrap().port(), port);
     runtime.stop_all_modes().await;
     let restarted = build();
     assert_eq!(restarted.options().listen_host, "127.0.0.1");
@@ -672,11 +676,7 @@ async fn http_changes_are_scoped_to_the_explicit_http_mode_after_restart() {
         .unwrap();
     assert!(socks.ip().is_loopback());
     assert_ne!(socks.port(), port);
-    assert!(
-        modes
-            .iter()
-            .any(|m| m.listen_addr == Some(SocketAddr::from(([0, 0, 0, 0], port))))
-    );
+    assert!(modes.iter().any(|m| m.listen_addr == changed));
     restarted.stop_all_modes().await;
 }
 

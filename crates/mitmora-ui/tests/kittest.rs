@@ -17,7 +17,7 @@ use egui_kittest::kittest::Queryable;
 use mitmora_model::{
     Body, ClientConn, Flow, FlowId, Headers, HttpFlow, Request, Response, ServerConn,
 };
-use mitmora_runtime::{Runtime, RuntimeConfig};
+use mitmora_runtime::{ModeState, ModeStatus, Runtime, RuntimeConfig};
 use mitmora_ui::{
     ActivePage, FlowRow, MitmoraApp, NoopMcpController, SettingsCategory, UiActionId,
 };
@@ -221,6 +221,16 @@ mod layout_geometry {
     mod profiles;
     mod system;
     mod workspace;
+
+    /// Shows the fixture's loopback proxy as one opened to the LAN, without listening there.
+    fn show_lan_proxy(app: &mut MitmoraApp, port: u16) {
+        app.vm.modes.retain(|m| !m.spec.starts_with("regular"));
+        app.vm.modes.push(ModeStatus {
+            spec: format!("regular@0.0.0.0:{port}"),
+            state: ModeState::Running,
+            listen_addr: Some(SocketAddr::from(([0, 0, 0, 0], port))),
+        });
+    }
 
     /// Standard and narrow window sizes every page must lay out cleanly in.
     const SIZES: [(f32, f32); 2] = [(1280.0, 800.0), (960.0, 640.0)];

@@ -171,13 +171,7 @@ fn lan_access_without_a_lan_address_never_offers_the_loopback_address() {
     for size in SIZES {
         let (mut app, _fx) = capture_app();
         app.vm.system.lan_addresses.clear();
-        // Replace the fixture's loopback proxy with one opened to the LAN.
-        app.vm.modes.retain(|m| !m.spec.starts_with("regular"));
-        app.vm.modes.push(ModeStatus {
-            spec: "regular@0.0.0.0:8080".into(),
-            state: ModeState::Running,
-            listen_addr: Some(SocketAddr::from(([0, 0, 0, 0], 8080))),
-        });
+        show_lan_proxy(&mut app, 8080);
         let missing = app.vm.i18n.t("capture-lan-no-address");
         let short = app.vm.i18n.t("capture-no-lan-address");
         let copy = format!("{} {}", icons::COPY, app.vm.i18n.t("copy-btn"));

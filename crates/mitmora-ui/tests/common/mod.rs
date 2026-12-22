@@ -16,6 +16,12 @@ use mitmora_runtime::{
     SystemProxySnapshot,
 };
 
+/// Whether to listen on all interfaces. The Windows firewall asks the user about every newly built
+/// program that does, so there it takes `MITMORA_TEST_LAN` (set in CI).
+pub(crate) fn may_open_lan() -> bool {
+    !cfg!(windows) || std::env::var_os("MITMORA_TEST_LAN").is_some()
+}
+
 /// Fake OS proxy settings shared with the test for inspection.
 #[derive(Clone, Default)]
 pub(crate) struct FakeProxy(pub Arc<Mutex<SystemProxySnapshot>>);

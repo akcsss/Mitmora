@@ -602,7 +602,7 @@ fn lan_switch_shows_the_client_endpoint_and_keeps_the_os_proxy_local() {
     let port = vm.running_proxy_addr().unwrap().port();
     vm.toggle_system_proxy();
     assert!(vm.system.proxy_active());
-    for enabled in [true, false] {
+    for enabled in [common::may_open_lan(), false] {
         fx.tokio.block_on(async {
             vm.set_proxy_lan(enabled);
             while vm.capture.lan_pending() || vm.system.waiting() {

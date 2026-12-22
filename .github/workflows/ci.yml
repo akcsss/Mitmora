@@ -16,6 +16,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Lets tests listen on all interfaces, which makes the firewall of a Windows desktop ask.
+  MITMORA_TEST_LAN: 1
   # Do not set RUSTFLAGS here: it would override .cargo/config.toml (static CRT on Windows).
   # Warnings are denied through `clippy -- -D warnings` instead.
 

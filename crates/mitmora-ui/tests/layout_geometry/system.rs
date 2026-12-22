@@ -130,9 +130,9 @@ fn onboarding_guide_stacks_steps_inside_window_and_finish_closes_it() {
 fn lan_endpoint_matches_in_toolbar_empty_state_and_status_bar() {
     for size in SIZES {
         let fx = system_fixture(SystemProxySnapshot::default(), false);
-        let mode = fx.tokio.block_on(fx.runtime.set_proxy_lan(true)).unwrap();
-        let app = MitmoraApp::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
-        let address = format!("192.168.1.20:{}", mode.listen_addr.unwrap().port());
+        let mut app = MitmoraApp::new(Arc::clone(&fx.runtime), Arc::new(NoopMcpController));
+        show_lan_proxy(&mut app, 8080);
+        let address = "192.168.1.20:8080".to_owned();
         let toolbar = format!("{}  {address}", icons::GLOBE_SIMPLE);
         let status = format!("{} {address}", app.vm.i18n.t("status-proxy"));
         let items = render_items(app, size);
