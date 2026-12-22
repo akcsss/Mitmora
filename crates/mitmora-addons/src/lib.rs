@@ -8,6 +8,7 @@
 #![warn(missing_docs)]
 
 pub mod console_dump;
+mod decoding;
 pub mod intercept;
 pub mod onboarding;
 pub mod rules;

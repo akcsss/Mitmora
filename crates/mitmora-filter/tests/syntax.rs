@@ -225,6 +225,24 @@ fn process_filter_matches_the_captured_process_name_or_pid() {
 }
 
 #[test]
+fn replayed_flows_are_told_apart() {
+    use mitmora_model::Replay;
+
+    let mut flow = flow();
+    for (is_replay, matching) in [
+        (None, &[][..]),
+        (Some(Replay::Request), &["~replay", "~replayq"]),
+        (Some(Replay::Response), &["~replay", "~replays"]),
+    ] {
+        flow.is_replay = is_replay;
+        for filter in ["~replay", "~replayq", "~replays"] {
+            let matches = Filter::parse(filter).unwrap().matches(&flow);
+            assert_eq!(matches, matching.contains(&filter), "{filter}");
+        }
+    }
+}
+
+#[test]
 fn the_filter_table_is_complete() {
     let codes: Vec<&str> = FILTERS.iter().map(|filter| filter.code).collect();
     assert_eq!(codes.len(), 34);

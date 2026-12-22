@@ -32,12 +32,11 @@ mod network;
 mod spec;
 mod sticky_cookie;
 
-use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use mitmora_filter::{ContentDecoder, Filter};
+use mitmora_filter::Filter;
 use mitmora_model::{HttpFlow, RuleOutcome, RuleStage};
 use mitmora_proxy::Addon;
 
@@ -56,9 +55,6 @@ use self::sticky_cookie::StickyCookie;
 
 /// The `Server` header of responses the rules make up.
 const SERVER: &str = concat!("Mitmora ", env!("CARGO_PKG_VERSION"));
-
-/// The largest body that rule filters decode to search it (`~b`, `~bq`, `~bs`).
-const MATCH_DECODE_LIMIT: usize = 16 << 20;
 
 /// An invalid rule option.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -584,22 +580,6 @@ impl Rules {
             };
             sticky.meta.record(flow, stage, outcome);
         }
-    }
-}
-
-/// Whether a rule's filter (none matches everything) selects the flow.
-fn matches(filter: Option<&Filter>, flow: &HttpFlow) -> bool {
-    filter.is_none_or(|filter| filter.matches_with(flow, &EncodingDecoder))
-}
-
-/// Decodes bodies for filters with the engine's codecs, up to [`MATCH_DECODE_LIMIT`].
-struct EncodingDecoder;
-
-impl ContentDecoder for EncodingDecoder {
-    fn decode<'a>(&self, content_encoding: &str, body: &'a [u8]) -> Option<Cow<'a, [u8]>> {
-        mitmora_proto::encoding::decode(body, content_encoding, MATCH_DECODE_LIMIT)
-            .ok()
-            .map(Cow::Owned)
     }
 }
 

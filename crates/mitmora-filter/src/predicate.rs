@@ -3,7 +3,7 @@
 //! Each filter behaves like its mitmproxy `flowfilter.py` class (v12.2.3, MIT); differences
 //! are listed in the crate documentation.
 
-use mitmora_model::{Headers, HttpFlow};
+use mitmora_model::{Headers, HttpFlow, Replay};
 use regex::bytes::Regex as BytesRegex;
 use regex::{Regex, RegexBuilder};
 
@@ -140,8 +140,8 @@ pub(crate) enum Predicate {
     Tcp,
     Udp,
     Dns,
-    /// The unsupported replay filters.
-    Never,
+    /// Replayed flows, all of them or only one kind.
+    Replay(Option<Replay>),
     Marked,
     Request,
     Response,
@@ -187,7 +187,9 @@ impl Predicate {
             "tcp" => Self::Tcp,
             "udp" => Self::Udp,
             "dns" => Self::Dns,
-            "replay" | "replayq" | "replays" => Self::Never,
+            "replay" => Self::Replay(None),
+            "replayq" => Self::Replay(Some(Replay::Request)),
+            "replays" => Self::Replay(Some(Replay::Response)),
             "marked" => Self::Marked,
             "q" => Self::Request,
             "s" => Self::Response,
@@ -233,7 +235,6 @@ impl Predicate {
     pub(crate) fn matches(&self, subject: &Subject<'_>) -> bool {
         match self {
             Self::All => true,
-            Self::Never => false,
             Self::Error => subject.error(),
             Self::Marked => !subject.marked().is_empty(),
             Self::Marker(re) => re.is_match(subject.marked()),
@@ -265,6 +266,8 @@ impl Predicate {
         match self {
             Self::Http => true,
             Self::WebSocket => flow.websocket.is_some(),
+            Self::Replay(None) => flow.is_replay.is_some(),
+            Self::Replay(kind) => flow.is_replay == *kind,
             Self::Request => response.is_none(),
             Self::Response => response.is_some(),
             Self::Code(code) => response.is_some_and(|r| Some(r.status_code) == *code),

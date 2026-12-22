@@ -132,7 +132,7 @@ impl Filter {
                     | Marker(_)
                     | Comment(_)
                     | Extension { .. }
-                    | Never
+                    | Replay(_)
             )
         })
     }

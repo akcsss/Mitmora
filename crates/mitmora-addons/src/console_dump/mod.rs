@@ -9,9 +9,13 @@ use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use mitmora_filter::Filter;
-use mitmora_model::{Body, Flow, Headers, HttpFlow, ServerConn, TcpFlow, format_address};
+use mitmora_model::{
+    Body, Flow, Headers, HttpFlow, ServerConn, TcpFlow, format_address, utf8_prefix,
+};
 use mitmora_proto::encoding;
 use mitmora_proxy::Addon;
+
+use crate::decoding::matches;
 
 mod tcp;
 mod websocket;
@@ -109,17 +113,11 @@ impl ConsoleDump {
     }
 
     fn matches_http(&self, flow: &HttpFlow) -> bool {
-        self.options
-            .filter
-            .as_ref()
-            .is_none_or(|filter| filter.matches(flow))
+        matches(self.options.filter.as_ref(), flow)
     }
 
     fn matches_tcp(&self, flow: &TcpFlow) -> bool {
-        self.options
-            .filter
-            .as_ref()
-            .is_none_or(|filter| filter.matches(mitmora_filter::FlowRef::Tcp(flow)))
+        matches(self.options.filter.as_ref(), flow)
     }
 
     /// Writes the lines describing `flow`.
@@ -308,7 +306,7 @@ fn push_body(lines: &mut Vec<String>, headers: &Headers, body: &Body) {
 
 /// Pushes the start of `content` as text lines, or a note for binary data.
 fn push_content(lines: &mut Vec<String>, body: &[u8]) {
-    let shown = &body[..body.len().min(BODY_EXCERPT)];
+    let shown = utf8_prefix(body, BODY_EXCERPT);
     match std::str::from_utf8(shown) {
         Ok(text) => lines.extend(text.lines().map(|line| format!("    {}", escape(line)))),
         Err(_) => lines.push(format!(
@@ -324,7 +322,6 @@ fn push_content(lines: &mut Vec<String>, body: &[u8]) {
     }
 }
 
-/// Replaces control characters (other than tab) so untrusted data cannot drive the terminal.
 /// The server address as `host:port`, with IPv6 hosts in brackets.
 fn server_address(server: &ServerConn) -> String {
     match &server.address {
@@ -334,6 +331,7 @@ fn server_address(server: &ServerConn) -> String {
     }
 }
 
+/// Replaces control characters (other than tab) so untrusted data cannot drive the terminal.
 fn escape(text: &str) -> String {
     text.chars()
         .map(|c| {
@@ -471,6 +469,35 @@ mod tests {
                 .iter()
                 .any(|line| line == "    (truncated, 2.9k total)")
         );
+    }
+
+    #[test]
+    fn excerpts_end_between_characters() {
+        for padding in 0..3 {
+            let text = format!("{}{}", "a".repeat(padding), "中文".repeat(600));
+            let mut response = Response::new(200, Headers::new(), "");
+            response.set_body(text.clone().into_bytes());
+            let lines = dump(3).format_flow(&flow(Some(response)));
+            let excerpt = lines.iter().find(|line| line.contains('中')).unwrap();
+            assert!(text.starts_with(excerpt.trim()), "{excerpt}");
+            assert!(lines.last().unwrap().contains("truncated"));
+        }
+    }
+
+    #[test]
+    fn body_filters_see_decoded_content() {
+        let mut headers = Headers::new();
+        headers.append("Content-Encoding", "gzip");
+        let gzipped = encoding::encode(b"needle in gzip", "gzip").unwrap();
+        let encoded = flow(Some(Response::new(200, headers, gzipped)));
+        for (filter, expected) in [("~b needle", true), ("~b haystack", false)] {
+            let options = DumpOptions {
+                filter: Some(Filter::parse(filter).unwrap()),
+                ..DumpOptions::default()
+            };
+            let dump = ConsoleDump::new(options, Box::new(std::io::sink()));
+            assert_eq!(dump.matches_http(&encoded), expected, "{filter}");
+        }
     }
 
     #[test]

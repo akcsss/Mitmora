@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use mitmora_filter::Filter;
 use mitmora_model::{HttpFlow, RuleOutcome};
 
-use super::matches;
+use crate::decoding::matches;
 
 /// Where a cookie applies: domain, host-only flag (RFC 6265 §5.3), port and path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,13 +148,14 @@ impl StickyCookie {
     /// Replaces the `Cookie` header of a matching request with the remembered cookies that
     /// apply to it, if there are any.
     pub(crate) fn request(&self, flow: &mut HttpFlow, now: f64) -> RuleOutcome {
-        if !matches(Some(&self.filter), flow) {
+        if !matches(Some(&self.filter), &*flow) {
             return RuleOutcome::FilterMismatch;
         }
         let request = &flow.request;
         let req_host = request.pretty_host();
         let https = request.scheme.eq_ignore_ascii_case(b"https");
         let path = String::from_utf8_lossy(&request.path);
+        let path = path.split(['?', '#']).next().unwrap_or_default();
         let jar = self
             .jar
             .lock()
@@ -164,7 +165,7 @@ impl StickyCookie {
             .filter(|(origin, _)| {
                 origin.matches_host(&req_host)
                     && origin.port == request.port
-                    && path.starts_with(origin.path.as_str())
+                    && path_match(path, &origin.path)
             })
             .flat_map(|(_, cookies)| {
                 cookies
@@ -237,6 +238,12 @@ impl<'a> SetCookie<'a> {
         cookie.expired = cookie.expires_at.is_some_and(|at| at <= now);
         Some(cookie)
     }
+}
+
+/// Whether a cookie for `cookie_path` applies to a request for `path` (RFC 6265 §5.1.4).
+fn path_match(path: &str, cookie_path: &str) -> bool {
+    path.strip_prefix(cookie_path)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || cookie_path.ends_with('/'))
 }
 
 /// Whether `host` is `domain` or one of its subdomains; IP addresses only match themselves
@@ -364,6 +371,17 @@ mod tests {
         assert!(!domain_match("1.2.3.4", "2.3.4"));
         assert!(domain_match("1.2.3.4", "1.2.3.4"));
         assert!(!domain_match("中mitmora.com", "mitmora.com"));
+    }
+
+    #[test]
+    fn paths_match_whole_segments() {
+        assert!(path_match("/app", "/app"));
+        assert!(path_match("/app/users", "/app"));
+        assert!(path_match("/app/users", "/app/"));
+        assert!(path_match("/anything", "/"));
+        assert!(!path_match("/apple", "/app"));
+        assert!(!path_match("/app", "/app/"));
+        assert!(!path_match("/", "/app"));
     }
 
     #[test]

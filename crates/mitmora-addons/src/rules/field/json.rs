@@ -85,8 +85,12 @@ pub(super) fn decoded(flow: &HttpFlow, side: MessageSide) -> Result<Vec<u8>, Rul
         return Err(RuleOutcome::Streamed);
     }
     let encoding = headers.get_str("content-encoding").unwrap_or_default();
-    encoding::decode(body.as_bytes(), encoding, super::super::MATCH_DECODE_LIMIT)
-        .map_err(|_| RuleOutcome::EncodingFailed)
+    encoding::decode(
+        body.as_bytes(),
+        encoding,
+        crate::decoding::MATCH_DECODE_LIMIT,
+    )
+    .map_err(|_| RuleOutcome::EncodingFailed)
 }
 
 pub(super) fn replace(

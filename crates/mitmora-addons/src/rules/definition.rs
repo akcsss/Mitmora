@@ -5,7 +5,8 @@ use std::sync::Arc;
 use mitmora_filter::Filter;
 use mitmora_model::{HttpFlow, RuleKey, RuleOutcome, RuleSource, RuleStage};
 
-use super::{Replacement, Rule, RuleKind, matches};
+use super::{Replacement, Rule, RuleKind};
+use crate::decoding::matches;
 
 /// One configured rule as it appears in the local settings inspector.
 #[derive(Debug, Clone)]
