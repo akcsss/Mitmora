@@ -164,6 +164,7 @@ impl HostList {
 
     pub(super) fn set_selected_hosts(&mut self, hosts: Vec<String>) {
         self.selected = hosts.into_iter().collect();
+        self.order = None;
     }
 
     /// Whether the table should show a flow to `host`.
@@ -174,6 +175,7 @@ impl HostList {
     /// Applies a click on `host`: a plain click shows only that host (or all hosts again when
     /// it already was the only one), Ctrl adds or removes it.
     pub fn click(&mut self, host: &str, toggle: bool) {
+        self.order = None;
         if toggle {
             if !self.selected.remove(host) {
                 self.selected.insert(host.to_owned());
@@ -190,10 +192,13 @@ impl HostList {
     pub fn clear_selection(&mut self) -> bool {
         let changed = !self.selected.is_empty();
         self.selected.clear();
+        self.order = None;
         changed
     }
 
     /// Hosts in display order: pinned first, then by the sort order, filtered by the search.
+    /// Selected hosts the search or a lack of flows would hide lead the list, as a filter that
+    /// cannot be seen looks like missing traffic.
     pub fn ordered(&mut self) -> &[String] {
         self.prepare_order();
         self.order()
@@ -208,12 +213,11 @@ impl HostList {
     pub fn prepare_order(&mut self) {
         self.order.get_or_insert_with(|| {
             let needle = self.search.trim().to_lowercase();
-            let mut hosts: Vec<String> = self
-                .stats
-                .keys()
-                .filter(|host| needle.is_empty() || host.to_lowercase().contains(&needle))
-                .cloned()
-                .collect();
+            let found = |host: &&String| {
+                self.stats.contains_key(*host)
+                    && (needle.is_empty() || host.to_lowercase().contains(&needle))
+            };
+            let mut hosts: Vec<String> = self.stats.keys().filter(found).cloned().collect();
             hosts.sort_by(|a, b| {
                 let pinned = self.pinned.contains(b).cmp(&self.pinned.contains(a));
                 pinned.then_with(|| match self.sort {
@@ -221,7 +225,11 @@ impl HostList {
                     HostSort::Recent => recency(&self.stats, b, a).then_with(|| a.cmp(b)),
                 })
             });
-            hosts
+            let hidden = self.selected.iter().filter(|host| !found(host));
+            let mut order: Vec<String> = hidden.cloned().collect();
+            order.sort_unstable();
+            order.append(&mut hosts);
+            order
         });
     }
 }
@@ -300,6 +308,22 @@ mod tests {
         assert_eq!(list.ordered(), ["old.test", "api.test", "new.test"]);
         list.set_search("NEW".into());
         assert_eq!(list.ordered(), ["new.test"]);
+    }
+
+    #[test]
+    fn a_selected_host_stays_listed_while_it_filters_the_table() {
+        let mut list = HostList::default();
+        list.observe(None, &row("a.test", 200, 1.0));
+        list.observe(None, &row("b.test", 200, 2.0));
+        list.click("a.test", false);
+        assert_eq!(list.ordered(), ["b.test", "a.test"]);
+        list.set_search("b.".into());
+        assert_eq!(list.ordered(), ["a.test", "b.test"]);
+        list.reset();
+        list.observe(None, &row("b.test", 200, 3.0));
+        assert_eq!(list.ordered(), ["a.test", "b.test"]);
+        list.clear_selection();
+        assert_eq!(list.ordered(), ["b.test"]);
     }
 
     #[test]

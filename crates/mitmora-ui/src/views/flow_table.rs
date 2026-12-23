@@ -15,7 +15,7 @@ use crate::theme::DesignTokens;
 use crate::views::flow_menu::{RowAction, apply_row_action, row_context_menu};
 use crate::views::system;
 use crate::views::widgets::{
-    centered_column, copy_field_row, pill_badge, row_divider, section_card,
+    centered_column, copy_field_row, pill_badge, row_divider, section_card, subtle_button,
 };
 
 /// Minimum width the URL column keeps before lower-priority columns are hidden.
@@ -101,6 +101,12 @@ pub(crate) fn show_flow_table(ui: &mut Ui, vm: &mut AppViewModel, tokens: &Desig
             );
             ui.add_space(6.0);
             ui.label(RichText::new(vm.i18n.t("flows-no-match")).color(tokens.text_muted));
+            if vm.hosts.selected_count() > 0 {
+                ui.add_space(10.0);
+                if subtle_button(ui, &vm.i18n.t("flows-show-all-hosts"), false, tokens).clicked() {
+                    vm.show_all_hosts();
+                }
+            }
         });
         return;
     }

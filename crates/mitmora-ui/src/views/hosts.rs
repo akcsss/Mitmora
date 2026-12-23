@@ -54,20 +54,12 @@ pub(crate) fn show_host_list(ui: &mut Ui, vm: &mut AppViewModel, tokens: &Design
         .auto_shrink([false, false])
         .show_rows(ui, ROW_HEIGHT, hosts.len(), |ui, range| {
             for host in &hosts[range] {
-                let Some(stats) = vm.hosts.stats(host) else {
-                    continue;
-                };
+                // A selected host is listed even if it has no flows (any more).
+                let stats = vm.hosts.stats(host);
+                let (flows, errors) = stats.map_or((0, 0), |stats| (stats.flows, stats.errors));
                 let selected = vm.hosts.is_selected(host);
                 let pinned = vm.hosts.is_pinned(host);
-                let resp = host_row(
-                    ui,
-                    host,
-                    stats.flows,
-                    stats.errors,
-                    selected,
-                    pinned,
-                    tokens,
-                );
+                let resp = host_row(ui, host, flows, errors, selected, pinned, tokens);
                 if resp.clicked() {
                     let toggle = ui.input(|i| i.modifiers.command);
                     clicked = Some((host.clone(), toggle));

@@ -300,6 +300,7 @@ toolbar-capture-tip = 切换新流量录制（Ctrl/Cmd+B）
 toolbar-copy-proxy = 点击复制代理地址
 filter-error = 过滤表达式有误
 flows-no-match = 没有符合当前筛选条件的请求
+flows-show-all-hosts = 显示全部域名
 empty-cert-hint = 设备通过代理访问证书安装页，安装并信任证书后即可解密 HTTPS
 badge-held = 已暂停
 badge-error = 错误

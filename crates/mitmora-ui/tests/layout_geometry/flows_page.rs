@@ -346,6 +346,33 @@ fn host_list_clicks_filter_the_table_and_delete_removes_the_selection() {
 }
 
 #[test]
+fn a_host_filter_is_never_hidden_and_the_empty_list_offers_to_end_it() {
+    let runtime = build_runtime();
+    let flow = |host: &str| flow_to(host, "/", 200, 1.0);
+    runtime.store().upsert(flow("a.test"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = harness_with(Arc::clone(&runtime), fake_host(dir.path().join("x.har")));
+    click_label(&mut harness, "a.test", egui::Modifiers::NONE);
+
+    // The flows are cleared, others arrive, and the user looks for their host.
+    runtime.clear();
+    runtime.store().upsert(flow("b.test"));
+    harness.state_mut().vm.hosts.set_search("b.".into());
+    harness.run_steps(4);
+    assert_eq!(harness.state().vm.visible.len(), 0);
+    let items = collect_items(&harness);
+    let filter = find(&items, "a.test").rect;
+    assert!(filter.bottom() <= find(&items, "b.test").rect.top());
+
+    let show_all = harness.state().vm.i18n.t("flows-show-all-hosts");
+    click_label(&mut harness, &show_all, egui::Modifiers::NONE);
+    assert_eq!(harness.state().vm.visible.len(), 1);
+    let items = collect_items(&harness);
+    assert!(find_all(&items, "a.test").is_empty());
+    assert!(find_all(&items, &show_all).is_empty());
+}
+
+#[test]
 fn har_files_dropped_on_the_window_are_imported() {
     let source = build_runtime();
     for i in 0..3 {

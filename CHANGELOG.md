@@ -7,6 +7,7 @@ All notable changes to Mitmora are documented in this file.
 ### Interface
 
 - The status bar only says that MCP is running. A click opens the settings with the address, which can now be selected there.
+- A host selected in the sidebar stays listed while it filters the table, also after the flows were cleared or while other hosts are searched. Before, the filter was still on but nowhere to be seen, and new traffic seemed to be missing. The empty list offers to show all hosts.
 
 ## [1.4.1] - 2026-12-23
 

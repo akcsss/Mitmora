@@ -306,6 +306,7 @@ toolbar-capture-tip = Start or stop recording new flows (Ctrl/Cmd+B)
 toolbar-copy-proxy = Click to copy the proxy address
 filter-error = Invalid filter expression
 flows-no-match = No requests match the current filters
+flows-show-all-hosts = Show all hosts
 empty-cert-hint = Open the certificate page through the proxy on each device, then install and trust it to decrypt HTTPS
 badge-held = HELD
 badge-error = ERR
