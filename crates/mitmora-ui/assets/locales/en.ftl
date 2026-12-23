@@ -151,6 +151,7 @@ detail-headers = Headers
 detail-body = Body
 detail-copy-body = Copy body
 detail-copy-headers = Copy headers
+detail-copy-query = Copy query
 detail-copy-base64 = Body copied as Base64
 detail-copy-prefix = Captured body prefix copied
 detail-copy-prefix-base64 = Captured body prefix copied as Base64

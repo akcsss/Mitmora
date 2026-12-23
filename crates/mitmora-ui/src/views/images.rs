@@ -283,7 +283,7 @@ pub(super) fn gallery(ui: &mut Ui, vm: &mut AppViewModel) -> bool {
     if let Some(id) = chosen {
         vm.image_gallery = false;
         vm.detail_tab = DetailTabId::Response;
-        vm.show_response_headers = false;
+        vm.response_part = None;
         vm.detail_cache.resp_view_id = "auto".into();
         vm.reveal_flow(id);
     }

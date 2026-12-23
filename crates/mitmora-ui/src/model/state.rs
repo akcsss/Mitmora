@@ -11,7 +11,7 @@ use mitmora_runtime::{
 };
 use tokio::sync::{broadcast, oneshot};
 
-use crate::extensions::{DetailTabId, FlowColumnId, UiActionId, UiExtensionRegistry};
+use crate::extensions::{DetailTabId, FlowColumnId, MessagePart, UiActionId, UiExtensionRegistry};
 use crate::i18n::{I18n, Locale};
 use crate::model::appearance::PluginTheme;
 use crate::model::capture::CaptureState;
@@ -254,8 +254,10 @@ pub struct AppViewModel {
     pub detail_tab: DetailTabId,
     /// Cached rendered request/response views for the selected flow.
     pub detail_cache: DetailCache,
-    pub(crate) show_request_headers: bool,
-    pub(crate) show_response_headers: bool,
+    /// Part of the request on display; unless one is chosen, the part with something to see.
+    pub(crate) request_part: Option<MessagePart>,
+    /// Part of the response on display, its body unless another one is chosen.
+    pub(crate) response_part: Option<MessagePart>,
     /// Large bodies of the selected flow being decoded and rendered off the UI thread.
     pub detail_jobs: crate::model::detail_jobs::DetailJobs,
     /// Available content view descriptors.
@@ -411,8 +413,8 @@ impl AppViewModel {
                 resp_view_id: "auto".into(),
                 ..Default::default()
             },
-            show_request_headers: false,
-            show_response_headers: false,
+            request_part: None,
+            response_part: None,
             content_views,
             draft: EditDraft::default(),
             templates: Default::default(),
@@ -821,8 +823,8 @@ impl AppViewModel {
         };
         let id = flow.id();
         if self.detail_cache.flow_id != Some(id) {
-            self.show_request_headers = false;
-            self.show_response_headers = false;
+            self.request_part = None;
+            self.response_part = None;
             self.detail_cache.captured = Default::default();
             self.detail_cache.req_rendered = None;
             self.detail_cache.resp_rendered = None;

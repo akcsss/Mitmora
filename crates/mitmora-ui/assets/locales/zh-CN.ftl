@@ -151,6 +151,7 @@ detail-headers = 头部
 detail-body = 包体
 detail-copy-body = 复制包体
 detail-copy-headers = 复制头部
+detail-copy-query = 复制参数
 detail-copy-base64 = 已将包体复制为 Base64
 detail-copy-prefix = 已复制保留的包体开头
 detail-copy-prefix-base64 = 已将保留的包体开头复制为 Base64

@@ -500,3 +500,61 @@ fn a_dns_flow_lists_the_answers_of_its_response() {
     let text = &found.expect("the DNS response line").text;
     assert!(text.contains("A 192.0.2.7"), "{text}");
 }
+
+#[test]
+fn the_request_shows_its_url_parameters_next_to_body_and_headers() {
+    let request = |path: &str, body: &str| {
+        let Flow::Http(mut http) = sample_flow() else {
+            unreachable!()
+        };
+        http.request.path = path.to_owned().into();
+        http.request.set_body(body.as_bytes().to_vec());
+        Flow::Http(http)
+    };
+    let listed = "/list?page=1&start=2026-12-21&name=%E6%B8%B8%E4%BE%A0&empty=";
+    for size in SIZES {
+        // Without a body there is nothing else to see.
+        let mut harness = message_harness(size, request(listed, ""), DetailTabId::Request);
+        let t = |harness: &Harness<'static, MitmoraApp>, key: &str| harness.state().vm.i18n.t(key);
+        let query = format!("{} (4)", t(&harness, "detail-tab-query"));
+        let items = collect_items(&harness);
+        assert_inside_window(&items, size);
+        for text in [&query, "page", "2026-12-21", "游侠", "empty"] {
+            find(&items, text);
+        }
+        let copy = t(&harness, "detail-copy-query");
+        harness.get_by_label(&copy).click();
+        harness.step();
+        let copied = harness.output().platform_output.commands.iter().any(|cmd| {
+            matches!(cmd, egui::OutputCommand::CopyText(text) if listed.ends_with(text.as_str()))
+        });
+        assert!(copied, "the query as it was sent");
+
+        // The choice of another part stays until another flow is selected.
+        let body = t(&harness, "detail-body");
+        harness.get_by_label(&body).click();
+        harness.run_steps(2);
+        find(&collect_items(&harness), &t(&harness, "detail-body-empty"));
+        let other = request(listed, "a body");
+        let id = other.id();
+        harness.state().vm.runtime().store().upsert(other);
+        harness.state_mut().vm.select_flow(Some(id));
+        harness.run_steps(4);
+        let items = collect_items(&harness);
+        find(&items, "a body");
+        assert_inside_window(&items, size);
+        harness.get_by_label(&query).click();
+        harness.run_steps(2);
+        find(&collect_items(&harness), "游侠");
+
+        let plain = message_harness(size, request("/list", ""), DetailTabId::Request);
+        let items = collect_items(&plain);
+        find(&items, &t(&plain, "detail-body-empty"));
+        let title = t(&plain, "detail-tab-query");
+        assert!(
+            !items
+                .iter()
+                .any(|item| item.text.starts_with(&format!("{title} (")))
+        );
+    }
+}

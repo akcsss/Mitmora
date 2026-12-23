@@ -7,10 +7,10 @@ use egui::{
     Align, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Stroke, TextEdit,
     TextFormat, Ui,
 };
-use mitmora_model::{Body, Headers, HttpFlow};
+use mitmora_model::{Body, Headers, HttpFlow, urlencoded};
 use mitmora_runtime::HttpPart;
 
-use crate::extensions::DetailTabId;
+use crate::extensions::{DetailTabId, MessagePart};
 use crate::model::state::format_headers_text;
 use crate::model::{AppViewModel, PLUGIN_VIEW_PREFIX, RenderedBody, format_duration, format_size};
 use crate::theme::DesignTokens;
@@ -146,17 +146,30 @@ fn show_message(
         (&http.request.headers, &http.request.body)
     };
 
-    let show_headers = ui
+    let (query, chosen) = if is_response {
+        (Vec::new(), vm.response_part)
+    } else {
+        (http.request.query(), vm.request_part)
+    };
+    let part = ui
         .horizontal(|ui| {
-            let show_headers = if is_response {
-                &mut vm.show_response_headers
-            } else {
-                &mut vm.show_request_headers
-            };
-            ui.selectable_value(show_headers, false, vm.i18n.t("detail-body"));
+            let mut part = MessagePart::on_display(chosen, !query.is_empty(), body.size() > 0);
+            let shown = part;
+            if !query.is_empty() {
+                let title = format!("{} ({})", vm.i18n.t("detail-tab-query"), query.len());
+                ui.selectable_value(&mut part, MessagePart::Query, title);
+            }
+            ui.selectable_value(&mut part, MessagePart::Body, vm.i18n.t("detail-body"));
             let title = format!("{} ({})", vm.i18n.t("detail-headers"), headers.len());
-            ui.selectable_value(show_headers, true, title);
-            let show_headers = *show_headers;
+            ui.selectable_value(&mut part, MessagePart::Headers, title);
+            if part != shown {
+                let chosen = if is_response {
+                    &mut vm.response_part
+                } else {
+                    &mut vm.request_part
+                };
+                *chosen = Some(part);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button(egui_phosphor::regular::DOWNLOAD_SIMPLE, |ui| {
                     for (part, label) in [
@@ -173,67 +186,90 @@ fn show_message(
                 })
                 .response
                 .on_hover_text(vm.i18n.t("payload-save"));
-                if show_headers {
-                    let copy = ui.add_enabled_ui(!headers.is_empty(), |ui| {
-                        subtle_button(ui, &vm.i18n.t("detail-copy-headers"), false, tokens)
-                    });
-                    if copy.inner.clicked() {
-                        ui.ctx().copy_text(format_headers_text(headers));
+                match part {
+                    MessagePart::Query => {
+                        let label = vm.i18n.t("detail-copy-query");
+                        if subtle_button(ui, &label, false, tokens).clicked() {
+                            let path = String::from_utf8_lossy(&http.request.path);
+                            let query = urlencoded::query_of(&path).unwrap_or_default();
+                            ui.ctx().copy_text(query.to_owned());
+                        }
                     }
-                } else {
-                    show_body_controls(ui, vm, headers, body, is_response, tokens);
+                    MessagePart::Body => {
+                        show_body_controls(ui, vm, headers, body, is_response, tokens);
+                    }
+                    MessagePart::Headers => {
+                        let copy = ui.add_enabled_ui(!headers.is_empty(), |ui| {
+                            subtle_button(ui, &vm.i18n.t("detail-copy-headers"), false, tokens)
+                        });
+                        if copy.inner.clicked() {
+                            ui.ctx().copy_text(format_headers_text(headers));
+                        }
+                    }
                 }
             });
-            show_headers
+            part
         })
         .inner;
     ui.add_space(4.0);
     let jump = vm.detail_matches.row_to_reveal.take();
-    if show_headers {
+    let rows = || {
         ScrollArea::vertical()
-            .id_salt(("message_headers", is_response))
+            .id_salt(("message_rows", is_response, part))
             .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
-            .show(ui, |ui| show_message_headers(ui, vm, headers, jump, tokens));
-    } else {
-        let stream = if is_response {
-            http.response.as_ref().is_some_and(|r| r.stream)
-        } else {
-            http.request.stream
-        };
-        if (body.len() as u64) < body.size() {
-            ui.colored_label(
-                tokens.warning_fg,
-                vm.i18n.t_text(
-                    "payload-prefix",
-                    &[
-                        ("kept", &format_size(body.len() as u64)),
-                        ("total", &format_size(body.size())),
-                    ],
-                ),
-            );
+    };
+    match part {
+        MessagePart::Query => {
+            rows().show(ui, |ui| {
+                for (key, value) in &query {
+                    kv_row_colored(ui, key, value, tokens.tok_key, tokens);
+                }
+            });
         }
-        if stream
-            || headers
-                .get_str("content-type")
-                .is_some_and(|t| t.starts_with("text/event-stream"))
-        {
-            let label = if http.error.is_some() {
-                "payload-stream-error"
-            } else if http.saved_in_progress {
-                "payload-stream-snapshot"
-            } else if http.live {
-                "payload-stream"
+        MessagePart::Headers => {
+            rows().show(ui, |ui| show_message_headers(ui, vm, headers, jump, tokens));
+        }
+        MessagePart::Body => {
+            let stream = if is_response {
+                http.response.as_ref().is_some_and(|r| r.stream)
             } else {
-                "payload-stream-done"
+                http.request.stream
             };
-            muted(
-                ui,
-                &vm.i18n
-                    .t_text(label, &[("kept", &format_size(body.len() as u64))]),
-                tokens,
-            );
+            if (body.len() as u64) < body.size() {
+                ui.colored_label(
+                    tokens.warning_fg,
+                    vm.i18n.t_text(
+                        "payload-prefix",
+                        &[
+                            ("kept", &format_size(body.len() as u64)),
+                            ("total", &format_size(body.size())),
+                        ],
+                    ),
+                );
+            }
+            if stream
+                || headers
+                    .get_str("content-type")
+                    .is_some_and(|t| t.starts_with("text/event-stream"))
+            {
+                let label = if http.error.is_some() {
+                    "payload-stream-error"
+                } else if http.saved_in_progress {
+                    "payload-stream-snapshot"
+                } else if http.live {
+                    "payload-stream"
+                } else {
+                    "payload-stream-done"
+                };
+                muted(
+                    ui,
+                    &vm.i18n
+                        .t_text(label, &[("kept", &format_size(body.len() as u64))]),
+                    tokens,
+                );
+            }
+            show_body_preview(ui, vm, is_response, jump, tokens);
         }
-        show_body_preview(ui, vm, is_response, jump, tokens);
     }
 }
 

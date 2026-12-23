@@ -192,6 +192,30 @@ pub enum DetailTabId {
     Plugin(u16),
 }
 
+/// Parts of a message, of which its detail tab shows one at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum MessagePart {
+    /// Parameters in the URL of a request.
+    Query,
+    /// The body in a content view.
+    Body,
+    /// The header fields.
+    Headers,
+}
+
+impl MessagePart {
+    /// The part to show of a message that has URL parameters or a body, or not. Without a choice
+    /// it is the body, unless there is nothing but parameters.
+    pub(crate) fn on_display(chosen: Option<Self>, has_query: bool, has_body: bool) -> Self {
+        match chosen {
+            None | Some(Self::Query) if !has_query => Self::Body,
+            Some(part) => part,
+            None if has_body => Self::Body,
+            None => Self::Query,
+        }
+    }
+}
+
 impl DetailTabId {
     /// All built-in detail tabs in display order.
     pub const ALL: &'static [Self] = &[

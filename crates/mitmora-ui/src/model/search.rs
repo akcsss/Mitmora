@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::matches::Judge;
 use super::{AppViewModel, QuickFilter, SortDirection};
-use crate::extensions::{DetailTabId, FlowColumnId};
+use crate::extensions::{DetailTabId, FlowColumnId, MessagePart};
 
 /// A deliberately saved search. Pinned hosts and table sort order are independent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,12 +194,20 @@ impl AppViewModel {
             _ => None,
         };
         self.detail_tab = match part {
-            SearchPart::RequestHeader(_) | SearchPart::RequestBody => {
-                self.show_request_headers = matches!(part, SearchPart::RequestHeader(_));
+            SearchPart::RequestHeader(_) => {
+                self.request_part = Some(MessagePart::Headers);
                 DetailTabId::Request
             }
-            SearchPart::ResponseHeader(_) | SearchPart::ResponseBody => {
-                self.show_response_headers = matches!(part, SearchPart::ResponseHeader(_));
+            SearchPart::RequestBody => {
+                self.request_part = Some(MessagePart::Body);
+                DetailTabId::Request
+            }
+            SearchPart::ResponseHeader(_) => {
+                self.response_part = Some(MessagePart::Headers);
+                DetailTabId::Response
+            }
+            SearchPart::ResponseBody => {
+                self.response_part = Some(MessagePart::Body);
                 DetailTabId::Response
             }
             SearchPart::WebSocket(_) => DetailTabId::WebSocket,

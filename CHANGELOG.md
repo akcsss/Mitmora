@@ -8,6 +8,7 @@ All notable changes to Mitmora are documented in this file.
 
 - Korean text shows instead of boxes, in the Korean language pack as well as in captured traffic: a system font for Korean is loaded when the one for Chinese lacks its characters.
 - A damaged system font is passed over instead of ending the program at its start.
+- The Request tab lists the parameters of the URL next to body and headers, and opens with them when the request has no body.
 
 ## [1.4.0] - 2026-12-22
 
