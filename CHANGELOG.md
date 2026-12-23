@@ -4,6 +4,8 @@ All notable changes to Mitmora are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-23
+
 ### Interface
 
 - Korean text shows instead of boxes, in the Korean language pack as well as in captured traffic: a system font for Korean is loaded when the one for Chinese lacks its characters.
