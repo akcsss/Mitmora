@@ -1,12 +1,14 @@
 //! One editor for intercepted flows and replay, including draft-only export.
 
 use egui::{FontId, RichText, TextBuffer, TextEdit, TextFormat, Ui, text::LayoutJob};
+use mitmora_model::urlencoded;
 use mitmora_runtime::ExportFormat;
 
 use crate::model::{AppViewModel, draft::ReadOnly, format_size};
 use crate::theme::DesignTokens;
 
 use super::detail::{card, muted};
+use super::detail_tabs::kv_rows;
 
 pub(super) fn show(ui: &mut Ui, vm: &mut AppViewModel, response: bool, tokens: &DesignTokens) {
     if vm.draft.flow_id.is_none() {
@@ -43,6 +45,13 @@ pub(super) fn show(ui: &mut Ui, vm: &mut AppViewModel, response: bool, tokens: &
                 field(ui, &mut draft.url, 1, expand, tokens);
             }
         });
+        let query = urlencoded::query_of(&draft.url).map_or_else(Vec::new, urlencoded::parse_pairs);
+        if !response && !query.is_empty() {
+            let title = format!("{} ({})", vm.i18n.t("detail-tab-query"), query.len());
+            egui::CollapsingHeader::new(title)
+                .id_salt("edit_query")
+                .show(ui, |ui| kv_rows(ui, &query, tokens));
+        }
         if !response && let Some(fields) = &mut draft.parts {
             for (index, headers) in fields.iter_mut().enumerate() {
                 ui.label(format!("#{}", index + 1));

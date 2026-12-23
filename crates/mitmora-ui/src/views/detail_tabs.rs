@@ -1,5 +1,5 @@
-//! Per-tab bodies of the flow detail inspector: overview, request/response (headers +
-//! syntax-highlighted body or edit form), cookies, query, timeline, TLS, WebSocket and diff.
+//! Per-tab bodies of the flow detail inspector: overview, request/response (URL parameters,
+//! headers + syntax-highlighted body or edit form), cookies, timeline, TLS, WebSocket and diff.
 
 use egui::scroll_area::ScrollSource;
 use egui::text::LayoutJob;
@@ -28,7 +28,6 @@ pub(crate) fn show_http_detail(
         DetailTabId::Request => show_message(ui, vm, http, false, tokens),
         DetailTabId::Response => show_message(ui, vm, http, true, tokens),
         DetailTabId::Cookies => show_cookies(ui, vm, http, tokens),
-        DetailTabId::Query => show_query(ui, vm, http, tokens),
         DetailTabId::Timeline => show_timeline(ui, vm, http, tokens),
         DetailTabId::Tls => show_tls(ui, vm, http, tokens),
         DetailTabId::WebSocket => super::websocket::show(ui, vm, http, tokens),
@@ -220,11 +219,7 @@ fn show_message(
     };
     match part {
         MessagePart::Query => {
-            rows().show(ui, |ui| {
-                for (key, value) in &query {
-                    kv_row_colored(ui, key, value, tokens.tok_key, tokens);
-                }
-            });
+            rows().show(ui, |ui| kv_rows(ui, &query, tokens));
         }
         MessagePart::Headers => {
             rows().show(ui, |ui| show_message_headers(ui, vm, headers, jump, tokens));
@@ -506,11 +501,6 @@ fn show_cookies(ui: &mut Ui, vm: &AppViewModel, http: &HttpFlow, tokens: &Design
     }
 }
 
-fn show_query(ui: &mut Ui, vm: &AppViewModel, http: &HttpFlow, tokens: &DesignTokens) {
-    let params = http.request.query();
-    kv_card(ui, vm, &vm.i18n.t("detail-tab-query"), &params, tokens);
-}
-
 fn kv_card(
     ui: &mut Ui,
     vm: &AppViewModel,
@@ -522,10 +512,14 @@ fn kv_card(
         if items.is_empty() {
             muted(ui, &vm.i18n.t("detail-none"), tokens);
         }
-        for (key, value) in items {
-            kv_row_colored(ui, key, value, tokens.tok_key, tokens);
-        }
+        kv_rows(ui, items, tokens);
     });
+}
+
+pub(super) fn kv_rows(ui: &mut Ui, items: &[(String, String)], tokens: &DesignTokens) {
+    for (key, value) in items {
+        kv_row_colored(ui, key, value, tokens.tok_key, tokens);
+    }
 }
 
 fn show_timeline(ui: &mut Ui, vm: &AppViewModel, http: &HttpFlow, tokens: &DesignTokens) {

@@ -558,3 +558,32 @@ fn the_request_shows_its_url_parameters_next_to_body_and_headers() {
         );
     }
 }
+
+#[test]
+fn a_request_being_edited_shows_the_parameters_of_the_edited_url() {
+    let Flow::Http(mut http) = sample_flow() else {
+        unreachable!()
+    };
+    http.request.path = "/list?page=1&name=%E6%B8%B8%E4%BE%A0".into();
+    let mut harness = message_harness((1320.0, 840.0), Flow::Http(http), DetailTabId::Request);
+    harness.state_mut().vm.editing_selected = true;
+    harness.run_steps(3);
+    let title = harness.state().vm.i18n.t("detail-tab-query");
+    harness.get_by_label(&format!("{title} (2)")).click();
+    harness.run_steps(20);
+    find(&collect_items(&harness), "游侠");
+    harness.state_mut().vm.draft.url.push_str("&size=50");
+    harness.run_steps(3);
+    let items = collect_items(&harness);
+    for text in [&format!("{title} (3)"), "size", "50"] {
+        find(&items, text);
+    }
+    harness.state_mut().vm.draft.url = "https://mitmora.com/list".into();
+    harness.run_steps(3);
+    let items = collect_items(&harness);
+    assert!(
+        !items
+            .iter()
+            .any(|item| item.text.starts_with(&format!("{title} (")))
+    );
+}

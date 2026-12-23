@@ -169,15 +169,13 @@ impl FlowColumnId {
 pub enum DetailTabId {
     /// Summary, marker, comment and quick actions.
     Overview,
-    /// Request headers + contentview body + edit mode.
+    /// URL parameters, headers + contentview body + edit mode.
     #[default]
     Request,
     /// Response headers + contentview body + edit mode.
     Response,
     /// Parsed request & response cookies.
     Cookies,
-    /// Parsed URL query string parameters.
-    Query,
     /// Timing waterfall (connect / TLS / TTFB / total).
     Timeline,
     /// Client/Server connection and TLS/ClientHello details.
@@ -223,7 +221,6 @@ impl DetailTabId {
         Self::Response,
         Self::WebSocket,
         Self::Cookies,
-        Self::Query,
         Self::Timeline,
         Self::Tls,
         Self::Rules,
@@ -238,7 +235,6 @@ impl DetailTabId {
             Self::Request => "detail-tab-request",
             Self::Response => "detail-tab-response",
             Self::Cookies => "detail-tab-cookies",
-            Self::Query => "detail-tab-query",
             Self::Timeline => "detail-tab-timeline",
             Self::Tls => "detail-tab-tls",
             Self::WebSocket => "detail-tab-websocket",
