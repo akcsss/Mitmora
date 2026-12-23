@@ -332,11 +332,29 @@ fn show_body_controls(
             ui.selectable_value(&mut chosen, view.key.clone(), name);
         }
     });
+    let image = crate::model::images::is_image(headers);
     let copy = ui.add_enabled_ui(!body.is_empty() && !vm.detail_jobs.copy_pending(), |ui| {
-        subtle_button(ui, &vm.i18n.t("detail-copy-body"), false, tokens)
+        let label = if image {
+            "images-copy"
+        } else {
+            "detail-copy-body"
+        };
+        subtle_button(ui, &vm.i18n.t(label), false, tokens)
     });
     if copy.inner.clicked() {
         vm.copy_http_body(headers, body);
+    }
+    if image {
+        let enabled = !body.is_empty() && vm.can_save_files();
+        let save = ui.add_enabled_ui(enabled, |ui| {
+            subtle_button(ui, &vm.i18n.t("images-save-as"), false, tokens)
+        });
+        if save.inner.clicked() {
+            match vm.selected_flow.filter(|_| is_response) {
+                Some(id) => vm.save_image(id),
+                None => vm.save_http_part(is_response, HttpPart::Decoded),
+            }
+        }
     }
     if chosen != current_id {
         vm.set_content_view(is_response, chosen);

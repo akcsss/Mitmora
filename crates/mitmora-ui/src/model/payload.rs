@@ -133,7 +133,7 @@ impl AppViewModel {
     }
 }
 
-fn extension(headers: &Headers, part: HttpPart) -> &'static str {
+pub(super) fn extension(headers: &Headers, part: HttpPart) -> &'static str {
     if part == HttpPart::Stored
         && let Some(value) = headers.get_str("content-encoding")
     {
@@ -158,10 +158,62 @@ fn extension(headers: &Headers, part: HttpPart) -> &'static str {
         "image/gif" => "gif",
         "image/webp" => "webp",
         "image/bmp" => "bmp",
+        "image/svg+xml" => "svg",
+        "image/avif" => "avif",
+        "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
         "application/json" => "json",
         "application/protobuf" | "application/x-protobuf" => "pb",
         "text/plain" | "text/event-stream" => "txt",
         _ => "bin",
+    }
+}
+
+/// Normalizes a file name suggested by a plugin or a server into a safe single file name
+/// component, without path traversal, control characters and reserved Windows device names.
+pub(crate) fn safe_file_name(raw: &str) -> Option<String> {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|&c| {
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .take(128)
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_owned();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return None;
+    }
+    let stem = cleaned.split('.').next().unwrap_or(&cleaned);
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if reserved {
+        Some(format!("_{cleaned}"))
+    } else {
+        Some(cleaned)
     }
 }
 

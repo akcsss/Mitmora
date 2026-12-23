@@ -5,6 +5,7 @@ use mitmora_runtime::{FlowService, PluginId, ServiceError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::model::payload::safe_file_name;
 use crate::model::{ActivePage, AppViewModel};
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,7 +85,7 @@ fn read_save_file(value: &Value) -> Result<(String, Vec<u8>), &'static str> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     const INVALID: &str = "plugin-file-invalid";
     let file = SaveFile::deserialize(value).map_err(|_| INVALID)?;
-    let name = sanitize_suggested_filename(&file.name).ok_or(INVALID)?;
+    let name = safe_file_name(&file.name).ok_or(INVALID)?;
     let bytes = match (file.text, file.base64) {
         (Some(text), None) => text.into_bytes(),
         (None, Some(base64)) => STANDARD.decode(base64.trim()).map_err(|_| INVALID)?,
@@ -94,55 +95,6 @@ fn read_save_file(value: &Value) -> Result<(String, Vec<u8>), &'static str> {
         return Err("plugin-file-too-large");
     }
     Ok((name, bytes))
-}
-
-/// Normalizes a plugin-suggested file name into a safe single file name component, rejecting
-/// path traversal, control characters and reserved Windows device names.
-fn sanitize_suggested_filename(raw: &str) -> Option<String> {
-    let base = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
-    let cleaned: String = base
-        .chars()
-        .filter(|&c| {
-            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-        })
-        .take(128)
-        .collect();
-    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_owned();
-    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
-        return None;
-    }
-    let stem = cleaned.split('.').next().unwrap_or(&cleaned);
-    let upper = stem.to_ascii_uppercase();
-    let reserved = matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    );
-    if reserved {
-        Some(format!("plugin-{cleaned}"))
-    } else {
-        Some(cleaned)
-    }
 }
 
 pub(super) struct ActionResult {

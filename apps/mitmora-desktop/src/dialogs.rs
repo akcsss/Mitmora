@@ -69,7 +69,9 @@ fn show(request: FileDialogRequest) -> Vec<PathBuf> {
             .pick_file()
             .into_iter()
             .collect(),
-        FileDialogRequest::OpenPluginFolder => base_dialog().pick_folder().into_iter().collect(),
+        FileDialogRequest::OpenPluginFolder | FileDialogRequest::SaveFolder => {
+            base_dialog().pick_folder().into_iter().collect()
+        }
         FileDialogRequest::SaveFile { file_name } => {
             let mut dialog = base_dialog().set_file_name(&file_name);
             if let Some((_, extension)) = file_name.rsplit_once('.') {

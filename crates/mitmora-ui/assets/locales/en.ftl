@@ -659,6 +659,20 @@ file-save-failed = Could not save the file
 
 images-gallery = Image gallery
 images-list = List
+images-select-all = Select all
+images-select-none = Clear selection
+images-save-selected = { $count ->
+    [one] Save the selected image…
+   *[other] Save { $count } selected images…
+}
+images-save-as = Save as…
+images-copy = Copy image
+images-copy-url = Copy image address
+images-show-in-list = Show in list
+images-copied = Image copied
+images-copy-failed = This image cannot be copied; use "Save as"
+images-saved = Saved { $saved } images to { $folder }
+images-saved-partly = Saved { $saved } images to { $folder }; { $failed } were incomplete or could not be written
 payload-save = Save as…
 payload-stored = Stored body
 payload-decoded = Decoded body

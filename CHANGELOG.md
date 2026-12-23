@@ -6,6 +6,8 @@ All notable changes to Mitmora are documented in this file.
 
 ### Interface
 
+- The image gallery shows even tiles and can save images: "Save as" in the context menu for one, check boxes, Ctrl, Shift and "Select all" for several, which go into a folder under the names of their URLs without replacing files. A click shows the details beside the gallery instead of leaving it.
+- Images are copied as images instead of Base64, in the gallery and in the details, where they can be saved, too.
 - The status bar only says that MCP is running. A click opens the settings with the address, which can now be selected there.
 - A host selected in the sidebar stays listed while it filters the table, also after the flows were cleared or while other hosts are searched. Before, the filter was still on but nowhere to be seen, and new traffic seemed to be missing. The empty list offers to show all hosts.
 

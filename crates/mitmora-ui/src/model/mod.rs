@@ -10,6 +10,7 @@ pub mod files;
 pub mod flow_row;
 pub(crate) mod groups;
 pub mod hosts;
+pub(crate) mod images;
 pub(crate) mod json_tree;
 mod matches;
 pub(crate) mod payload;

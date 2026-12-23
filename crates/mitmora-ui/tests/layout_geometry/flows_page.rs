@@ -373,6 +373,95 @@ fn a_host_filter_is_never_hidden_and_the_empty_list_offers_to_end_it() {
 }
 
 #[test]
+fn images_are_picked_in_the_gallery_and_saved_into_a_folder() {
+    let runtime = build_runtime();
+    let mut ids = Vec::new();
+    for (i, path) in ["/a/logo.png", "/b/logo.png", "/c/photo", "/d/cut.png"]
+        .into_iter()
+        .enumerate()
+    {
+        let Flow::Http(mut http) = flow_to("img.test", path, 200, 1.0 + i as f64) else {
+            unreachable!()
+        };
+        let response = http.response.as_mut().unwrap();
+        response.headers = Headers::new();
+        response.headers.append("Content-Type", "image/png");
+        response.set_body(vec![i as u8; 4]);
+        if path == "/d/cut.png" {
+            response.body = Body::Truncated {
+                prefix: vec![0].into(),
+                size: 9,
+            };
+        }
+        ids.push(http.id);
+        runtime.store().upsert(Flow::Http(http));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("logo.png"), "mine").unwrap();
+    let host = fake_host(dir.path().to_path_buf());
+    let mut harness = harness_with(runtime, Arc::clone(&host));
+    let t = |harness: &Harness<'static, MitmoraApp>, key: &str| harness.state().vm.i18n.t(key);
+    harness
+        .state_mut()
+        .vm
+        .set_quick_filter(mitmora_ui::QuickFilter::Image);
+    harness.run_steps(2);
+    let gallery = t(&harness, "images-gallery");
+    click_label(&mut harness, &gallery, egui::Modifiers::NONE);
+
+    // Looking at an image keeps the gallery open.
+    let tile = |harness: &Harness<'static, MitmoraApp>, path: &str| {
+        let items = collect_items(harness);
+        let tile = items.iter().find(|item| item.text.ends_with(path));
+        tile.unwrap_or_else(|| panic!("no tile for {path}")).rect
+    };
+    let first = tile(&harness, "/a/logo.png");
+    click_with(&mut harness, first.center(), egui::Modifiers::NONE);
+    assert_eq!(harness.state().vm.selected_flow, Some(ids[0]));
+    tile(&harness, "/b/logo.png");
+
+    // The check box adds to the selection without changing the details; Shift takes a range.
+    let corner = egui::vec2(17.0, 17.0);
+    let last = tile(&harness, "/d/cut.png");
+    harness.event(egui::Event::PointerMoved(last.min + corner));
+    harness.run_steps(2);
+    click_with(&mut harness, last.min + corner, egui::Modifiers::SHIFT);
+    assert_eq!(harness.state().vm.selection.len(), 4);
+    assert_eq!(harness.state().vm.selected_flow, Some(ids[0]));
+
+    harness.state_mut().vm.save_selected_images();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    harness.run_steps(2);
+    while harness.state().vm.files.busy() {
+        assert!(std::time::Instant::now() < deadline);
+        harness.run_steps(1);
+    }
+    assert_eq!(
+        *host.requests.lock().unwrap(),
+        [FileDialogRequest::SaveFolder]
+    );
+    let read = |name: &str| std::fs::read(dir.path().join(name)).ok();
+    assert_eq!(
+        read("logo.png").as_deref(),
+        Some(&b"mine"[..]),
+        "not replaced"
+    );
+    assert_eq!(read("logo (2).png"), Some(vec![0; 4]));
+    assert_eq!(read("logo (3).png"), Some(vec![1; 4]));
+    assert_eq!(read("photo.png"), Some(vec![2; 4]));
+    assert_eq!(read("cut.png"), None, "only its beginning was kept");
+    let toast = harness.state().vm.i18n.t_text(
+        "images-saved-partly",
+        &[
+            ("saved", "3"),
+            ("failed", "1"),
+            ("folder", &dir.path().display().to_string()),
+        ],
+    );
+    assert_eq!(harness.state().vm.toasts.latest(), Some(toast.as_str()));
+}
+
+#[test]
 fn har_files_dropped_on_the_window_are_imported() {
     let source = build_runtime();
     for i in 0..3 {

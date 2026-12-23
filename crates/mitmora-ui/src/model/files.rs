@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
 
+use super::images::{SavedImages, save_images};
 use super::payload::SaveData;
 use mitmora_runtime::{
     BatchFormat, BatchReport, FlowBatch, FlowFileFormat, FlowFileImportSummary, FlowService,
@@ -63,6 +64,8 @@ pub enum FileDialogRequest {
     OpenPluginArchive,
     /// Choose a plugin directory (installed, or loaded in place in development mode).
     OpenPluginFolder,
+    /// Choose a folder to save several files in.
+    SaveFolder,
     /// Choose where to save an arbitrary file.
     SaveFile {
         /// Suggested file name.
@@ -128,6 +131,7 @@ enum FileWork {
     ExportSessions(Vec<String>),
     ImportFavorite,
     Save(SaveData),
+    SaveImages(Vec<Arc<mitmora_model::Flow>>),
     Load(LoadTarget),
     Export(FlowBatch, BatchFormat),
     PluginExport(FlowBatch, PluginExporter),
@@ -140,6 +144,7 @@ enum FileWork {
 enum Outcome {
     Favorite(Result<(), ServiceError>),
     Saved(Result<String, ServiceError>),
+    SavedImages(SavedImages),
     Loaded(LoadTarget, Result<Vec<u8>, String>),
     Exported(Result<BatchReport, ServiceError>),
     Imported(Vec<Result<FlowFileImportSummary, ServiceError>>),
@@ -396,6 +401,13 @@ impl AppViewModel {
         self.files.dialog = Some(FileDialogRequest::SaveFile { file_name });
     }
 
+    pub(super) fn save_into_folder(&mut self, images: Vec<Arc<mitmora_model::Flow>>) {
+        if !self.files.busy() {
+            self.files.pending = Some(Pending::Work(FileWork::SaveImages(images)));
+            self.files.dialog = Some(FileDialogRequest::SaveFolder);
+        }
+    }
+
     /// Imports files dropped onto the window, each through Mitmora or the plugin that knows its
     /// format, one format after the other. A dropped plugin package opens its permission
     /// preview on the Plugins page.
@@ -616,6 +628,9 @@ impl AppViewModel {
                             .ok_or_else(|| ServiceError::new("no_file", "no path selected"))
                             .and_then(|path| data.write(&runtime, path)),
                     ),
+                    FileWork::SaveImages(images) => {
+                        Outcome::SavedImages(save_images(&runtime, images, &paths[0]))
+                    }
                     FileWork::Export(export, format) => Outcome::Exported(
                         paths
                             .first()
@@ -668,6 +683,21 @@ impl AppViewModel {
                 true,
                 format!("{} · {}", self.i18n.t("file-save-failed"), err.message),
             ),
+            Outcome::SavedImages(images) => {
+                let key = match images.failed {
+                    0 => "images-saved",
+                    _ => "images-saved-partly",
+                };
+                let message = self.i18n.t_text(
+                    key,
+                    &[
+                        ("saved", &images.saved.to_string()),
+                        ("failed", &images.failed.to_string()),
+                        ("folder", &images.folder),
+                    ],
+                );
+                (images.failed > 0, message)
+            }
             Outcome::Exported(Ok(report)) => (
                 false,
                 self.i18n.t_text(

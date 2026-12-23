@@ -81,7 +81,8 @@ pub(crate) fn show_flows_page(ctx: &egui::Context, vm: &mut AppViewModel, tokens
             bottom: 0,
         }))
         .show(ctx, |ui| {
-            if vm.quick_filter == crate::model::QuickFilter::Image && views::images::gallery(ui, vm)
+            if vm.quick_filter == crate::model::QuickFilter::Image
+                && views::images::gallery(ui, vm, tokens)
             {
                 return;
             }

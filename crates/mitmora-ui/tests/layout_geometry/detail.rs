@@ -199,6 +199,49 @@ fn binary_response_copies_the_retained_prefix_as_base64() {
 }
 
 #[test]
+fn an_image_is_copied_as_an_image_and_can_be_saved_from_the_details() {
+    let Flow::Http(mut http) = sample_flow() else {
+        unreachable!()
+    };
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([90, 80, 220, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let response = http.response.as_mut().unwrap();
+    response.headers = Headers::new();
+    response.headers.append("Content-Type", "image/png");
+    response.set_body(png.into_inner());
+    for size in SIZES {
+        let flow = Flow::Http(http.clone());
+        let mut harness = message_harness(size, flow, DetailTabId::Response);
+        let t = |key: &str| harness.state().vm.i18n.t(key);
+        let (copy, save) = (t("images-copy"), t("images-save-as"));
+        let items = collect_items(&harness);
+        assert_inside_window(&items, size);
+        find(&items, &save);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, &copy)
+            .click();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let copied = loop {
+            harness.step();
+            let commands = &harness.output().platform_output.commands;
+            let image = commands.iter().find_map(|command| match command {
+                egui::OutputCommand::CopyImage(image) => Some(image.size),
+                egui::OutputCommand::CopyText(text) => panic!("copied as text: {text}"),
+                _ => None,
+            });
+            if let Some(size) = image {
+                break size;
+            }
+            assert!(std::time::Instant::now() < deadline, "never copied");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(copied, [3, 2]);
+    }
+}
+
+#[test]
 fn a_long_body_uses_the_available_height_below_the_message_controls() {
     let Flow::Http(mut http) = sample_flow() else {
         unreachable!()

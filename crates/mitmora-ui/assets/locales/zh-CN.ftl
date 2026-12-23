@@ -647,6 +647,17 @@ file-save-failed = 无法保存文件
 
 images-gallery = 图片缩略图
 images-list = 列表
+images-select-all = 全选
+images-select-none = 取消选择
+images-save-selected = 保存选中的 { $count } 张…
+images-save-as = 另存为…
+images-copy = 复制图片
+images-copy-url = 复制图片地址
+images-show-in-list = 在列表中查看
+images-copied = 已复制图片
+images-copy-failed = 无法复制这张图片，请使用「另存为」
+images-saved = 已保存 { $saved } 张图片到 { $folder }
+images-saved-partly = 已保存 { $saved } 张图片到 { $folder }，另有 { $failed } 张内容不完整或无法写入
 payload-save = 另存为…
 payload-stored = 原始正文
 payload-decoded = 解码后正文

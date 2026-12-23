@@ -12,6 +12,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mitmora_model::{Body, Flow, FlowId, Headers};
 use mitmora_runtime::{FlowService, InspectedBody, Runtime, SearchMatches};
 
+use crate::model::images::{decode_image, is_image};
 use crate::model::state::AppViewModel;
 use crate::model::view_rows::RenderedBody;
 
@@ -46,10 +47,14 @@ pub struct DetailJobs {
     copy: Option<mpsc::Receiver<BodyCopy>>,
 }
 
-struct BodyCopy {
-    text: String,
-    binary: bool,
-    truncated: bool,
+enum BodyCopy {
+    Text {
+        text: String,
+        binary: bool,
+        truncated: bool,
+    },
+    /// `None` if the image cannot be decoded.
+    Image(Option<egui::ColorImage>),
 }
 
 impl std::fmt::Debug for DetailResult {
@@ -118,6 +123,7 @@ fn expands(headers: &Headers, body: &Body) -> bool {
 }
 
 impl AppViewModel {
+    /// Copies a body: images as such, text as text and anything else as Base64.
     pub(crate) fn copy_http_body(&mut self, headers: &Headers, body: &Body) {
         if self.detail_jobs.copy_pending() || body.is_empty() {
             return;
@@ -129,15 +135,24 @@ impl AppViewModel {
             .name("mitmora-copy-body".into())
             .spawn(move || {
                 let bytes = runtime.decode_body(&headers, &body);
-                let (text, binary) = match std::str::from_utf8(&bytes) {
-                    Ok(text) if !text.contains('\0') => (text.to_owned(), false),
-                    _ => (STANDARD.encode(&bytes), true),
+                let copy = match std::str::from_utf8(&bytes) {
+                    // SVG images are text, too.
+                    Ok(text) if !text.contains('\0') => BodyCopy::Text {
+                        text: text.to_owned(),
+                        binary: false,
+                        truncated: body.is_truncated(),
+                    },
+                    _ if is_image(&headers) => {
+                        let image = decode_image(&bytes, u32::MAX);
+                        BodyCopy::Image(image.map(|(pixels, _, _)| pixels))
+                    }
+                    _ => BodyCopy::Text {
+                        text: STANDARD.encode(&bytes),
+                        binary: true,
+                        truncated: body.is_truncated(),
+                    },
                 };
-                let _ = tx.send(BodyCopy {
-                    text,
-                    binary,
-                    truncated: body.is_truncated(),
-                });
+                let _ = tx.send(copy);
             });
         match job {
             Ok(_) => self.detail_jobs.copy = Some(rx),
@@ -147,22 +162,34 @@ impl AppViewModel {
         }
     }
 
-    pub(crate) fn poll_body_copy(&mut self) -> Option<String> {
+    pub(crate) fn poll_body_copy(&mut self) -> Option<egui::OutputCommand> {
         let result = self.detail_jobs.copy.as_ref()?.try_recv();
         if matches!(result, Err(mpsc::TryRecvError::Empty)) {
             return None;
         }
         self.detail_jobs.copy = None;
         match result {
-            Ok(copy) if !copy.text.is_empty() => {
-                let key = match (copy.truncated, copy.binary) {
+            Ok(BodyCopy::Image(Some(image))) => {
+                self.notify(self.i18n.t("images-copied"));
+                Some(egui::OutputCommand::CopyImage(image))
+            }
+            Ok(BodyCopy::Image(None)) => {
+                self.notify_error(self.i18n.t("images-copy-failed"));
+                None
+            }
+            Ok(BodyCopy::Text {
+                text,
+                binary,
+                truncated,
+            }) if !text.is_empty() => {
+                let key = match (truncated, binary) {
                     (true, true) => "detail-copy-prefix-base64",
                     (true, false) => "detail-copy-prefix",
                     (false, true) => "detail-copy-base64",
                     (false, false) => "mcp-copied",
                 };
                 self.notify(self.i18n.t(key));
-                Some(copy.text)
+                Some(egui::OutputCommand::CopyText(text))
             }
             _ => {
                 self.notify_error(self.i18n.t("detail-copy-failed"));
