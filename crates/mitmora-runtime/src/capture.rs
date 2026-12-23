@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fmt, fs};
 
 use bytes::Bytes;
-use mitmora_capture::{CaptureServer, CapturedConnection, WireGuardKeys, system_dns_endpoint};
+use mitmora_capture::{
+    CaptureServer, CapturedConnection, WireGuardKeys, is_wireguard_dns, system_dns_endpoint,
+};
 use mitmora_model::{
     ClientConn, Flow, FlowError, ProcessInfo, ServerConn, TcpMessage, TransportFlow,
 };
@@ -17,11 +19,13 @@ use mitmora_store::FlowStore;
 use tokio::net::{UdpSocket, lookup_host};
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::dns::{UnknownName, hosts_file_answer};
 use crate::local_pages::LocalPages;
 use crate::service::{ServiceError, SystemService as _};
 use crate::{FlowRecording, Runtime};
 
-const WIREGUARD_DNS: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 53);
+/// How long this computer may look for a name its DNS server does not know.
+const SYSTEM_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const UDP_RECORD_LIMIT: usize = 1024 * 1024;
 const MAX_CAPTURE_CONNECTIONS: usize = 512;
@@ -269,8 +273,40 @@ fn process_info(process: Option<mitmora_capture::CapturedProcess>) -> Option<Pro
     })
 }
 
+/// What a WireGuard client's virtual resolver knows besides the DNS server it asks.
+struct KnownNames<'a> {
+    pages: &'a LocalPages,
+    /// This computer's hosts file, read for each query so that edits apply at once. `None` when
+    /// the user chose a DNS server instead of resolving names like this computer.
+    hosts: Option<PathBuf>,
+}
+
+impl KnownNames<'_> {
+    async fn answer(&self, packet: &[u8]) -> Option<Vec<u8>> {
+        if let Some(answer) = self.pages.answer(packet) {
+            return Some(answer);
+        }
+        let hosts = tokio::fs::read(self.hosts.as_deref()?).await.ok()?;
+        hosts_file_answer(packet, &String::from_utf8_lossy(&hosts))
+    }
+
+    /// The response to send instead of one that says a name does not exist, if this computer
+    /// finds it after all. The system has more to ask than its first DNS server, such as those
+    /// of its other networks while a VPN is up.
+    async fn correct(&self, response: &[u8]) -> Option<Vec<u8>> {
+        self.hosts.as_ref()?;
+        let unknown = UnknownName::from_response(response)?;
+        // The final dot keeps the system from trying the name in its own domain.
+        let lookup = lookup_host((format!("{}.", unknown.name), 0));
+        let found = tokio::time::timeout(SYSTEM_LOOKUP_TIMEOUT, lookup).await;
+        let addresses: Vec<_> = found.ok()?.ok()?.map(|address| address.ip()).collect();
+        unknown.corrected(&addresses)
+    }
+}
+
 #[derive(Clone)]
 struct DatagramRecorder {
+    proxy: Proxy,
     admission: Arc<crate::recording::Admission>,
     store: Arc<FlowStore>,
     recording: Option<Arc<FlowRecording>>,
@@ -291,6 +327,7 @@ async fn connect_udp(endpoint: SocketAddr) -> std::io::Result<UdpSocket> {
 impl DatagramRecorder {
     fn new(runtime: &Runtime) -> Self {
         Self {
+            proxy: runtime.proxy.clone(),
             admission: Arc::clone(&runtime.admission),
             store: Arc::clone(&runtime.store),
             recording: runtime.recording.clone(),
@@ -320,16 +357,23 @@ impl DatagramRecorder {
             self.store.upsert(snapshot(&flow, dns));
         }
         let resolver = matches!(route, CaptureRoute::WireGuard)
-            && destination == SocketAddr::new(WIREGUARD_DNS.into(), 53);
-        // The WireGuard client's virtual resolver answers local pages itself and forwards the
-        // rest to the system's DNS server, which may be missing (offline).
-        let (endpoint, local) = if resolver {
-            (system_dns_endpoint(), Some(&self.local_pages))
+            && destination.port() == 53
+            && is_wireguard_dns(destination.ip());
+        // The WireGuard client's virtual resolver answers local pages itself. It asks the DNS
+        // server the user chose for the rest, or else resolves names like this computer does:
+        // with the hosts file and the system's DNS server, which may be missing (offline).
+        let (endpoint, known) = if resolver {
+            let chosen = self.proxy.current_options().dns_server;
+            let known = KnownNames {
+                pages: &self.local_pages,
+                hosts: chosen.is_none().then(mitmora_platform::hosts_file),
+            };
+            (chosen.or_else(system_dns_endpoint), Some(known))
         } else {
             (Some(destination), None)
         };
         let result = self
-            .relay(&mut connection, &mut flow, endpoint, dns, local, closing)
+            .relay(&mut connection, &mut flow, endpoint, dns, known, closing)
             .await;
         flow.live = false;
         flow.client_conn.timestamp_end = Some(now());
@@ -344,14 +388,14 @@ impl DatagramRecorder {
     }
 
     /// Relays datagrams until idle or cancelled. The upstream socket is opened with the first
-    /// datagram that `local` does not answer, so local answers need no network at all.
+    /// datagram that `known` does not answer, so those answers need no network at all.
     async fn relay(
         &self,
         connection: &mut CapturedConnection,
         flow: &mut TransportFlow,
         endpoint: Option<SocketAddr>,
         dns: bool,
-        local: Option<&LocalPages>,
+        known: Option<KnownNames<'_>>,
         closing: Closing,
     ) -> std::io::Result<()> {
         enum Event {
@@ -378,7 +422,11 @@ impl DatagramRecorder {
             match event {
                 Event::Stop | Event::Client(None) => break,
                 Event::Client(Some(packet)) => {
-                    if let Some(answer) = local.and_then(|pages| pages.answer(&packet)) {
+                    let answer = match &known {
+                        Some(known) => known.answer(&packet).await,
+                        None => None,
+                    };
+                    if let Some(answer) = answer {
                         self.keep(flow, true, packet, dns);
                         connection.stream.send_packet(answer.clone())?;
                         self.keep(flow, false, answer, dns);
@@ -403,7 +451,12 @@ impl DatagramRecorder {
                     self.keep(flow, true, packet, dns);
                 }
                 Event::Server(read) => {
-                    let packet = bytes[..read?].to_vec();
+                    let mut packet = bytes[..read?].to_vec();
+                    if let Some(known) = &known
+                        && let Some(corrected) = known.correct(&packet).await
+                    {
+                        packet = corrected;
+                    }
                     connection.stream.send_packet(packet.clone())?;
                     self.keep(flow, false, packet, dns);
                 }
@@ -497,6 +550,32 @@ mod tests {
         check_dns_relay(Some(upstream)).await;
     }
 
+    #[tokio::test]
+    async fn edits_of_the_hosts_file_apply_to_the_next_query() {
+        let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hosts");
+        let known = KnownNames {
+            pages: &runtime.local_pages,
+            hosts: Some(path.clone()),
+        };
+        let mut query = Message::query();
+        query.add_query(Query::query(
+            Name::from_ascii("m.mitmora.test.").unwrap(),
+            RecordType::A,
+        ));
+        let packet = query.to_vec().unwrap();
+        assert_eq!(known.answer(&packet).await, None, "no hosts file");
+        for address in ["192.0.2.7", "192.0.2.8"] {
+            // Comments are often written in the legacy encoding of the system.
+            let mut hosts = b"# \xb2\xe2\xca\xd4\r\n".to_vec();
+            hosts.extend_from_slice(format!("{address} m.mitmora.test\r\n").as_bytes());
+            fs::write(&path, hosts).unwrap();
+            let answer = Message::from_vec(&known.answer(&packet).await.unwrap()).unwrap();
+            assert_eq!(answer.answers[0].data.to_string(), address);
+        }
+    }
+
     async fn check_dns_relay(upstream: Option<UdpSocket>) {
         let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
         let recorder = DatagramRecorder::new(&runtime);
@@ -517,7 +596,7 @@ mod tests {
             let mut connection = source.accept().await.unwrap();
             let mut flow = TransportFlow::new(
                 ClientConn::new(connection.peer, connection.destination, now()),
-                ServerConn::new(Some((WIREGUARD_DNS.to_string(), 53))),
+                ServerConn::new(Some(("198.19.0.53".into(), 53))),
                 now(),
             );
             let (closer, closing) = closing();
@@ -526,7 +605,10 @@ mod tests {
                 &mut flow,
                 endpoint,
                 true,
-                Some(&recorder.local_pages),
+                Some(KnownNames {
+                    pages: &recorder.local_pages,
+                    hosts: None,
+                }),
                 closing,
             );
             let exchange = async {

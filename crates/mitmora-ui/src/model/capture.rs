@@ -33,6 +33,9 @@ struct ListenerTask {
     rx: oneshot::Receiver<Result<ModeStatus, ServiceError>>,
 }
 
+/// The option with the DNS server of WireGuard devices.
+const DNS_SERVER: &str = "dns_server";
+
 /// Default WireGuard listen port (same as mitmproxy).
 pub const DEFAULT_WIREGUARD_PORT: u16 = 51820;
 
@@ -128,8 +131,21 @@ pub(crate) struct DeviceSelection {
     pub(crate) target: Option<(String, u16)>,
 }
 
+/// The DNS server of connected devices while it is being chosen.
+#[derive(Debug)]
+pub(crate) struct DnsServerDraft {
+    /// Whether to use `address` instead of resolving names like this computer.
+    pub(crate) custom: bool,
+    pub(crate) address: String,
+    /// `address` was refused.
+    pub(crate) invalid: bool,
+    /// The dialog just opened.
+    pub(crate) focus: bool,
+}
+
 /// Settings → Capture state.
 pub struct CaptureState {
+    pub(crate) dns_draft: Option<DnsServerDraft>,
     pub(crate) diagnostics: Option<DeviceSelection>,
     /// Selected WireGuard listen address; `None` until LAN addresses are known.
     pub wg_bind: Option<WireGuardBind>,
@@ -170,6 +186,7 @@ impl CaptureState {
     /// Initial state for `runtime`.
     pub fn new(runtime: &Runtime) -> Self {
         Self {
+            dns_draft: None,
             diagnostics: None,
             wg_bind: None,
             wg_port: DEFAULT_WIREGUARD_PORT.to_string(),
@@ -235,6 +252,44 @@ impl AppViewModel {
     pub fn capture_running(&self, kind: CaptureKind) -> bool {
         self.capture_mode(kind)
             .is_some_and(|m| m.state == ModeState::Running)
+    }
+
+    /// The DNS server chosen for WireGuard devices; `None` resolves names like this computer.
+    pub fn dns_server(&self) -> Option<String> {
+        let option = self.options.iter().find(|option| option.name == DNS_SERVER);
+        option
+            .map(|option| option.value.display_text())
+            .filter(|server| !server.is_empty())
+    }
+
+    /// Opens the dialog that chooses the DNS server.
+    pub fn edit_dns_server(&mut self) {
+        let server = self.dns_server();
+        self.capture.dns_draft = Some(DnsServerDraft {
+            custom: server.is_some(),
+            address: server.unwrap_or_default(),
+            invalid: false,
+            focus: true,
+        });
+    }
+
+    /// Applies the choice. Returns `false` if it has to be corrected.
+    pub(crate) fn apply_dns_server(&mut self, draft: &mut DnsServerDraft) -> bool {
+        let address = if draft.custom {
+            draft.address.trim()
+        } else {
+            ""
+        };
+        draft.invalid = draft.custom && address.is_empty()
+            || self
+                .runtime()
+                .set_option(DNS_SERVER, vec![address.to_owned()], false)
+                .is_err();
+        if draft.invalid {
+            return false;
+        }
+        self.option_applied(DNS_SERVER);
+        true
     }
 
     /// Selected WireGuard bind address, defaulting to the primary LAN address.

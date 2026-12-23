@@ -15,6 +15,7 @@ pub const MCP_RESTRICTED_OPTIONS: &[&str] = &[
     "upstream_proxy",
     "ssl_insecure",
     "upstream_auth",
+    "dns_server",
     "validate_inbound_headers",
     "map_local",
 ];

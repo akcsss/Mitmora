@@ -597,6 +597,17 @@ fn option_metas(
             "HTTP Basic or SOCKS5 credentials for the upstream proxy.",
         ),
         item(
+            "dns_server",
+            OptionGroup::Proxy,
+            OptionKind::OptionalString,
+            OptionValue::OptionalString(opts.dns_server.map(|server| match server.port() {
+                53 => server.ip().to_string(),
+                _ => server.to_string(),
+            })),
+            OptionValue::OptionalString(None),
+            "DNS server for WireGuard clients. Leave empty to resolve names like this computer, with its hosts file and DNS server.",
+        ),
+        item(
             "ssl_insecure",
             OptionGroup::Tls,
             OptionKind::Bool,

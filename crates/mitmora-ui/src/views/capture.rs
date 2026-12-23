@@ -16,8 +16,8 @@ use crate::views::dropdown::drop_down;
 use crate::views::process_picker::show_process_picker;
 use crate::views::system::{SystemAction, badge, copy_row};
 use crate::views::widgets::{
-    banner, primary_button, row_divider, section_card, status_dot, subtle_button, toggle_switch,
-    two_col_row,
+    banner, primary_button, row_divider, section_card, split_row, status_dot, subtle_button,
+    toggle_switch, two_col_row,
 };
 
 /// Largest side length of the drawn QR code, quiet zone included.
@@ -42,6 +42,8 @@ pub(crate) enum CaptureAction {
     CopyConfig,
     /// Open (`true`) or close the client QR code dialog.
     ShowQr(bool),
+    /// Open the dialog with the DNS server of connected devices.
+    EditDns,
 }
 
 /// Temp-memory flag: the client QR code dialog is open.
@@ -61,6 +63,7 @@ pub(crate) fn apply_action(ctx: &egui::Context, vm: &mut AppViewModel, action: C
             }
         }
         CaptureAction::ShowQr(open) => ctx.data_mut(|d| d.insert_temp(qr_open_id(), open)),
+        CaptureAction::EditDns => vm.edit_dns_server(),
     }
 }
 
@@ -477,44 +480,195 @@ fn field_value(ui: &mut Ui, label: &str, tokens: &DesignTokens, value: impl FnOn
     value(ui);
 }
 
-/// The live WireGuard endpoint (green dot: running) with the button that opens the client QR
-/// code, lined up with the proxy address row of the LAN card beside it.
+/// The live WireGuard endpoint (green dot: running) and the DNS server of connected devices,
+/// with the button that opens the client QR code. Lined up with the proxy address row of the LAN
+/// card beside it; the DNS server gets a line of its own where the card is too narrow for both.
 fn endpoint_row(
     ui: &mut Ui,
     vm: &AppViewModel,
     mode: &ModeStatus,
     tokens: &DesignTokens,
 ) -> Option<CaptureAction> {
+    const DOT_WIDTH: f32 = 14.0;
+    const COLUMN_GAP: f32 = 24.0;
     let show = format!("{} {}", icons::QR_CODE, vm.i18n.t("capture-wg-show-qr"));
     let has_config = vm.capture.client_qr().is_some();
-    two_col_row(
+    let address = endpoint_text(vm, mode);
+    let dns = dns_text(vm, value_height(ui), tokens);
+    let width = |ui: &Ui, job| ui.painter().layout_job(job).size().x.ceil();
+    let mono = egui::FontId::monospace(13.0);
+    let address_job =
+        egui::text::LayoutJob::simple_singleline(address.clone(), mono, tokens.text_primary);
+    let endpoint_width = width(ui, address_job) + DOT_WIDTH;
+    let dns_width = width(ui, dns.clone());
+    let button_font = egui::TextStyle::Button.resolve(ui.style());
+    let button_job =
+        egui::text::LayoutJob::simple_singleline(show.clone(), button_font, tokens.on_accent);
+    let button_width = width(ui, button_job) + 2.0 * ui.spacing().button_padding.x + 4.0;
+    let columns = endpoint_width + COLUMN_GAP + dns_width;
+    let one_row = ui.available_width() >= columns + 16.0 + button_width;
+
+    let mut action = None;
+    let show_qr = two_col_row(
         ui,
-        130.0,
+        button_width,
         |ui| {
-            field_value(ui, &vm.i18n.t("capture-wg-endpoint"), tokens, |ui| {
-                // As tall as the text alone (not a full control row), like the LAN address.
-                let font = egui::FontId::monospace(13.0);
-                let size = vec2(ui.available_width(), ui.fonts_mut(|f| f.row_height(&font)));
-                let row = egui::Layout::left_to_right(egui::Align::Center);
-                ui.allocate_ui_with_layout(size, row, |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    status_dot(ui, tokens.status_2xx);
-                    let text = RichText::new(endpoint_text(vm, mode))
-                        .monospace()
-                        .size(13.0)
-                        .color(tokens.text_primary);
-                    ui.add(egui::Label::new(text).truncate().selectable(true));
-                });
-            });
+            let endpoint = |ui: &mut Ui| endpoint_value(ui, vm, &address, tokens);
+            if !one_row {
+                return endpoint(ui);
+            }
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            split_row(
+                ui,
+                endpoint_width,
+                COLUMN_GAP,
+                0.0,
+                layout,
+                endpoint,
+                |ui| {
+                    field_value(ui, &vm.i18n.t("capture-wg-dns"), tokens, |ui| {
+                        action = dns_value(ui, vm, dns.clone());
+                    });
+                },
+            );
         },
         |ui| {
-            let button = ui
-                .add_enabled_ui(has_config, |ui| primary_button(ui, &show, tokens))
+            ui.add_enabled_ui(has_config, |ui| primary_button(ui, &show, tokens))
                 .inner
-                .on_disabled_hover_text(vm.i18n.t("capture-wg-no-config"));
-            button.clicked().then_some(CaptureAction::ShowQr(true))
+                .on_disabled_hover_text(vm.i18n.t("capture-wg-no-config"))
+                .clicked()
         },
-    )
+    );
+    if !one_row {
+        ui.add_space(tokens.spacing_sm);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let label = RichText::new(vm.i18n.t("capture-wg-dns")).size(12.0);
+            ui.label(label.color(tokens.text_muted));
+            action = dns_value(ui, vm, dns);
+        });
+    }
+    action.or(show_qr.then_some(CaptureAction::ShowQr(true)))
+}
+
+fn endpoint_value(ui: &mut Ui, vm: &AppViewModel, address: &str, tokens: &DesignTokens) {
+    field_value(ui, &vm.i18n.t("capture-wg-endpoint"), tokens, |ui| {
+        value_line(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            status_dot(ui, tokens.status_2xx);
+            let text = RichText::new(address)
+                .monospace()
+                .size(13.0)
+                .color(tokens.text_primary);
+            ui.add(egui::Label::new(text).truncate().selectable(true));
+        });
+    });
+}
+
+/// A line as tall as its text alone (not a full control row), like the LAN address.
+fn value_line(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let size = vec2(ui.available_width(), value_height(ui));
+    let line = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, line, add_contents);
+}
+
+fn value_height(ui: &Ui) -> f32 {
+    ui.fonts_mut(|fonts| fonts.row_height(&egui::FontId::monospace(13.0)))
+}
+
+/// The DNS server of connected devices, followed by a pencil, on a line as high as `line_height`
+/// whatever the fonts.
+fn dns_text(vm: &AppViewModel, line_height: f32, tokens: &DesignTokens) -> egui::text::LayoutJob {
+    // The icon stays in the proportional font: the monospace one has no icon glyphs.
+    let proportional = egui::FontId::proportional(13.0);
+    let (server, font) = match vm.dns_server() {
+        Some(server) => (server, egui::FontId::monospace(13.0)),
+        None => (vm.i18n.t("capture-wg-dns-default"), proportional.clone()),
+    };
+    let format = |font, color| egui::TextFormat {
+        line_height: Some(line_height),
+        valign: egui::Align::Center,
+        ..egui::TextFormat::simple(font, color)
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&server, 0.0, format(font, tokens.text_primary));
+    let pencil = format(proportional, tokens.text_muted);
+    job.append(icons::PENCIL_SIMPLE, 6.0, pencil);
+    job
+}
+
+/// `text` from [`dns_text`], which opens the dialog on a click.
+fn dns_value(ui: &mut Ui, vm: &AppViewModel, text: egui::text::LayoutJob) -> Option<CaptureAction> {
+    let label = egui::Label::new(text).truncate().sense(Sense::click());
+    let response = ui
+        .add(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(vm.i18n.t("dns-server-edit"));
+    response.widget_info(|| {
+        let server = vm.dns_server();
+        let server = server.unwrap_or_else(|| vm.i18n.t("capture-wg-dns-default"));
+        let label = format!("{} {server}", vm.i18n.t("capture-wg-dns"));
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+    });
+    response.clicked().then_some(CaptureAction::EditDns)
+}
+
+/// The dialog that chooses the DNS server of connected devices, on any page.
+pub(crate) fn show_dns_dialog(ctx: &egui::Context, vm: &mut AppViewModel, tokens: &DesignTokens) {
+    let Some(mut draft) = vm.capture.dns_draft.take() else {
+        return;
+    };
+    let t = &vm.i18n;
+    let window = dialog::dialog(ctx, "dns-server", 400.0, tokens, |ui| {
+        dialog::title(ui, &t.t("dns-server-title"), tokens);
+        dialog::note(ui, t.t("dns-server-note"), tokens);
+        ui.add_space(tokens.spacing_md);
+        ui.radio_value(&mut draft.custom, false, t.t("dns-server-default"));
+        ui.add_space(tokens.spacing_sm);
+        let custom = ui.radio_value(&mut draft.custom, true, t.t("dns-server-custom"));
+        ui.add_space(tokens.spacing_sm);
+        // Below the text of its radio button.
+        let indent = ui.spacing().icon_width + ui.spacing().icon_spacing;
+        let field = TextEdit::singleline(&mut draft.address)
+            .id_salt("dns-server-address")
+            .hint_text("192.168.1.1")
+            .margin(Margin::symmetric(8, 5))
+            .desired_width(f32::INFINITY);
+        let field = ui
+            .horizontal(|ui| {
+                ui.add_space(indent);
+                ui.add(field).labelled_by(custom.id)
+            })
+            .inner;
+        if custom.clicked() || std::mem::take(&mut draft.focus) && draft.custom {
+            field.request_focus();
+        }
+        // Going to the field is choosing it.
+        draft.custom |= field.gained_focus() || field.changed();
+        if draft.invalid && draft.custom {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(indent);
+                ui.colored_label(tokens.error_fg, t.t("dns-server-invalid"));
+            });
+        }
+        let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        dialog::actions(ui, tokens, |ui| {
+            if primary_button(ui, &t.t("settings-apply"), tokens).clicked() || enter {
+                return Some(true);
+            }
+            let cancel = subtle_button(ui, &t.t("plugin-cancel"), false, tokens);
+            cancel.clicked().then_some(false)
+        })
+    });
+    let done = match window.inner {
+        Some(true) => vm.apply_dns_server(&mut draft),
+        Some(false) => true,
+        None => window.should_close(),
+    };
+    if !done {
+        vm.capture.dns_draft = Some(draft);
+    }
 }
 
 /// The client QR code dialog, open only on request while WireGuard runs. It carries the

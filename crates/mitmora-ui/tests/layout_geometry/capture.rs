@@ -160,6 +160,87 @@ fn wireguard_buttons_start_and_stop_without_changing_the_bind_picker() {
     }
 }
 
+#[test]
+fn the_dns_server_of_wireguard_clients_changes_while_it_runs() {
+    use mitmora_runtime::OptionService;
+
+    for size in [(1322.0, 840.0), (960.0, 480.0), (760.0, 600.0)] {
+        let (mut app, fx) = capture_app();
+        app.vm.modes.push(ModeStatus {
+            spec: "wireguard@192.168.1.20:51820".into(),
+            state: ModeState::Running,
+            listen_addr: Some(SocketAddr::from(([192, 168, 1, 20], 51820))),
+        });
+        let t = |key: &str| app.vm.i18n.t(key);
+        let row = |server: &str| format!("{} {server}", t("capture-wg-dns"));
+        let default = row(&t("capture-wg-dns-default"));
+        let chosen_row = row("192.0.2.105");
+        let (title, custom, invalid, apply) = (
+            t("dns-server-title"),
+            t("dns-server-custom"),
+            t("dns-server-invalid"),
+            t("settings-apply"),
+        );
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(size.0, size.1))
+            .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+        harness.run_steps(4);
+        let chosen = || {
+            let option = fx.runtime.get_option("dns_server").unwrap();
+            option.value.display_text()
+        };
+        let click = |harness: &mut Harness<'static, MitmoraApp>, label: &str| {
+            harness.get_by_label(label).click();
+            harness.run_steps(3);
+        };
+        // On the line of the endpoint where the card has the room, so that both cards keep
+        // their height, and right below it otherwise.
+        let items = collect_items(&harness);
+        let endpoint = find(&items, "192.168.1.20:51820").rect;
+        let server = items.iter().find(|item| item.text.starts_with(&default));
+        let server = server.expect("the DNS server").rect;
+        let below = server.center().y - endpoint.center().y;
+        let room = size.0 != 960.0;
+        assert!(
+            if room {
+                below.abs() < 4.0
+            } else {
+                (20.0..40.0).contains(&below)
+            },
+            "{size:?}: {endpoint:?} {server:?}"
+        );
+
+        click(&mut harness, &default);
+        // The label leads to the field, which chooses its option.
+        click(&mut harness, &custom);
+        harness.event(egui::Event::Text("dns.mitmora.com".into()));
+        harness.run_steps(2);
+        click(&mut harness, &apply);
+        // Not an address: the text stays to be corrected, and nothing changes.
+        let items = collect_items(&harness);
+        assert_inside_window(&items, size);
+        find(&items, &invalid);
+        assert_eq!(chosen(), "");
+
+        click(&mut harness, &custom);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.event(egui::Event::Text("192.0.2.105".into()));
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert_eq!(chosen(), "192.0.2.105", "{size:?}");
+        assert!(item(&harness, &title).is_none(), "{size:?}");
+
+        // Leaving the dialog changes nothing.
+        click(&mut harness, &chosen_row);
+        assert!(item(&harness, &title).is_some(), "{size:?}");
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        assert!(item(&harness, &title).is_none(), "{size:?}");
+        assert_eq!(chosen(), "192.0.2.105", "{size:?}");
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Dismiss {
     Escape,

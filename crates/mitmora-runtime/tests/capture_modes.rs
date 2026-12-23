@@ -87,44 +87,21 @@ async fn wireguard_datagrams_reach_the_original_destination_and_are_recorded() {
 
 #[tokio::test]
 async fn wireguard_resolver_answers_the_certificate_page_locally() {
-    use hickory_proto::op::{Message, Query};
-    use hickory_proto::rr::{Name, RecordType};
+    use hickory_proto::op::Message;
+    use hickory_proto::rr::RecordType;
 
     timeout(Duration::from_secs(8), async {
         let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
-        let spec = "wireguard@127.0.0.1:0";
-        let status = runtime.start_mode(spec).await.unwrap();
-        let config = runtime.wireguard_client_config(spec).unwrap();
-        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        client.connect(status.listen_addr.unwrap()).await.unwrap();
-        let mut tunnel = client_tunnel(&config);
-        handshake(&client, &mut tunnel).await;
-        let (mut wire, mut scratch) = ([0; 4096], [0; 4096]);
+        let (client, mut tunnel) = connected_client(&runtime).await;
 
         for (id, name, kind, expected) in [
             (1, "c.mitmora.com.", RecordType::A, Some("198.18.0.1")),
             (2, "MITMORA.local.", RecordType::A, Some("198.18.0.1")),
             (3, "c.mitmora.com.", RecordType::AAAA, None),
         ] {
-            let mut query = Message::query();
-            query.metadata.id = id;
-            query.metadata.recursion_desired = true;
-            query.add_query(Query::query(Name::from_ascii(name).unwrap(), kind));
-            let packet = udp_packet(([10, 0, 0, 53], 53).into(), &query.to_vec().unwrap());
-            let TunnResult::WriteToNetwork(encrypted) = tunnel.encapsulate(&packet, &mut scratch)
-            else {
-                panic!("WireGuard client did not establish a session");
-            };
-            client.send(encrypted).await.unwrap();
-            let answer = loop {
-                let len = client.recv(&mut wire).await.unwrap();
-                if let TunnResult::WriteToTunnelV4(packet, _) =
-                    tunnel.decapsulate(None, &wire[..len], &mut scratch)
-                {
-                    let header = usize::from(packet[0] & 0x0f) * 4;
-                    break Message::from_vec(&packet[header + 8..]).unwrap();
-                }
-            };
+            let query = dns_query(id, name, kind);
+            send_query(&client, &mut tunnel, [198, 19, 0, 53], &query, 49152).await;
+            let answer = Message::from_vec(&receive(&client, &mut tunnel).await).unwrap();
             assert_eq!(answer.metadata.id, id);
             let data: Vec<_> = answer.answers.iter().map(|r| r.data.to_string()).collect();
             assert_eq!(
@@ -148,6 +125,119 @@ async fn wireguard_resolver_answers_the_certificate_page_locally() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn wireguard_clients_use_the_chosen_dns_server_from_the_next_query_on() {
+    use hickory_proto::rr::RecordType;
+    use mitmora_runtime::OptionService;
+
+    timeout(Duration::from_secs(8), async {
+        let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+        let (client, mut tunnel) = connected_client(&runtime).await;
+        // Chosen while the tunnel is up, and changed again: no restart, no new QR code.
+        for id in [1, 2] {
+            let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let address = server.local_addr().unwrap().to_string();
+            runtime
+                .set_option("dns_server", vec![address], false)
+                .unwrap();
+            let query = dns_query(id, "m.mitmora.test.", RecordType::A);
+            send_query(&client, &mut tunnel, [198, 19, 0, 53], &query, 49152 + id).await;
+            let mut packet = [0; 512];
+            let (len, peer) = server.recv_from(&mut packet).await.unwrap();
+            assert_eq!(&packet[..len], query);
+            packet[2] |= 0x80;
+            packet[3] = 3;
+            server.send_to(&packet[..len], peer).await.unwrap();
+            assert_eq!(receive(&client, &mut tunnel).await, &packet[..len]);
+        }
+        // Names are searched as they read, not as they are encoded.
+        assert_eq!(runtime.count(Some("~dns")).unwrap(), 2);
+        for flow in runtime.list(Some("~dns"), 0, 5).unwrap() {
+            assert!(runtime.matches_text(&flow, "m.mitmora.test"));
+            assert!(runtime.matches_text(&flow, "non-existent domain"));
+            assert!(!runtime.matches_text(&flow, "other.mitmora.test"));
+        }
+        runtime.stop_all_modes().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn devices_set_up_with_an_earlier_version_still_resolve_names() {
+    use hickory_proto::rr::RecordType;
+
+    timeout(Duration::from_secs(8), async {
+        let runtime = Runtime::build(RuntimeConfig::default()).unwrap();
+        let config = "wireguard@127.0.0.1:0";
+        let (client, mut tunnel) = connected_client(&runtime).await;
+        let config = runtime.wireguard_client_config(config).unwrap();
+        assert!(config.contains("Address = 198.19.0.1/32\nDNS = 198.19.0.53\n"));
+        for (id, server) in [(1, [198, 19, 0, 53]), (2, [10, 0, 0, 53])] {
+            let query = dns_query(id, "c.mitmora.com.", RecordType::A);
+            send_query(&client, &mut tunnel, server, &query, 49152).await;
+            let answer = decode_dns(&receive(&client, &mut tunnel).await).unwrap();
+            assert_eq!(answer.answers[0].data, "198.18.0.1", "{server:?}");
+        }
+        runtime.stop_all_modes().await;
+    })
+    .await
+    .unwrap();
+}
+
+/// Starts WireGuard on a free port and connects a client to it.
+async fn connected_client(runtime: &Runtime) -> (UdpSocket, Tunn) {
+    let spec = "wireguard@127.0.0.1:0";
+    let status = runtime.start_mode(spec).await.unwrap();
+    let mut tunnel = client_tunnel(&runtime.wireguard_client_config(spec).unwrap());
+    let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    client.connect(status.listen_addr.unwrap()).await.unwrap();
+    handshake(&client, &mut tunnel).await;
+    (client, tunnel)
+}
+
+fn dns_query(id: u16, name: &str, kind: hickory_proto::rr::RecordType) -> Vec<u8> {
+    use hickory_proto::op::{Message, Query};
+
+    let mut query = Message::query();
+    query.metadata.id = id;
+    query.metadata.recursion_desired = true;
+    let name = hickory_proto::rr::Name::from_ascii(name).unwrap();
+    query.add_query(Query::query(name, kind));
+    query.to_vec().unwrap()
+}
+
+/// Sends a query through the tunnel.
+async fn send_query(
+    client: &UdpSocket,
+    tunnel: &mut Tunn,
+    server: [u8; 4],
+    query: &[u8],
+    source_port: u16,
+) {
+    let mut packet = udp_packet((server, 53).into(), query);
+    packet[20..22].copy_from_slice(&source_port.to_be_bytes());
+    let mut scratch = [0; 4096];
+    let TunnResult::WriteToNetwork(encrypted) = tunnel.encapsulate(&packet, &mut scratch) else {
+        panic!("WireGuard client did not establish a session");
+    };
+    client.send(encrypted).await.unwrap();
+}
+
+/// The payload of the next datagram that arrives through the tunnel.
+async fn receive(client: &UdpSocket, tunnel: &mut Tunn) -> Vec<u8> {
+    let (mut wire, mut scratch) = ([0; 4096], [0; 4096]);
+    loop {
+        let len = client.recv(&mut wire).await.unwrap();
+        if let TunnResult::WriteToTunnelV4(packet, _) =
+            tunnel.decapsulate(None, &wire[..len], &mut scratch)
+        {
+            let header = usize::from(packet[0] & 0x0f) * 4;
+            return packet[header + 8..].to_vec();
+        }
+    }
 }
 
 async fn handshake(client: &UdpSocket, tunnel: &mut Tunn) {
@@ -273,7 +363,7 @@ fn udp_packet(destination: SocketAddr, payload: &[u8]) -> Vec<u8> {
     packet[2..4].copy_from_slice(&len.to_be_bytes());
     packet[8] = 64;
     packet[9] = 17;
-    packet[12..16].copy_from_slice(&[10, 0, 0, 1]);
+    packet[12..16].copy_from_slice(&[198, 19, 0, 1]);
     packet[16..20].copy_from_slice(&ip.octets());
 
     let mut sum: u32 = packet[..20]

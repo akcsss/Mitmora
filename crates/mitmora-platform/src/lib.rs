@@ -36,7 +36,7 @@ pub use elevation::{Elevation, UnsupportedElevation, default_elevation};
 pub use error::PlatformError;
 pub use files::{create_secret_file, replace_file, replace_file_unsynced};
 pub use fonts::{FontDiscovery, FontFile, SystemFonts, WritingSystem};
-pub use net_info::{NetInfo, SystemNetInfo};
+pub use net_info::{NetInfo, SystemNetInfo, hosts_file};
 pub use process_owner::{ConnectionProcess, tcp_client_process};
 pub use single_instance::{SingleInstanceGuard, SingleInstanceOutcome};
 pub use system_proxy::{

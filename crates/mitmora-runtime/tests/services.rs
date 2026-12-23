@@ -327,6 +327,7 @@ fn settings_reject_invalid_edits_without_losing_applied_values() {
         ("ignore_hosts", "^localhost:443$", "["),
         ("allow_hosts", "^example:443$", "["),
         ("tcp_hosts", "^localhost:1234$", "["),
+        ("dns_server", "192.0.2.1:5353", "dns.mitmora.com"),
         ("intercept", "~d localhost", "~("),
         ("modify_headers", "/~q/X-Rule/added", "broken"),
         ("block_list", "/~u blocked/403", "broken"),

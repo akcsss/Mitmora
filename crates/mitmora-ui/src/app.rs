@@ -303,6 +303,8 @@ impl MitmoraApp {
             views::sessions::show(ctx, &mut self.vm, &tokens);
         } else if self.vm.recording_editor.is_some() {
             views::recording::editor(ctx, &mut self.vm, &tokens);
+        } else if self.vm.capture.dns_draft.is_some() {
+            views::capture::show_dns_dialog(ctx, &mut self.vm, &tokens);
         } else if self.vm.flow_review.is_some() {
             views::flow_review::show(ctx, &mut self.vm, &tokens);
         } else if self.vm.capture.diagnostics.is_some() {

@@ -60,7 +60,7 @@ pub use plugins::catalog::{CatalogPlugin, DownloadedArchive, PluginCatalog, Repo
 /// The official registry enabled by the desktop application.
 pub const OFFICIAL_PLUGIN_REPOSITORY: &str =
     "https://raw.githubusercontent.com/nomukii/Mitmora-Plugins/main/index.json";
-pub use mitmora_capture::CaptureProcess;
+pub use mitmora_capture::{CaptureProcess, is_wireguard_dns};
 pub use mitmora_formats::mitm::read_flow as read_mitm_flow;
 #[cfg(windows)]
 pub use mitmora_platform::show_native_window;

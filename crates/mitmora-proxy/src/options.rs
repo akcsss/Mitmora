@@ -2,6 +2,7 @@
 //! `addons/proxyserver.py` (v12.2.3, MIT) so that `--set key=value` works the same way.
 
 use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr};
 
 use crate::error::Error;
 use crate::mode::{Mode, ModeSpec, ServerSpec, Transport};
@@ -51,6 +52,9 @@ pub struct Options {
     /// Upstream proxy endpoint that [`Self::upstream_auth`] is bound to. When set, credentials
     /// are sent only to this exact proxy and never leaked to another listener's upstream.
     pub upstream_auth_server: Option<ServerSpec>,
+    /// DNS server that resolves names for WireGuard clients; `None` resolves them like this
+    /// computer does, with its hosts file and DNS server.
+    pub dns_server: Option<SocketAddr>,
     /// Do not verify upstream server certificates.
     pub ssl_insecure: bool,
     /// Connect to the server before answering the client's TLS handshake, so the generated
@@ -86,6 +90,7 @@ impl Default for Options {
             upstream_proxy: None,
             upstream_auth: None,
             upstream_auth_server: None,
+            dns_server: None,
             ssl_insecure: false,
             upstream_cert: true,
             websocket: true,
@@ -162,6 +167,7 @@ impl Options {
                 self.upstream_auth = Some(value.to_owned());
                 self.upstream_auth_server = self.default_auth_target();
             }
+            "dns_server" => self.dns_server = optional_dns_server(name, value)?,
             "upstream_cert" => self.upstream_cert = boolean()?,
             "store_streamed_bodies" => self.store_streamed_bodies = boolean()?,
             "websocket" => self.websocket = boolean()?,
@@ -302,6 +308,22 @@ fn optional_size(name: &str, value: &str) -> Result<Option<u64>, Error> {
         .ok_or_else(|| invalid(name, "not a size"))
 }
 
+/// An IP address with an optional port (53 by default); an empty value means none.
+fn optional_dns_server(name: &str, value: &str) -> Result<Option<SocketAddr>, Error> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let server = value
+        .parse::<IpAddr>()
+        .map(|ip| SocketAddr::new(ip, 53))
+        .or_else(|_| value.parse())
+        .ok()
+        .filter(|server| !server.ip().is_unspecified() && server.port() != 0);
+    server
+        .map(Some)
+        .ok_or_else(|| invalid(name, "expected an IP address such as 192.168.1.1"))
+}
+
 fn invalid(name: &str, reason: impl Into<String>) -> Error {
     Error::InvalidOption {
         name: name.to_owned(),
@@ -371,6 +393,23 @@ mod tests {
         assert_eq!(options.stream_large_bodies, Some(10 * 1024));
         assert!(!options.validate_inbound_headers);
         assert!(options.ssl_insecure);
+    }
+
+    #[test]
+    fn a_dns_server_is_an_address_with_an_optional_port() {
+        let mut options = Options::default();
+        for (value, server) in [
+            ("192.0.2.1", Some("192.0.2.1:53")),
+            ("192.0.2.1:5353", Some("192.0.2.1:5353")),
+            ("2001:db8::1", Some("[2001:db8::1]:53")),
+            ("", None),
+        ] {
+            options.set("dns_server", &[value]).unwrap();
+            assert_eq!(options.dns_server, server.map(|text| text.parse().unwrap()));
+        }
+        for value in ["dns.mitmora.com", "192.0.2", "0.0.0.0", "192.0.2.1:0"] {
+            assert!(options.set("dns_server", &[value]).is_err(), "{value}");
+        }
     }
 
     #[test]

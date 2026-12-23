@@ -1,8 +1,10 @@
 //! Decoding captured DNS packets for display and for agents.
 
 use std::fmt::Write as _;
+use std::net::IpAddr;
 
-use hickory_proto::op::{Message, MessageType};
+use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
+use hickory_proto::rr::{DNSClass, RData, Record, RecordType};
 use serde::Serialize;
 
 /// A decoded DNS query or response.
@@ -40,6 +42,23 @@ impl DnsPacket {
         }
         summary
     }
+
+    /// Whether this is a response without a result, such as "no such domain".
+    pub fn failed(&self) -> bool {
+        let success = ResponseCode::NoError.to_str();
+        self.response_code
+            .as_deref()
+            .is_some_and(|code| code != success)
+    }
+
+    /// Everything decoded on one line, for display and search: the summary and the answers.
+    pub fn text(&self) -> String {
+        let mut text = self.summary();
+        for answer in &self.answers {
+            let _ = write!(text, "; {} {}", answer.record_type, answer.data);
+        }
+        text
+    }
 }
 
 /// Decodes a DNS packet that has at least one question; `None` if it is not one.
@@ -71,53 +90,119 @@ pub fn dns_message_summary(packet: &[u8]) -> Option<String> {
 
 /// Answers a standard query for one of `hosts` with [`mitmora_proxy::VIRTUAL_HOST_IP`], so
 /// a tunneled client reaches proxy-local pages without public DNS (`.local` names, offline).
-/// Other record types for those hosts get an empty answer; `None` for any other query,
-/// including other classes than `IN`. The answer carries no EDNS OPT record, which tells an
-/// EDNS client the responder does not speak EDNS (RFC 6891 §7); that is enough for one A record.
+/// `None` for any other query.
 pub(crate) fn virtual_host_answer(packet: &[u8], hosts: &[String]) -> Option<Vec<u8>> {
-    use hickory_proto::op::OpCode;
-    use hickory_proto::rr::{DNSClass, RData, Record, RecordType};
+    known_host_answer(packet, |name| {
+        let known = hosts.iter().any(|host| host.eq_ignore_ascii_case(name));
+        known
+            .then_some(mitmora_proxy::VIRTUAL_HOST_IP)
+            .into_iter()
+            .collect()
+    })
+}
 
+/// Answers a standard query for a name in `hosts`, the text of a hosts file. `None` for any
+/// other query.
+pub(crate) fn hosts_file_answer(packet: &[u8], hosts: &str) -> Option<Vec<u8>> {
+    known_host_answer(packet, |name| {
+        hosts
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split('#').next()?.split_whitespace();
+                let address = words.next()?;
+                words
+                    .any(|host| host.eq_ignore_ascii_case(name))
+                    .then_some(address)
+            })
+            .filter_map(|address| address.parse().ok())
+            .collect()
+    })
+}
+
+/// Answers a standard query for the addresses of a name if `addresses` has any for it. Other
+/// record types for that name get an empty answer; `None` for any other query, including other
+/// classes than `IN`.
+fn known_host_answer(
+    packet: &[u8],
+    addresses: impl FnOnce(&str) -> Vec<IpAddr>,
+) -> Option<Vec<u8>> {
     let query = Message::from_vec(packet).ok()?;
-    let [question] = &query.queries[..] else {
-        return None;
-    };
-    if query.metadata.message_type != MessageType::Query || query.metadata.op_code != OpCode::Query
-    {
+    if query.metadata.message_type != MessageType::Query {
         return None;
     }
-    if question.query_class() != DNSClass::IN {
+    address_answer(&query, &addresses(&asked_name(&query)?))
+}
+
+/// A response that says a name does not exist.
+pub(crate) struct UnknownName {
+    response: Message,
+    /// The name, without the final dot.
+    pub(crate) name: String,
+}
+
+impl UnknownName {
+    /// `None` if `packet` is anything else.
+    pub(crate) fn from_response(packet: &[u8]) -> Option<Self> {
+        let response = Message::from_vec(packet).ok()?;
+        if response.metadata.message_type != MessageType::Response
+            || response.metadata.response_code != ResponseCode::NXDomain
+        {
+            return None;
+        }
+        let name = asked_name(&response)?;
+        Some(Self { response, name })
+    }
+
+    /// The response to send instead when the name does have `addresses`.
+    pub(crate) fn corrected(&self, addresses: &[IpAddr]) -> Option<Vec<u8>> {
+        address_answer(&self.response, addresses)
+    }
+}
+
+/// The name a standard query, or the response to one, is about: without the final dot, and only
+/// in class `IN`.
+fn asked_name(message: &Message) -> Option<String> {
+    let [question] = &message.queries[..] else {
+        return None;
+    };
+    if message.metadata.op_code != OpCode::Query || question.query_class() != DNSClass::IN {
         return None;
     }
     let name = question.name().to_ascii();
-    let name = name.trim_end_matches('.');
-    if !hosts.iter().any(|host| host.eq_ignore_ascii_case(name)) {
-        return None;
-    }
-    let mut response = Message::response(query.metadata.id, OpCode::Query);
+    Some(name.trim_end_matches('.').to_owned())
+}
+
+/// The response with `addresses`, except loopback ones: they mean this computer, but the device
+/// that asks would connect to itself. `about` is the query or another response to it. `None`
+/// without addresses. The response carries no EDNS OPT record, which tells an EDNS client the
+/// responder does not speak EDNS (RFC 6891 §7); that is enough for a few addresses.
+fn address_answer(about: &Message, addresses: &[IpAddr]) -> Option<Vec<u8>> {
+    let question = about.queries.first()?;
+    let mut addresses = addresses.iter().filter(|ip| !ip.is_loopback()).peekable();
+    addresses.peek()?;
+    let mut response = Message::response(about.metadata.id, OpCode::Query);
     response.metadata.authoritative = true;
-    response.metadata.recursion_desired = query.metadata.recursion_desired;
+    response.metadata.recursion_desired = about.metadata.recursion_desired;
     response.metadata.recursion_available = true;
-    response.metadata.checking_disabled = query.metadata.checking_disabled;
+    response.metadata.checking_disabled = about.metadata.checking_disabled;
     response.add_query(question.clone());
-    if question.query_type() == RecordType::A
-        && let std::net::IpAddr::V4(ip) = mitmora_proxy::VIRTUAL_HOST_IP
-    {
-        response.add_answer(Record::from_rdata(
-            question.name().clone(),
-            60,
-            RData::A(ip.into()),
-        ));
+    for address in addresses {
+        let data = match (question.query_type(), *address) {
+            (RecordType::A, IpAddr::V4(ip)) => RData::A(ip.into()),
+            (RecordType::AAAA, IpAddr::V6(ip)) => RData::AAAA(ip.into()),
+            _ => continue,
+        };
+        response.add_answer(Record::from_rdata(question.name().clone(), 60, data));
     }
     response.to_vec().ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
-    use hickory_proto::rr::{DNSClass, Name, RecordType};
+    use hickory_proto::op::Query;
+    use hickory_proto::rr::Name;
 
-    use super::virtual_host_answer;
+    use super::*;
 
     fn hosts() -> Vec<String> {
         vec!["c.mitmora.com".into()]
@@ -149,6 +234,65 @@ mod tests {
         assert_eq!(answer.queries, packet.queries);
         let data: Vec<_> = answer.answers.iter().map(|r| r.data.to_string()).collect();
         assert_eq!(data, ["198.18.0.1"]);
+    }
+
+    #[test]
+    fn a_hosts_file_answers_for_its_names() {
+        let hosts = "# 127.0.0.1 comment.test\r\n\
+            192.0.2.7\tm.mitmora.test  www.mitmora.test # m2.mitmora.test\r\n\
+            2001:db8::7 M.mitmora.test\r\n\
+            127.0.0.1 local.mitmora.test\r\n\
+            not-an-address broken.mitmora.test\r\n";
+        let ask = |name: &str, kind| {
+            let packet = query(name, kind, DNSClass::IN).to_vec().unwrap();
+            let answer = decode_dns(&hosts_file_answer(&packet, hosts)?).unwrap();
+            assert_eq!(answer.response_code.as_deref(), Some("No Error"));
+            Some(answer.answers.into_iter().map(|a| a.data).collect())
+        };
+        let known = |addresses: &[&str]| -> Option<Vec<String>> {
+            Some(addresses.iter().map(ToString::to_string).collect())
+        };
+        assert_eq!(ask("m.mitmora.test.", RecordType::A), known(&["192.0.2.7"]));
+        assert_eq!(
+            ask("M.Mitmora.test.", RecordType::AAAA),
+            known(&["2001:db8::7"])
+        );
+        assert_eq!(
+            ask("www.mitmora.test.", RecordType::A),
+            known(&["192.0.2.7"])
+        );
+        // The name exists, so "no such domain" of the DNS server must not contradict it.
+        assert_eq!(ask("m.mitmora.test.", RecordType::HTTPS), known(&[]));
+        for unknown in [
+            "comment.test.",
+            "m2.mitmora.test.",
+            "mitmora.test.",
+            "local.mitmora.test.",
+            "broken.mitmora.test.",
+        ] {
+            assert_eq!(ask(unknown, RecordType::A), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_name_the_dns_server_does_not_know_gets_the_addresses_known_here() {
+        let mut response = query("m.mitmora.test.", RecordType::A, DNSClass::IN);
+        response.metadata.message_type = MessageType::Response;
+        response.metadata.response_code = ResponseCode::NXDomain;
+        let packet = response.to_vec().unwrap();
+        assert!(decode_dns(&packet).unwrap().failed());
+        let unknown = UnknownName::from_response(&packet).unwrap();
+        assert_eq!(unknown.name, "m.mitmora.test");
+        assert!(unknown.corrected(&[]).is_none());
+        assert!(unknown.corrected(&[[127, 0, 0, 1].into()]).is_none());
+        let corrected = unknown.corrected(&[[192, 0, 2, 7].into()]).unwrap();
+        assert_eq!(Message::from_vec(&corrected).unwrap().metadata.id, 77);
+        let corrected = decode_dns(&corrected).unwrap();
+        assert!(!corrected.failed());
+        assert_eq!(corrected.answers[0].data, "192.0.2.7");
+
+        response.metadata.response_code = ResponseCode::NoError;
+        assert!(UnknownName::from_response(&response.to_vec().unwrap()).is_none());
     }
 
     #[test]

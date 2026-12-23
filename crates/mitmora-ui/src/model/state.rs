@@ -1275,17 +1275,18 @@ impl AppViewModel {
     /// Updates a runtime option from the settings page.
     pub fn set_option_from_ui(&mut self, name: &str, values: Vec<String>) {
         match self.runtime.set_option(name, values, false) {
-            Ok(_) => {
-                self.refresh_options();
-                self.option_edits.remove(name);
-                // In effect now, but it would not survive a restart.
-                if let Some(error) = self.runtime.settings_save_error() {
-                    self.notify_error(error);
-                }
-            }
-            Err(err) => {
-                self.notify_error(err.message);
-            }
+            Ok(_) => self.option_applied(name),
+            Err(err) => self.notify_error(err.message),
+        }
+    }
+
+    /// Shows an option's new value after it was set.
+    pub(super) fn option_applied(&mut self, name: &str) {
+        self.refresh_options();
+        self.option_edits.remove(name);
+        // In effect now, but it would not survive a restart.
+        if let Some(error) = self.runtime.settings_save_error() {
+            self.notify_error(error);
         }
     }
 

@@ -1,9 +1,21 @@
 //! Local network interface discovery (LAN IPv4 address for mobile/device proxy onboarding).
 
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::path::PathBuf;
 
 #[cfg(windows)]
 mod windows;
+
+/// Where the system's hosts file is.
+pub fn hosts_file() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        PathBuf::from(root).join("System32\\drivers\\etc\\hosts")
+    }
+    #[cfg(not(windows))]
+    PathBuf::from("/etc/hosts")
+}
 
 /// Discovers local LAN IP addresses reachable by other devices on the same network.
 pub trait NetInfo: Send + Sync {

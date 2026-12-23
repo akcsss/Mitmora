@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use mitmora_model::{Body, Flow, Headers};
 
-use crate::{FlowService, Runtime};
+use crate::{FlowService, Runtime, decode_dns};
 
 /// Where a text match occurred. Message indices start at zero in the retained history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +78,8 @@ fn visit<B: AsRef<[u8]>>(
                 })
         }
         Flow::Tcp(tcp) | Flow::Udp(tcp) | Flow::Dns(tcp) => {
+            // On the wire the labels of a name are not separated by dots.
+            let dns = matches!(flow, Flow::Dns(_));
             tcp.server_conn
                 .address
                 .as_ref()
@@ -88,11 +90,12 @@ fn visit<B: AsRef<[u8]>>(
                     let _ = std::fmt::Write::write_fmt(&mut header_buf, format_args!("{port}"));
                     test(Part::Address, header_buf.as_bytes())
                 })
-                || tcp
-                    .messages
-                    .iter()
-                    .enumerate()
-                    .any(|(i, m)| test(Part::Message(i), &m.content))
+                || tcp.messages.iter().enumerate().any(|(i, m)| {
+                    match dns.then(|| decode_dns(&m.content)).flatten() {
+                        Some(packet) => test(Part::Message(i), packet.text().as_bytes()),
+                        None => test(Part::Message(i), &m.content),
+                    }
+                })
         }
         _ => false,
     }

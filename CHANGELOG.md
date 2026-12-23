@@ -4,6 +4,12 @@ All notable changes to Mitmora are documented in this file.
 
 ## [Unreleased]
 
+### WireGuard
+
+- Connected devices resolve names like the computer does: with its hosts file, and with the DNS servers of all its networks if the first one does not know a name, as is common while a VPN is up. A test host that opens on the computer opens on the phone, too. Entries with a loopback address are left out, as the device would connect to itself.
+- New client configurations use addresses that no local network has, 198.19.0.1 for the device and 198.19.0.53 for its DNS server, instead of 10.0.0.1 and 10.0.0.53. Many routers have the address 10.0.0.1, which could not be reached through the tunnel. Devices already set up keep working; one that scans the new QR code appears with the new address in the list of sources.
+- A DNS server for connected devices can be set on the Capture page, right from a failed query, in the settings or with `--set dns_server=192.168.1.1`. The tunnel replaces the DNS server of the phone's Wi-Fi, so names only that server knew could not be opened. It applies to the next query, without a restart or a new QR code; the hosts file is not used then.
+
 ### Interface
 
 - The image gallery shows even tiles and can save images: "Save as" in the context menu for one, check boxes, Ctrl, Shift and "Select all" for several, which go into a folder under the names of their URLs without replacing files. A click shows the details beside the gallery instead of leaving it.

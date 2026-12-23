@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use boringtun::x25519::{PublicKey, StaticSecret};
@@ -6,6 +6,22 @@ use mitmproxy::packet_sources::wireguard::WireGuardConf;
 use serde::Deserialize;
 
 use crate::CaptureError;
+
+// Both addresses exist only inside the tunnel. They are in the benchmarking range (RFC 2544), as
+// a private address may be in use around the device: 10.0.0.1 is the router of many homes. The
+// lower half of the range, 198.18.0.0/16, is left to proxy tools that map names to it.
+
+/// The address of a client in the tunnel.
+const CLIENT_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 19, 0, 1);
+/// The DNS server in the client configuration. Whoever serves the connections answers it.
+const CLIENT_DNS: Ipv4Addr = Ipv4Addr::new(198, 19, 0, 53);
+/// The one in configurations up to version 1.4.1, which devices keep until they scan a new one.
+const EARLIER_CLIENT_DNS: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 53);
+
+/// Whether `address` is the DNS server that a WireGuard client was configured with.
+pub fn is_wireguard_dns(address: IpAddr) -> bool {
+    address == CLIENT_DNS || address == EARLIER_CLIENT_DNS
+}
 
 /// Private keys for the WireGuard listener and its paired client.
 pub struct WireGuardKeys {
@@ -70,7 +86,7 @@ impl WireGuardKeys {
         let client = STANDARD.encode(self.client.to_bytes());
         let server = STANDARD.encode(PublicKey::from(&self.server).as_bytes());
         format!(
-            "[Interface]\nPrivateKey = {client}\nAddress = 10.0.0.1/32\nDNS = 10.0.0.53\n\n\
+            "[Interface]\nPrivateKey = {client}\nAddress = {CLIENT_ADDRESS}/32\nDNS = {CLIENT_DNS}\n\n\
              [Peer]\nPublicKey = {server}\nAllowedIPs = 0.0.0.0/0\nEndpoint = {endpoint}\n"
         )
     }

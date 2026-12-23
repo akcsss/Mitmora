@@ -17,7 +17,7 @@ mod wireguard;
 pub use local::{CaptureProcess, capture_processes, local_capture_available};
 pub use source::{CaptureServer, CapturedConnection, CapturedProcess, system_dns_endpoint};
 pub use stream::CapturedStream;
-pub use wireguard::WireGuardKeys;
+pub use wireguard::{WireGuardKeys, is_wireguard_dns};
 
 /// A failure while configuring or running a capture source.
 #[derive(Debug, thiserror::Error)]
