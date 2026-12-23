@@ -82,9 +82,9 @@ pub struct FlowRow {
     pub mark: String,
     /// HTTP method or `"TCP"`.
     pub method: String,
-    /// Display host.
+    /// Display host, for a DNS flow the name asked for.
     pub host: String,
-    /// Request path or TCP summary.
+    /// Request path, or the record type and result of a DNS flow.
     pub path: String,
     /// HTTP status code, if received.
     pub status: Option<u16>,
@@ -192,26 +192,45 @@ impl FlowRow {
                 }
             }
             Flow::Tcp(tcp) | Flow::Udp(tcp) | Flow::Dns(tcp) => {
-                let host = tcp
-                    .server_conn
-                    .address
-                    .as_ref()
-                    .map_or_else(|| flow.protocol().to_owned(), |(h, p)| format!("{h}:{p}"));
-                let search_haystack = host.to_ascii_lowercase();
+                let dns = match (flow, tcp.messages.last()) {
+                    (Flow::Dns(_), Some(message)) => mitmora_runtime::decode_dns(&message.content),
+                    _ => None,
+                };
+                let failed = dns.as_ref().is_some_and(|packet| packet.failed());
+                // A DNS flow is listed under the name it asks for, where users look for it, and
+                // not under the DNS server, which is the same for all of them.
+                let (host, path) = match dns {
+                    Some(packet) => {
+                        let result = packet.response_code.map(|code| format!(" · {code}"));
+                        (
+                            packet.name.trim_end_matches('.').to_owned(),
+                            format!(" {}{}", packet.query_type, result.unwrap_or_default()),
+                        )
+                    }
+                    None => {
+                        let address = tcp.server_conn.address.as_ref();
+                        let host = address.map_or_else(
+                            || flow.protocol().to_owned(),
+                            |(h, p)| format!("{h}:{p}"),
+                        );
+                        (host, String::new())
+                    }
+                };
+                let search_haystack = format!("{host}{path}").to_ascii_lowercase();
                 Self {
                     index,
                     id: tcp.id,
                     mark: tcp.marked.clone(),
                     method: flow.protocol().to_ascii_uppercase(),
                     host,
-                    path: String::new(),
+                    path,
                     status: None,
                     content_type: flow.protocol().to_owned(),
                     size: tcp.messages.content_len() as u64,
                     duration_ms: None,
                     timestamp_created: tcp.timestamp_created,
                     intercepted: false,
-                    has_error: tcp.error.is_some(),
+                    has_error: failed || tcp.error.is_some(),
                     is_websocket: false,
                     websocket_active: false,
                     source: Some(flow.client_ip()),

@@ -5,7 +5,7 @@
 
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Ui};
 use egui_phosphor::regular as icons;
-use mitmora_model::{Flow, HttpFlow};
+use mitmora_model::{Flow, HttpFlow, TransportFlow};
 use mitmora_runtime::{ExportFormat, FlowService};
 
 use crate::extensions::{DetailTabId, UiActionId};
@@ -53,6 +53,9 @@ pub(crate) fn show_detail(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTok
         .show(ui, |ui| match flow.as_ref() {
             Flow::Http(http) => crate::views::detail_tabs::show_http_detail(ui, vm, http, tokens),
             Flow::Tcp(tcp) | Flow::Udp(tcp) | Flow::Dns(tcp) => {
+                if let Flow::Dns(dns) = flow.as_ref() {
+                    show_unknown_name_hint(ui, vm, dns, tokens);
+                }
                 let title = match flow.as_ref() {
                     Flow::Udp(_) => vm.i18n.t("udp-flow-title"),
                     Flow::Dns(_) => vm.i18n.t("dns-flow-title"),
@@ -80,12 +83,8 @@ pub(crate) fn show_detail(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTok
                             let msg = messages[index];
                             let dir = if msg.from_client { "→" } else { "←" };
                             let preview = if is_dns {
-                                mitmora_runtime::decode_dns(&msg.content).map(|packet| {
-                                    let answers = packet.answers.iter().map(|answer| {
-                                        format!("; {} {}", answer.record_type, answer.data)
-                                    });
-                                    packet.summary() + &answers.collect::<String>()
-                                })
+                                mitmora_runtime::decode_dns(&msg.content)
+                                    .map(|packet| packet.text())
                             } else {
                                 None
                             };
@@ -105,6 +104,37 @@ pub(crate) fn show_detail(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTok
             }
             _ => {}
         });
+}
+
+/// Why a device connected over WireGuard cannot open a name, and where to change that: the
+/// tunnel replaced the DNS server of its Wi-Fi, which may be the only one that knows the name.
+fn show_unknown_name_hint(
+    ui: &mut Ui,
+    vm: &mut AppViewModel,
+    flow: &TransportFlow,
+    tokens: &DesignTokens,
+) {
+    let server = flow.server_conn.address.as_ref();
+    let asked_mitmora = server
+        .and_then(|(host, _)| host.parse().ok())
+        .is_some_and(mitmora_runtime::is_wireguard_dns);
+    let last = flow.messages.last();
+    let answer = last.and_then(|message| mitmora_runtime::decode_dns(&message.content));
+    let Some(answer) = answer.filter(|answer| asked_mitmora && answer.failed()) else {
+        return;
+    };
+    banner(ui, tokens.warning_bg, tokens, |ui| {
+        let name = answer.name.trim_end_matches('.');
+        let text = vm.i18n.t_text("dns-unknown-name", &[("name", name)]);
+        let text = format!("{} {text}", icons::WARNING);
+        let text = RichText::new(text).color(tokens.warning_fg).size(12.5);
+        ui.add(egui::Label::new(text).wrap().selectable(true));
+        ui.add_space(tokens.spacing_sm);
+        if subtle_button(ui, &vm.i18n.t("dns-set-server"), false, tokens).clicked() {
+            vm.edit_dns_server();
+        }
+    });
+    ui.add_space(tokens.spacing_sm);
 }
 
 fn show_empty(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) {

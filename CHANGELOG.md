@@ -16,6 +16,7 @@ All notable changes to Mitmora are documented in this file.
 - Images are copied as images instead of Base64, in the gallery and in the details, where they can be saved, too.
 - The status bar only says that MCP is running. A click opens the settings with the address, which can now be selected there.
 - A host selected in the sidebar stays listed while it filters the table, also after the flows were cleared or while other hosts are searched. Before, the filter was still on but nowhere to be seen, and new traffic seemed to be missing. The empty list offers to show all hosts.
+- DNS flows are listed under the name they ask for instead of the DNS server, with the result, and the search finds them by name or address. A failed one counts as an error, and over WireGuard its details say why the device cannot open the name and lead to the DNS setting.
 
 ## [1.4.1] - 2026-12-23
 

@@ -542,6 +542,60 @@ fn a_dns_flow_lists_the_answers_of_its_response() {
         .find(|item| item.text.contains("mitmora.com. A"));
     let text = &found.expect("the DNS response line").text;
     assert!(text.contains("A 192.0.2.7"), "{text}");
+    // The list has it under the name asked for, not under the DNS server.
+    let listed = "mitmora.com A · No Error";
+    assert!(items.iter().any(|item| item.text.starts_with(listed)));
+    assert!(!find_all(&items, "mitmora.com").is_empty(), "the sidebar");
+}
+
+#[test]
+fn a_name_not_found_over_wireguard_is_an_error_that_leads_to_the_dns_setting() {
+    use mitmora_model::{ClientConn, ServerConn, TcpMessage, TransportFlow};
+
+    let response = b"\x00\x07\x81\x83\x00\x01\x00\x00\x00\x00\x00\x00\
+        \x01m\x07mitmora\x04test\x00\x00\x01\x00\x01";
+    let ask = |server: &str| {
+        let address = std::net::SocketAddr::from(([10, 0, 0, 1], 5353));
+        let server = ServerConn::new(Some((server.into(), 53)));
+        let mut flow = TransportFlow::new(ClientConn::new(address, address, 1.0), server, 1.0);
+        flow.messages.push(TcpMessage {
+            from_client: false,
+            content: response.to_vec().into(),
+            timestamp: 1.0,
+        });
+        flow.live = false;
+        let id = flow.id;
+        let runtime = build_runtime();
+        runtime.store().upsert(Flow::Dns(flow));
+        let mut app = MitmoraApp::new(runtime, Arc::new(NoopMcpController));
+        app.vm.select_flow(Some(id));
+        app
+    };
+    for size in SIZES {
+        let app = ask("198.19.0.53");
+        let button = app.vm.i18n.t("dns-set-server");
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(size.0, size.1))
+            .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+        harness.run_steps(4);
+        let stats = harness.state().vm.hosts.stats("m.mitmora.test").unwrap();
+        assert_eq!((stats.flows, stats.errors), (1, 1));
+        let items = collect_items(&harness);
+        assert_inside_window(&items, size);
+        assert!(find(&items, &button).rect.bottom() <= size.1, "{size:?}");
+        harness.get_by_label(&button).click();
+        harness.run_steps(3);
+        let title = harness.state().vm.i18n.t("dns-server-title");
+        find(&collect_items(&harness), &title);
+    }
+    // Devices set up with 1.4.1 or earlier have another address for Mitmora. The setting does
+    // not concern those that ask a DNS server of their own.
+    for (server, hint) in [("10.0.0.53", true), ("192.0.2.53", false)] {
+        let app = ask(server);
+        let button = app.vm.i18n.t("dns-set-server");
+        let items = render_items(app, (1280.0, 800.0));
+        assert_eq!(!find_all(&items, &button).is_empty(), hint, "{server}");
+    }
 }
 
 #[test]
