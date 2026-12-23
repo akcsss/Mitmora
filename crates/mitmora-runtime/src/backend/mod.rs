@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use mitmora_platform::{CertTrustStatus, DEFAULT_PROXY_BYPASS, FontFile};
+use mitmora_platform::{CertTrustStatus, DEFAULT_PROXY_BYPASS, FontFile, WritingSystem};
 use mitmora_plugin_api::{ExtensionPointName, PluginId, PluginUpdate, RawExtension};
 use mitmora_plugins::{
     BusEvent, InstallPreview, LoadedKeymap, LoadedLocale, LoadedTheme, PluginLogEntry,
@@ -1178,8 +1178,8 @@ impl SystemService for Runtime {
         }
     }
 
-    fn cjk_fonts(&self) -> Vec<FontFile> {
-        self.fonts.cjk_fonts()
+    fn fonts_for(&self, writing: WritingSystem) -> Vec<FontFile> {
+        self.fonts.fonts_for(writing)
     }
 
     fn tls_failures(&self) -> Vec<TlsFailureRecord> {

@@ -3,7 +3,7 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-use mitmora_platform::{CertTrustStatus, FontFile};
+use mitmora_platform::{CertTrustStatus, FontFile, WritingSystem};
 use mitmora_plugin_api::{
     ExtensionPointName, HostPattern, PermissionDelta, Permissions, PluginId, PluginKind,
     PluginUpdate, RawExtension,
@@ -156,8 +156,8 @@ pub trait SystemService: Send + Sync {
     /// Marks first-run onboarding as completed so it will not reappear automatically.
     fn complete_onboarding(&self);
 
-    /// Discovered CJK system fonts (from `mitmora-platform`), best first.
-    fn cjk_fonts(&self) -> Vec<FontFile>;
+    /// Discovered system fonts for `writing` (from `mitmora-platform`), best first.
+    fn fonts_for(&self, writing: WritingSystem) -> Vec<FontFile>;
 
     /// Recent client TLS handshake failures (newest last, capped).
     fn tls_failures(&self) -> Vec<TlsFailureRecord>;

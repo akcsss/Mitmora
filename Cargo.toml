@@ -40,6 +40,7 @@ mitmora-ui = { path = "crates/mitmora-ui" }
 mitmproxy = { git = "https://github.com/mitmproxy/mitmproxy_rs", rev = "029c0b30bcd4d27875eeaa6c08f54dc1c919fc01" }
 
 # Third-party crates.
+ab_glyph = "0.2.33"
 anyhow = "1"
 async-trait = "0.1.92"
 base64 = "0.22"

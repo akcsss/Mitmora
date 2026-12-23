@@ -68,9 +68,9 @@ pub use mitmora_platform::{
     CertTrust, CertTrustStatus, DEFAULT_PROXY_BYPASS, DataPaths, Elevation, FontDiscovery,
     FontFile, ManagedSystemProxy, NetInfo, PlatformError, SingleInstanceGuard,
     SingleInstanceOutcome, SystemFonts, SystemNetInfo, SystemProxy, SystemProxySnapshot,
-    UnsupportedCertTrust, UnsupportedElevation, UnsupportedSystemProxy, default_cert_trust,
-    default_elevation, default_root, default_system_proxy, detect_existing_upstream, mitmproxy_dir,
-    show_fatal_error,
+    UnsupportedCertTrust, UnsupportedElevation, UnsupportedSystemProxy, WritingSystem,
+    default_cert_trust, default_elevation, default_root, default_system_proxy,
+    detect_existing_upstream, mitmproxy_dir, show_fatal_error,
 };
 pub use mitmora_plugins::{
     BuiltinPlugin, FlowHookHandler, InstallTrust, MAX_EXPORT_BYTES, MAX_EXPORTED_FLOWS,

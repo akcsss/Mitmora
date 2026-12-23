@@ -1,17 +1,13 @@
-//! `eframe::App` shell, system CJK + Phosphor icon font setup, keyboard shortcuts,
-//! event-driven repaint wiring and the [`DesktopHost`] bridge to the system tray and
-//! single-instance activation.
+//! `eframe::App` shell, fonts, keyboard shortcuts, event-driven repaint wiring and the
+//! [`DesktopHost`] bridge to the system tray and single-instance activation.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use egui::{
-    FontData, FontDefinitions, FontFamily, Frame, Key, KeyboardShortcut, Margin, Modifiers,
-    ViewportCommand,
-};
-use mitmora_runtime::{EventService, FontFile, Runtime, SystemService};
+use egui::{Frame, Key, KeyboardShortcut, Margin, Modifiers, ViewportCommand};
+use mitmora_runtime::{EventService, Runtime, SystemService};
 
 use crate::icon::app_icon;
 use crate::model::{ActivePage, AppViewModel, McpController};
@@ -38,6 +34,7 @@ const TASK_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 mod desktop;
 mod diagnostics;
+mod fonts;
 #[cfg(windows)]
 mod renderer;
 pub use desktop::{DesktopHost, HostCommand, NoopDesktopHost, UpdateOutcome, UpdateStaged};
@@ -166,36 +163,6 @@ impl MitmoraApp {
             self.host.set_proxy_enabled(enabled);
             self.reported_proxy = Some(enabled);
         }
-    }
-
-    /// Configures Phosphor icon font and optional OS CJK font on `ctx`.
-    ///
-    /// Putting the system CJK UI font (e.g. Microsoft YaHei) first in `Proportional` gives
-    /// unified Chinese + Latin metrics and crisp baseline alignment.
-    pub fn install_fonts(ctx: &egui::Context, cjk_fonts: &[FontFile]) {
-        let mut fonts = FontDefinitions::default();
-        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-
-        let cjk = cjk_fonts
-            .iter()
-            .find_map(|font| Some((font, std::fs::read(&font.path).ok()?)));
-        if let Some((font, bytes)) = cjk {
-            tracing::info!(path = %font.path.display(), "loaded system CJK font");
-            let name = "system_cjk".to_owned();
-            let data = FontData {
-                index: font.index,
-                ..FontData::from_owned(bytes)
-            };
-            fonts.font_data.insert(name.clone(), Arc::new(data));
-            let families = &mut fonts.families;
-            let proportional = families.entry(FontFamily::Proportional).or_default();
-            proportional.insert(0, name.clone());
-            let monospace = families.entry(FontFamily::Monospace).or_default();
-            monospace.push(name);
-        } else {
-            tracing::warn!("no system CJK font found; Chinese text cannot be shown");
-        }
-        ctx.set_fonts(fonts);
     }
 
     /// Spawns a lightweight Tokio listener that wakes `egui` whenever a [`BusEvent`] arrives,
@@ -516,10 +483,9 @@ pub fn run_desktop_with_host(
             .with_min_inner_size([900.0, 580.0]),
         ..eframe::NativeOptions::default()
     };
-    let cjk_fonts = runtime.cjk_fonts();
     let create = move |cc: &eframe::CreationContext<'_>| {
         tracing::debug!(target: "mitmora_render", renderer = if cc.gl.is_some() { "OpenGL" } else { "DX12" }, "renderer ready");
-        MitmoraApp::install_fonts(&cc.egui_ctx, &cjk_fonts);
+        fonts::install(&cc.egui_ctx, |writing| runtime.fonts_for(writing));
         MitmoraApp::spawn_repaint_bridge(&runtime, cc.egui_ctx.clone());
         desktop::attach_waker(cc, host.as_ref());
         let mut app = MitmoraApp::new_with_host(runtime, mcp, host);
