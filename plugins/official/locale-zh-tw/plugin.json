@@ -1,7 +1,7 @@
 {
   "id": "com.mitmora.locale.zh-tw",
   "name": "繁體中文語言套件",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": {
     "name": "Mitmora",
     "url": "https://github.com/nomukii/Mitmora"
@@ -16,6 +16,16 @@
         "code": "zh-TW",
         "name": "繁體中文",
         "resource": "locales/zh-TW.ftl"
+      },
+      {
+        "code": "zh-CN",
+        "name": "简体中文",
+        "resource": "locales/zh-CN.ftl"
+      },
+      {
+        "code": "en",
+        "name": "English",
+        "resource": "locales/en.ftl"
       }
     ]
   }

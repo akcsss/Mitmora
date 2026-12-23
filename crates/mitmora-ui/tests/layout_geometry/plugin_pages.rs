@@ -18,6 +18,8 @@ use super::*;
 /// The SDK example plugins shipped in the repository (`plugins/examples`).
 const EXAMPLES: [&str; 3] = ["theme-sunset", "locale-ja", "api-rewrite"];
 const SUNSET: &str = "com.mitmora.theme.sunset";
+/// What its language file calls it in the default language.
+const SUNSET_NAME: &str = "日落深色主题";
 const REWRITER: &str = "com.mitmora.api-rewrite";
 const REPOSITORY: &str = "https://plugins.mitmora.com/index.json";
 
@@ -57,9 +59,9 @@ fn listed(plugin_id: &str, version: &str, official: bool, repository: &str) -> C
             name: format!("Listed {plugin_id}"),
             version: version.parse().unwrap(),
             description: Some("Listed by a repository".into()),
+            translations: Translations::default(),
             category: Some("tools".into()),
             tags: vec!["network".into()],
-            translations: Translations::default(),
             author: Some("Mitmora".into()),
             homepage: None,
             permissions: None,
@@ -110,9 +112,11 @@ fn plugins_page_has_tabs_and_file_install_in_one_row_above_the_installed_list() 
         let reload = format!("{} {}", icons::ARROWS_CLOCKWISE, t("plugin-reload-all"));
         let list_title = t("plugin-list-desc");
         let repo_card = t("plugin-repo-title");
-        let sunset = app.vm.plugin(&id(SUNSET)).unwrap().name.clone();
-        let sunset_toggle = format!("{} {sunset}", t("plugin-enable"));
-        let sunset_tag = format!("{SUNSET} · v1.0.0");
+        let sunset_toggle = format!("{} {SUNSET_NAME}", t("plugin-enable"));
+        let sunset_tag = format!(
+            "{SUNSET} · v{}",
+            app.vm.plugin(&id(SUNSET)).unwrap().version
+        );
         let resource_badge = t("plugin-kind-resource");
         let script_badge = t("plugin-kind-script");
         let items = render_items(app, size);
@@ -134,7 +138,7 @@ fn plugins_page_has_tabs_and_file_install_in_one_row_above_the_installed_list() 
         );
 
         // Plugin row: name above its tag line, switch right of the name, kind badges shown.
-        let name = find(&items, &sunset);
+        let name = find(&items, SUNSET_NAME);
         let toggle = find(&items, &sunset_toggle);
         assert!(
             toggle.rect.left() >= name.rect.right(),
@@ -182,7 +186,6 @@ fn repository_tab_offers_install_update_and_lists_sources() {
         let cards = [t("plugin-catalog-title"), t("plugin-repo-title")];
         let failed = t("plugin-catalog-failed");
         let remove = t("plugin-repo-remove");
-        let sunset = format!("Listed {SUNSET}");
         let items = render_items(app, size);
 
         assert_no_test_content(&items);
@@ -191,7 +194,7 @@ fn repository_tab_offers_install_update_and_lists_sources() {
         for action in [&update, &install, &installed, &incompatible] {
             assert_eq!(find_all(&items, action).len(), 1, "{action:?}");
         }
-        let name = find(&items, &sunset).rect;
+        let name = find(&items, SUNSET_NAME).rect;
         let update = find(&items, &update).rect;
         assert!(update.left() >= name.right(), "{size:?}");
         assert!(

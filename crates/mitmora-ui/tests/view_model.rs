@@ -1004,12 +1004,11 @@ fn plugins_install_from_the_file_dialog_or_a_drop_after_reviewing_permissions() 
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/examples");
     // A third-party copy of the example theme (official ids need the official index).
     let source = dir.path().join("dusk");
-    std::fs::create_dir_all(source.join("themes")).unwrap();
-    std::fs::copy(
-        examples.join("theme-sunset/themes/sunset.json"),
-        source.join("themes/sunset.json"),
-    )
-    .unwrap();
+    for file in ["themes/sunset.json", "locales/zh-CN.ftl"] {
+        let copy = source.join(file);
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::copy(examples.join("theme-sunset").join(file), copy).unwrap();
+    }
     let descriptor = std::fs::read_to_string(examples.join("theme-sunset/plugin.json")).unwrap();
     std::fs::write(
         source.join("plugin.json"),

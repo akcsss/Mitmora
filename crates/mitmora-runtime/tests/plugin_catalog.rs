@@ -32,13 +32,16 @@ fn file_url(path: &Path) -> String {
 fn the_catalog_lists_official_plugins_first_and_installs_a_verified_download() {
     let dir = tempfile::tempdir().unwrap();
     let official_archive = dir.path().join("sunset.mitmora-plugin");
-    pack_plugin(&examples().join("theme-sunset"), &official_archive).unwrap();
+    let packed = pack_plugin(&examples().join("theme-sunset"), &official_archive).unwrap();
+    let version = packed.version().to_string();
 
     // A third-party copy of the theme under its own namespace.
     let third_party = dir.path().join("third-party");
-    fs::create_dir_all(third_party.join("themes")).unwrap();
-    let theme = fs::read(examples().join("theme-sunset/themes/sunset.json")).unwrap();
-    fs::write(third_party.join("themes/sunset.json"), theme).unwrap();
+    for file in ["themes/sunset.json", "locales/zh-CN.ftl"] {
+        let copy = third_party.join(file);
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::copy(examples().join("theme-sunset").join(file), copy).unwrap();
+    }
     let descriptor = fs::read_to_string(examples().join("theme-sunset/plugin.json")).unwrap();
     let descriptor = descriptor.replace("com.mitmora.theme.sunset", "io.github.tester.dusk");
     fs::write(third_party.join("plugin.json"), descriptor).unwrap();
@@ -47,7 +50,7 @@ fn the_catalog_lists_official_plugins_first_and_installs_a_verified_download() {
 
     let official_index = dir.path().join("official.json");
     let index = serde_json::json!({ "schemaVersion": 1, "plugins": [entry(
-        "com.mitmora.theme.sunset", "1.0.0",
+        "com.mitmora.theme.sunset", &version,
         &file_url(&official_archive), &sha256_hex(&official_archive),
     )]});
     fs::write(&official_index, index.to_string()).unwrap();

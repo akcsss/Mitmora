@@ -305,8 +305,19 @@ async fn example_plugins_load_rewrite_and_support_dynamic_lifecycle() {
     let refused = runtime.install_plugin_archive(&altered).unwrap_err();
     assert_eq!(refused.code, "plugin_not_official");
 
-    assert_eq!(runtime.plugin_locales().len(), 1);
-    assert_eq!(runtime.plugin_locales()[0].decl.code, "ja");
+    let mut languages: Vec<_> = runtime
+        .plugin_locales()
+        .into_iter()
+        .map(|locale| (locale.plugin.to_string(), locale.decl.code))
+        .collect();
+    languages.sort();
+    assert_eq!(
+        languages,
+        [
+            ("com.mitmora.locale.ja".into(), "ja".into()),
+            ("com.mitmora.theme.sunset".into(), "zh-CN".into()),
+        ]
+    );
     assert_eq!(runtime.plugin_themes().len(), 1);
     assert_eq!(runtime.plugin_themes()[0].decl.id.as_str(), "sunset");
 
