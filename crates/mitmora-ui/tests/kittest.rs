@@ -548,6 +548,27 @@ mod layout_geometry {
     }
 
     #[test]
+    fn the_status_bar_says_that_mcp_runs_and_leads_to_its_settings() {
+        let mut app = MitmoraApp::new(build_runtime(), Arc::new(NoopMcpController));
+        app.vm.toggle_mcp();
+        let running = app.vm.i18n.t("status-mcp-on");
+        let address = app.vm.mcp_status.endpoint_url.clone();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+        harness.run_steps(4);
+        let items = collect_items(&harness);
+        assert!(items.iter().all(|item| !item.text.contains(&address)));
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, &running)
+            .click();
+        harness.run_steps(4);
+        let vm = &harness.state().vm;
+        assert_eq!(vm.active_page, ActivePage::Settings);
+        assert_eq!(vm.settings_category, SettingsCategory::Mcp);
+    }
+
+    #[test]
     fn settings_mcp_category_cards_stack_top_down_right_of_nav() {
         for size in SIZES {
             let mut app = MitmoraApp::new(build_runtime(), Arc::new(NoopMcpController));

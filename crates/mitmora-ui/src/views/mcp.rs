@@ -79,7 +79,8 @@ fn show_status_card(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) {
                                 .monospace()
                                 .size(12.5),
                         )
-                        .truncate(),
+                        .truncate()
+                        .selectable(true),
                     );
                 } else {
                     ui.label(

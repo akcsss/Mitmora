@@ -4,6 +4,10 @@ All notable changes to Mitmora are documented in this file.
 
 ## [Unreleased]
 
+### Interface
+
+- The status bar only says that MCP is running. A click opens the settings with the address, which can now be selected there.
+
 ## [1.4.1] - 2026-12-23
 
 ### Interface

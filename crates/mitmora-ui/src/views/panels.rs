@@ -310,23 +310,15 @@ fn update_notice(ui: &mut Ui, vm: &mut AppViewModel, tokens: &DesignTokens) -> b
     true
 }
 
-/// Clickable MCP status indicator (dot + text) that opens Settings → MCP server.
+/// Clickable MCP status indicator (dot + text) that opens Settings → MCP server, where the
+/// address is.
 fn mcp_status_link(ui: &mut Ui, vm: &AppViewModel, tokens: &DesignTokens) -> egui::Response {
-    let running = vm.mcp_status.running;
-    let color = if running {
-        tokens.status_2xx
+    let (key, color) = if vm.mcp_status.running {
+        ("status-mcp-on", tokens.status_2xx)
     } else {
-        tokens.text_muted
+        ("status-mcp-off", tokens.text_muted)
     };
-    let text = if running {
-        format!(
-            "{} · {}",
-            vm.i18n.t("status-mcp-on"),
-            vm.mcp_status.endpoint_url
-        )
-    } else {
-        vm.i18n.t("status-mcp-off")
-    };
+    let text = vm.i18n.t(key);
     let inner = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         // The parent layout is right-to-left, so the label is added first to keep the dot
