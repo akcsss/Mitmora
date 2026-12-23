@@ -4,8 +4,8 @@
 use egui::Ui;
 
 use crate::model::{AppViewModel, KeymapChoice, ThemeChoice};
+use crate::plugin_text::plugin_name;
 use crate::theme::{DesignTokens, ThemePreference};
-use crate::views::plugin_list::localized_plugin_name_by_id;
 use crate::views::widgets::{
     card_header, pill_badge, row_divider, section_card, subtle_button, title_block, two_col_row,
 };
@@ -101,7 +101,7 @@ pub(crate) fn show_appearance_cards(ui: &mut Ui, vm: &mut AppViewModel, tokens: 
                     let plugin = km.map_or_else(String::new, |k| {
                         vm.plugin(&k.plugin).map_or_else(
                             || k.plugin.to_string(),
-                            |p| localized_plugin_name_by_id(p.id.as_str(), &p.name, &vm.i18n),
+                            |p| plugin_name(&vm.i18n, &p.id, &p.name),
                         )
                     });
                     let count = km.map_or(0, |k| k.keymap.bindings.len());
@@ -152,7 +152,7 @@ fn theme_text(vm: &AppViewModel, choice: &ThemeChoice) -> (String, String) {
             let plugin = theme.map_or_else(String::new, |t| {
                 vm.plugin(&t.plugin).map_or_else(
                     || t.plugin.to_string(),
-                    |p| localized_plugin_name_by_id(p.id.as_str(), &p.name, &vm.i18n),
+                    |p| plugin_name(&vm.i18n, &p.id, &p.name),
                 )
             });
             let desc = format!("{} · {plugin}", vm.i18n.t("appearance-from-plugin"));

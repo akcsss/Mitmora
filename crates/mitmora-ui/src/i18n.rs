@@ -216,6 +216,11 @@ impl I18n {
         self.t_with(key, &[])
     }
 
+    /// The message `key` in the active language alone, without falling back to English.
+    pub(crate) fn message(&self, key: &str) -> Option<String> {
+        lookup(&self.packs.get(self.current)?.bundle, key, None)
+    }
+
     /// Like [`I18n::t`], passing numeric Fluent arguments (e.g. `{ $count }`).
     pub fn t_with(&self, key: &str, args: &[(&str, i64)]) -> String {
         self.translate(
@@ -249,14 +254,14 @@ impl I18n {
         if let Some(value) = self
             .packs
             .get(self.current)
-            .and_then(|p| lookup(p, key, args.as_ref()))
+            .and_then(|p| lookup(&p.bundle, key, args.as_ref()))
         {
             return value;
         }
         self.packs
             .iter()
             .find(|pack| pack.builtin == Some(Locale::En))
-            .and_then(|pack| lookup(pack, key, args.as_ref()))
+            .and_then(|pack| lookup(&pack.bundle, key, args.as_ref()))
             .unwrap_or_else(|| key.to_owned())
     }
 
@@ -287,11 +292,22 @@ fn builtin_packs() -> Vec<Pack> {
         .collect()
 }
 
-fn lookup(pack: &Pack, key: &str, args: Option<&FluentArgs<'_>>) -> Option<String> {
-    let message = pack.bundle.get_message(key)?;
+/// Reads the message `key` from the source of a language pack that is not loaded.
+pub(crate) fn read_message(ftl: &str, key: &str) -> Option<String> {
+    let mut bundle = new_bundle("");
+    add_resource(&mut bundle, ftl, false);
+    lookup(&bundle, key, None)
+}
+
+fn lookup(
+    bundle: &FluentBundle<FluentResource>,
+    key: &str,
+    args: Option<&FluentArgs<'_>>,
+) -> Option<String> {
+    let message = bundle.get_message(key)?;
     let pattern = message.value()?;
     let mut errors = Vec::new();
-    let value = pack.bundle.format_pattern(pattern, args, &mut errors);
+    let value = bundle.format_pattern(pattern, args, &mut errors);
     Some(value.into_owned())
 }
 

@@ -12,11 +12,12 @@ use std::sync::Arc;
 
 use mitmora_runtime::{
     DownloadedArchive, HostPattern, InstallPreview, PermissionDelta, PluginCatalog, PluginId,
-    PluginLogEntry, PluginService, PluginSummary, Runtime, ServiceError,
+    PluginLogEntry, PluginService, PluginSummary, Runtime, ServiceError, Translations,
 };
 use tokio::sync::oneshot;
 
 use crate::model::AppViewModel;
+use crate::plugin_text::package_translations;
 
 /// File extension of packaged plugins.
 pub const PLUGIN_ARCHIVE_EXTENSION: &str = ".mitmora-plugin";
@@ -138,6 +139,7 @@ fn preview(
     let permission_deltas = runtime.permission_deltas_for_install(&preview);
     Ok(Box::new(PendingInstall {
         path,
+        translations: package_translations(&preview.locales),
         preview,
         permission_deltas,
         _download: download,
@@ -162,6 +164,8 @@ pub struct PendingInstall {
     pub path: PathBuf,
     /// Descriptor, permissions, match filters and dependencies.
     pub preview: InstallPreview,
+    /// Name and description of the plugin in the languages of the package.
+    pub translations: Translations,
     /// Privilege increases over an already-installed version (empty on fresh install).
     pub permission_deltas: Vec<PermissionDelta>,
     /// Deletes a downloaded package once it is installed or the user decides against it.

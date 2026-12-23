@@ -9,10 +9,9 @@ use egui_phosphor::regular as icons;
 use mitmora_runtime::CatalogPlugin;
 
 use crate::model::{AppViewModel, CatalogAction};
+use crate::plugin_text::{offered_description, offered_name};
 use crate::theme::DesignTokens;
-use crate::views::plugin_list::{
-    localized_plugin_desc_by_id, localized_plugin_name_by_id, permission_lines,
-};
+use crate::views::plugin_list::permission_lines;
 use crate::views::widgets::{
     card_header, pill_badge, primary_button, row_divider, section_card, split_row, subtle_button,
     two_col_row,
@@ -171,11 +170,12 @@ fn catalog_row(
 ) -> bool {
     let action = vm.catalog_action(entry);
     let plugin = &entry.plugin;
-    let display_name = localized_plugin_name_by_id(plugin.id.as_str(), &plugin.name, &vm.i18n);
-    let display_desc = localized_plugin_desc_by_id(
-        plugin.id.as_str(),
-        plugin.description.as_deref().unwrap_or_default(),
+    let display_name = offered_name(&vm.i18n, &plugin.id, &plugin.translations, &plugin.name);
+    let display_desc = offered_description(
         &vm.i18n,
+        &plugin.id,
+        &plugin.translations,
+        plugin.description.as_deref().unwrap_or_default(),
     );
     two_col_row(
         ui,

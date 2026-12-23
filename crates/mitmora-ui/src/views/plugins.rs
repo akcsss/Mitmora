@@ -10,10 +10,9 @@ use mitmora_runtime::{FlowAccess, PermissionDelta, Permissions};
 
 use crate::i18n::I18n;
 use crate::model::{AppViewModel, PendingInstall, PluginTab, PluginTask, format_size};
+use crate::plugin_text::{offered_description, offered_name};
 use crate::theme::DesignTokens;
-use crate::views::plugin_list::{
-    localized_plugin_desc_by_id, localized_plugin_name_by_id, permission_lines, show_installed_card,
-};
+use crate::views::plugin_list::{permission_lines, show_installed_card};
 use crate::views::plugin_repository::show_repository_tab;
 use crate::views::widgets::{
     CONTROL_HEIGHT, banner, primary_button, split_row, subtle_button, title_block, underline_tab,
@@ -218,12 +217,10 @@ fn preview_panel(
         );
         ui.add_space(4.0);
         let tag = format!("{} · v{}", desc.id(), desc.version());
-        let name = localized_plugin_name_by_id(desc.id().as_str(), desc.name(), i18n);
-        let description = localized_plugin_desc_by_id(
-            desc.id().as_str(),
-            desc.description().unwrap_or_default(),
-            i18n,
-        );
+        let translations = &pending.translations;
+        let name = offered_name(i18n, desc.id(), translations, desc.name());
+        let original = desc.description().unwrap_or_default();
+        let description = offered_description(i18n, desc.id(), translations, original);
         title_block(ui, &name, Some(&tag), &description, tokens);
         if !pending.permission_deltas.is_empty() {
             ui.add_space(tokens.spacing_sm);

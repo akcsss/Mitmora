@@ -34,7 +34,8 @@ pub use mitmora_plugin_api::{
     Action, ActionGroup, CORE_ACTION_GROUPS, CORE_EXTENSION_POINTS, Descriptor, ExtensionPointName,
     FlowAccess, HostPattern, KeymapDecl, KeymapFile, LocalId, LocaleDecl, PermissionDelta,
     Permissions, PluginId, PluginKind, PluginUpdate, RawExtension, RepositoryIndex,
-    RepositoryPlugin, Shortcut, TabItem, Text, TextTone, ThemeDecl, UiNode,
+    RepositoryPlugin, Shortcut, TabItem, Text, TextTone, ThemeDecl, Translation, Translations,
+    UiNode,
 };
 pub use mitmora_plugins::{
     BusEvent, InstallPreview, LoadedKeymap, LoadedLocale, LoadedTheme, MessageBus,

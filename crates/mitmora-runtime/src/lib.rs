@@ -103,7 +103,7 @@ pub use crate::service::{
     Permissions, PluginExportData, PluginId, PluginKind, PluginLogEntry, PluginLogLevel,
     PluginService, PluginStatus, PluginSummary, PluginUpdate, RawExtension, RepositoryIndex,
     RepositoryPlugin, ScriptLimits, ServiceError, Shortcut, SystemProxyStatus, SystemService,
-    TabItem, Text, TextTone, ThemeDecl, TlsFailureRecord, UiNode,
+    TabItem, Text, TextTone, ThemeDecl, TlsFailureRecord, Translation, Translations, UiNode,
 };
 pub use crate::settings::read_fields;
 pub use mitmora_contentview::multipart_header_ranges;

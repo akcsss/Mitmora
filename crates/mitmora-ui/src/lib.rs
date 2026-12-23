@@ -14,6 +14,7 @@ pub mod extensions;
 pub mod i18n;
 pub mod icon;
 pub mod model;
+mod plugin_text;
 pub mod theme;
 mod views;
 

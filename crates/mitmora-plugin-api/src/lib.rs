@@ -35,7 +35,7 @@ pub use id::{
     CORE_NAMESPACE, ExtensionPointName, LocalId, OFFICIAL_NAMESPACE, PluginId, ResourcePath,
 };
 pub use permissions::{FlowAccess, HostPattern, PermissionDelta, Permissions};
-pub use repository::{PluginUpdate, RepositoryIndex, RepositoryPlugin};
+pub use repository::{PluginUpdate, RepositoryIndex, RepositoryPlugin, Translation, Translations};
 pub use resources::{KeymapDecl, KeymapFile, LocaleDecl, ThemeDecl};
 pub use rule::{RuleAction, RuleDecl};
 pub use semver::{Version, VersionReq};

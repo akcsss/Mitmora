@@ -13,6 +13,7 @@ use mitmora_runtime::{
 
 use crate::i18n::I18n;
 use crate::model::{AppViewModel, format_clock};
+use crate::plugin_text::{plugin_description, plugin_name};
 use crate::theme::DesignTokens;
 use crate::views::plugins::{detail_pair, permission_list};
 use crate::views::widgets::{
@@ -129,7 +130,7 @@ fn plugin_row(
     i18n: &I18n,
     tokens: &DesignTokens,
 ) -> Option<ListAction> {
-    let display_name = localized_plugin_name_by_id(plugin.id.as_str(), &plugin.name, i18n);
+    let display_name = plugin_name(i18n, &plugin.id, &plugin.name);
     let left_width = (ui.available_width() - CONTROLS_WIDTH - 16.0).max(120.0);
     let (details, control) = split_row(
         ui,
@@ -183,7 +184,7 @@ fn plugin_row(
                     .truncate(),
                 );
             });
-            let desc = localized_plugin_desc_by_id(plugin.id.as_str(), &plugin.description, i18n);
+            let desc = plugin_description(i18n, &plugin.id, &plugin.description);
             if !desc.is_empty() {
                 ui.add_space(2.0);
                 ui.add(
@@ -574,56 +575,4 @@ pub(crate) fn permission_lines(
         lines.push((icons::CHECK_CIRCLE, i18n.t("plugin-perm-none")));
     }
     lines
-}
-
-/// Resolves a localized display name for bundled, official, or locale-pack-backed plugins.
-pub(crate) fn localized_plugin_name_by_id(id: &str, fallback: &str, i18n: &I18n) -> String {
-    let builtin_key = match id {
-        "mitmora.onboarding" => Some("plugin-builtin-onboarding-name"),
-        "mitmora.rules" => Some("plugin-builtin-rules-name"),
-        "mitmora.intercept" => Some("plugin-builtin-intercept-name"),
-        "mitmora.mcp" => Some("plugin-builtin-mcp-name"),
-        "com.mitmora.token-decoder" => Some("plugin-official-token-decoder-name"),
-        "com.mitmora.flow-compare" => Some("plugin-official-flow-compare-name"),
-        "com.mitmora.graphql" => Some("plugin-official-graphql-name"),
-        "com.mitmora.redact-export" => Some("plugin-official-redact-export-name"),
-        "com.mitmora.sse-viewer" => Some("plugin-official-sse-viewer-name"),
-        _ => None,
-    };
-    if let Some(key) = builtin_key {
-        return i18n.t(key);
-    }
-    let dynamic_key = format!("plugin-name-{}", id.replace('.', "-"));
-    let translated = i18n.t(&dynamic_key);
-    if translated != dynamic_key {
-        translated
-    } else {
-        fallback.to_owned()
-    }
-}
-
-/// Resolves a localized description for bundled, official, or locale-pack-backed plugins.
-pub(crate) fn localized_plugin_desc_by_id(id: &str, fallback: &str, i18n: &I18n) -> String {
-    let builtin_key = match id {
-        "mitmora.onboarding" => Some("plugin-builtin-onboarding-desc"),
-        "mitmora.rules" => Some("plugin-builtin-rules-desc"),
-        "mitmora.intercept" => Some("plugin-builtin-intercept-desc"),
-        "mitmora.mcp" => Some("plugin-builtin-mcp-desc"),
-        "com.mitmora.token-decoder" => Some("plugin-official-token-decoder-desc"),
-        "com.mitmora.flow-compare" => Some("plugin-official-flow-compare-desc"),
-        "com.mitmora.graphql" => Some("plugin-official-graphql-desc"),
-        "com.mitmora.redact-export" => Some("plugin-official-redact-export-desc"),
-        "com.mitmora.sse-viewer" => Some("plugin-official-sse-viewer-desc"),
-        _ => None,
-    };
-    if let Some(key) = builtin_key {
-        return i18n.t(key);
-    }
-    let dynamic_key = format!("plugin-desc-{}", id.replace('.', "-"));
-    let translated = i18n.t(&dynamic_key);
-    if translated != dynamic_key {
-        translated
-    } else {
-        fallback.to_owned()
-    }
 }

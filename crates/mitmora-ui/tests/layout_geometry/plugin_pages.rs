@@ -9,7 +9,7 @@ use egui_kittest::kittest::Queryable;
 use egui_phosphor::regular as icons;
 use mitmora_runtime::{
     CatalogPlugin, PluginCatalog, PluginId, PluginService, RepositoryFailure, RepositoryPlugin,
-    TextTone, UiNode,
+    TextTone, Translations, UiNode,
 };
 use mitmora_ui::{I18n, Locale, PluginTab, ThemeChoice, render_ui_node};
 
@@ -59,6 +59,7 @@ fn listed(plugin_id: &str, version: &str, official: bool, repository: &str) -> C
             description: Some("Listed by a repository".into()),
             category: Some("tools".into()),
             tags: vec!["network".into()],
+            translations: Translations::default(),
             author: Some("Mitmora".into()),
             homepage: None,
             permissions: None,

@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use mitmora_model::{Body, ClientConn, Flow, Headers, HttpFlow, Request, Response
 use mitmora_runtime::{PluginService, Runtime, RuntimeConfig};
 use mitmora_ui::{
     ActivePage, AppViewModel, DesktopHost, DetailTabId, FileDialogRequest, HostCommand, MitmoraApp,
-    NoopMcpController, PLUGIN_VIEW_PREFIX, PickedFiles, ToastLevel,
+    NoopMcpController, PLUGIN_VIEW_PREFIX, PickedFiles, PluginTab, ToastLevel,
 };
 use serde_json::json;
 
@@ -396,4 +396,95 @@ async fn comparison_action_reveals_the_original_flow_under_an_existing_filter() 
     assert_eq!(vm.query_text, "hidden by the traffic query");
     assert_eq!(vm.visible.len(), 1);
     assert_eq!(vm.rows[vm.visible[0]].id, id);
+}
+
+/// Packs a third-party plugin that brings its texts in Chinese and its name in Japanese.
+fn write_translated_package(dir: &Path) -> std::io::Result<PathBuf> {
+    let source = dir.join("tea");
+    fs::create_dir_all(&source)?;
+    let descriptor = json!({
+        "id": "io.github.tester.tea", "name": "Tea Timer", "version": "1.0.0",
+        "description": "Reminds you of your tea",
+        "compatibility": {"apiVersion": "^1"},
+        "extensions": {"mitmora.locale": [
+            {"code": "zh-CN", "resource": "zh-CN.ftl"}, {"code": "ja", "resource": "ja.ftl"},
+        ]},
+    });
+    fs::write(source.join("plugin.json"), descriptor.to_string())?;
+    let chinese = "plugin-name-io-github-tester-tea = 泡茶计时\n\
+                   plugin-desc-io-github-tester-tea = 提醒你喝茶\n";
+    fs::write(source.join("zh-CN.ftl"), chinese)?;
+    let japanese = "plugin-name-io-github-tester-tea = お茶タイマー\n";
+    fs::write(source.join("ja.ftl"), japanese)?;
+    let archive = dir.join("tea.mitmora-plugin");
+    mitmora_runtime::pack_plugin(&source, &archive).map_err(std::io::Error::other)?;
+    Ok(archive)
+}
+
+#[test]
+fn offered_plugins_follow_the_language_and_may_come_without_translations() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = write_translated_package(dir.path()).unwrap();
+    let archive = format!("file://{}", archive.display());
+    let index = dir.path().join("index.json");
+    let plugins = json!({"plugins": [
+        {
+            "id": "io.github.tester.tea", "name": "Tea Timer", "version": "1.0.0",
+            "description": "Reminds you of your tea", "downloadUrl": archive,
+            "translations": {
+                "zh-CN": {"name": "泡茶计时", "description": "提醒你喝茶"},
+                "ja": {"name": "お茶タイマー"},
+            },
+        },
+        {
+            "id": "io.github.tester.plain", "name": "Plain Plugin", "version": "1.0.0",
+            "description": "In one language only", "downloadUrl": archive,
+        },
+    ]});
+    fs::write(&index, plugins.to_string()).unwrap();
+    let japanese = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/official/locale-ja");
+    let runtime = Arc::new(
+        Runtime::build(RuntimeConfig {
+            dev_plugin_dirs: vec![japanese],
+            ..RuntimeConfig::default()
+        })
+        .unwrap(),
+    );
+    let repository = format!("file://{}", index.display());
+    runtime.set_plugin_repositories(vec![repository.clone()]);
+    let mut app = MitmoraApp::new(runtime, Arc::new(NoopMcpController));
+    app.vm.active_page = ActivePage::Plugins;
+    app.vm.set_plugin_tab(PluginTab::Repository);
+    app.vm.poll_plugin_tasks();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1000.0, 900.0))
+        .build_state(|ctx, app: &mut MitmoraApp| app.render(ctx), app);
+
+    let languages = [
+        ("zh-CN", "泡茶计时", "提醒你喝茶"),
+        ("ja", "お茶タイマー", "Reminds you of your tea"),
+        ("en", "Tea Timer", "Reminds you of your tea"),
+    ];
+    for (language, name, description) in languages {
+        assert!(harness.state_mut().vm.i18n.set_language(language));
+        harness.run_steps(2);
+        for text in [name, description, "Plain Plugin", "In one language only"] {
+            assert!(harness.query_by_label(text).is_some(), "{language}: {text}");
+        }
+    }
+
+    // The confirmation reads the same texts from the package.
+    let vm = &mut harness.state_mut().vm;
+    vm.download_catalog_plugin(&repository, &"io.github.tester.tea".parse().unwrap());
+    vm.poll_plugin_tasks();
+    assert!(vm.plugin_page.pending_install.is_some());
+    vm.set_plugin_tab(PluginTab::Installed);
+    for (language, name, description) in languages {
+        assert!(harness.state_mut().vm.i18n.set_language(language));
+        harness.run_steps(2);
+        let title = format!("{name}io.github.tester.tea · v1.0.0");
+        for text in [&title, description] {
+            assert!(harness.query_by_label(text).is_some(), "{language}: {text}");
+        }
+    }
 }

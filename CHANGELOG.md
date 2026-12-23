@@ -10,6 +10,11 @@ All notable changes to Mitmora are documented in this file.
 - A damaged system font is passed over instead of ending the program at its start.
 - The Request tab lists the parameters of the URL next to body and headers, and opens with them when the request has no body.
 
+### Plugins
+
+- The plugin repository and the review before an installation show names and descriptions in the language of the interface. Plugins may bring translations, for some languages or the name only; the rest appears as its author wrote it. The index of a repository lists them as `translations`.
+- An installed plugin that is not translated into the language of the interface appears as its author wrote it, too, instead of in English.
+
 ## [1.4.0] - 2026-12-22
 
 ### Changed behaviour

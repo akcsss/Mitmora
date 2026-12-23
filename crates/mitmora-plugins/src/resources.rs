@@ -12,7 +12,7 @@ use mitmora_plugin_api::{
 };
 
 /// Maximum size of a single Fluent `.ftl` locale file (2 MiB).
-const MAX_LOCALE_BYTES: usize = 2 << 20;
+pub(crate) const MAX_LOCALE_BYTES: usize = 2 << 20;
 /// Maximum size of a theme or keymap `.json` file (512 KiB).
 const MAX_JSON_BYTES: usize = 512 << 10;
 /// Maximum size of a read-only plugin asset loaded through `mitmora.assets` (2 MiB).

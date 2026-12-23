@@ -12,6 +12,8 @@ use mitmora_plugin_api::{
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::resources::{LoadedLocale, MAX_LOCALE_BYTES};
+
 /// Maximum uncompressed size allowed when unpacking a `.mitmora-plugin` archive (20 MiB).
 const MAX_ARCHIVE_UNCOMPRESSED_BYTES: u64 = 20 << 20;
 /// Maximum number of files allowed in a single plugin archive.
@@ -67,6 +69,8 @@ pub struct InstallPreview {
     pub file_count: usize,
     /// Total uncompressed bytes inside the archive.
     pub total_bytes: u64,
+    /// Language files of the plugin; those that cannot be read are left out.
+    pub locales: Vec<LoadedLocale>,
     /// Exact `plugin.json` bytes the preview was built from.
     descriptor_bytes: Vec<u8>,
 }
@@ -389,8 +393,20 @@ fn inspect_zip_archive(archive: &mut ZipArchive<File>) -> Result<InstallPreview,
             match_filters.push(filter.clone());
         }
     }
+    let locales = descriptor
+        .locales()
+        .iter()
+        .filter_map(|decl| {
+            Some(LoadedLocale {
+                plugin: descriptor.id().clone(),
+                decl: decl.clone(),
+                ftl: read_locale(archive, &decl.resource)?,
+            })
+        })
+        .collect();
     Ok(InstallPreview {
         descriptor_bytes: raw.into_bytes(),
+        locales,
         permissions: descriptor.permissions().clone(),
         dependencies: descriptor.depends().to_vec(),
         descriptor,
@@ -398,6 +414,14 @@ fn inspect_zip_archive(archive: &mut ZipArchive<File>) -> Result<InstallPreview,
         file_count,
         total_bytes,
     })
+}
+
+fn read_locale(archive: &mut ZipArchive<File>, resource: &ResourcePath) -> Option<String> {
+    let entry = archive.by_name(resource.as_str()).ok()?;
+    let mut ftl = String::new();
+    let limit = MAX_LOCALE_BYTES as u64;
+    let read = entry.take(limit + 1).read_to_string(&mut ftl).ok()?;
+    (read <= MAX_LOCALE_BYTES).then_some(ftl)
 }
 
 /// Case-insensitive identity of an archive entry name, matching how case-folding filesystems
@@ -503,6 +527,10 @@ mod tests {
                 "extensions": {
                     "mitmora.flowHook": [
                         { "id": "rewrite", "hooks": ["response"], "match": "~d demo.local" }
+                    ],
+                    "mitmora.locale": [
+                        { "code": "zh-CN", "resource": "zh-CN.ftl" },
+                        { "code": "ja", "resource": "ja.ftl" }
                     ]
                 }
             }"#,
@@ -513,12 +541,22 @@ mod tests {
             "mitmora.onFlowHook('rewrite', () => null);",
         )
         .unwrap();
+        fs::write(src.join("zh-CN.ftl"), "demo = 演示\n").unwrap();
+        fs::write(src.join("ja.ftl"), b"demo = \xff\n").unwrap();
 
         let packed = pack_plugin(&src, &archive).unwrap();
         assert_eq!(packed.id().as_str(), "com.mitmora.demo");
 
         let preview = inspect_archive(&archive).unwrap();
-        assert_eq!(preview.file_count, 2);
+        assert_eq!(preview.file_count, 4);
+        // A language file that is not text does not get in the way.
+        let [locale] = preview.locales.as_slice() else {
+            panic!("{:?}", preview.locales);
+        };
+        assert_eq!(
+            (&*locale.decl.code, &*locale.ftl),
+            ("zh-CN", "demo = 演示\n")
+        );
         assert!(preview.permissions.storage);
         assert_eq!(preview.match_filters, vec!["~d demo.local"]);
 

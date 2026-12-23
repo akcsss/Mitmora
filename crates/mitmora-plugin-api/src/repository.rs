@@ -3,6 +3,8 @@
 //! Users may configure one or more repository URLs returning a JSON [`RepositoryIndex`].
 //! Checking for updates is always explicit (never automatic on startup).
 
+use std::collections::BTreeMap;
+
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +43,9 @@ pub struct RepositoryPlugin {
     /// Short description.
     #[serde(default)]
     pub description: Option<String>,
+    /// Optional name and description in other languages.
+    #[serde(default)]
+    pub translations: Translations,
     /// Optional catalog category (e.g. `security`, `protocol`, `export`, `ui`).
     #[serde(default)]
     pub category: Option<String>,
@@ -68,6 +73,51 @@ pub struct RepositoryPlugin {
 
 fn default_api_req() -> VersionReq {
     VersionReq::STAR
+}
+
+/// The name and description of a plugin by language, a BCP 47 tag such as `zh-CN`.
+///
+/// Plugins need not be translated, or only in part. What is missing appears as the author wrote
+/// it in the untranslated `name` and `description`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Translations(BTreeMap<String, Translation>);
+
+/// The texts of a plugin in one language.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Translation {
+    /// Display name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Short description.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+impl Translations {
+    /// The display name in `language`, if there is one.
+    pub fn name(&self, language: &str) -> Option<&str> {
+        self.text(language, |texts| texts.name.as_deref())
+    }
+
+    /// The description in `language`, if there is one.
+    pub fn description(&self, language: &str) -> Option<&str> {
+        self.text(language, |texts| texts.description.as_deref())
+    }
+
+    fn text(&self, language: &str, field: fn(&Translation) -> Option<&str>) -> Option<&str> {
+        self.0
+            .iter()
+            .filter(|(code, _)| code.eq_ignore_ascii_case(language))
+            .filter_map(|(_, texts)| field(texts))
+            .find(|text| !text.trim().is_empty())
+    }
+}
+
+impl FromIterator<(String, Translation)> for Translations {
+    fn from_iter<I: IntoIterator<Item = (String, Translation)>>(languages: I) -> Self {
+        Self(languages.into_iter().collect())
+    }
 }
 
 /// A newer release of an installed plugin offered by a repository.
@@ -140,5 +190,29 @@ mod tests {
                 .is_some_and(|p| p.fetch_user_hosts)
         );
         assert_eq!(entry.sha256.as_deref(), Some("deadbeef"));
+        assert_eq!(entry.translations, Translations::default());
+    }
+
+    #[test]
+    fn translations_may_cover_some_languages_and_texts_only() {
+        let json = r#"{
+            "plugins": [{
+                "id": "org.example.tea",
+                "name": "Tea Timer",
+                "version": "1.0.0",
+                "downloadUrl": "https://example.org/tea.mitmora-plugin",
+                "translations": {
+                    "zh-CN": { "name": "泡茶计时", "description": "三分钟后提醒" },
+                    "ja": { "name": "お茶タイマー", "description": " " }
+                }
+            }]
+        }"#;
+        let idx = RepositoryIndex::parse(json).unwrap();
+        let translations = &idx.plugins[0].translations;
+        assert_eq!(translations.name("zh-cn"), Some("泡茶计时"));
+        assert_eq!(translations.description("zh-CN"), Some("三分钟后提醒"));
+        assert_eq!(translations.name("ja"), Some("お茶タイマー"));
+        assert_eq!(translations.description("ja"), None);
+        assert_eq!(translations.name("en"), None);
     }
 }
