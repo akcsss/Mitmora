@@ -4,6 +4,8 @@ All notable changes to Mitmora are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-23
+
 ### WireGuard
 
 - Connected devices resolve names like the computer does: with its hosts file, and with the DNS servers of all its networks if the first one does not know a name, as is common while a VPN is up. A test host that opens on the computer opens on the phone, too. Entries with a loopback address are left out, as the device would connect to itself.
